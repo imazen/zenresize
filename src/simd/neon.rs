@@ -1,16 +1,11 @@
-//! AArch64 NEON convolution kernels.
-#![allow(unsafe_code)]
+//! AArch64 NEON convolution kernels via portable `wide` SIMD.
+//!
+//! All implementations delegate to `wide_kernels` which uses `wide` crate types
+//! (f32x4, i16x8, etc.) that compile to NEON instructions on AArch64.
 
-#[cfg(target_arch = "aarch64")]
-use core::arch::aarch64::*;
-
-use crate::weights::F32WeightTable;
+use crate::weights::{F32WeightTable, I16WeightTable};
 use archmage::NeonToken;
 
-/// Horizontal convolution using NEON.
-///
-/// For each output pixel, accumulate weighted input pixels.
-/// Dispatches to specialized channel-count implementations.
 #[archmage::arcane]
 pub(crate) fn filter_h_row_f32_neon(
     _token: NeonToken,
@@ -19,100 +14,9 @@ pub(crate) fn filter_h_row_f32_neon(
     weights: &F32WeightTable,
     channels: usize,
 ) {
-    match channels {
-        4 => filter_h_4ch(_token, input, output, weights),
-        3 => filter_h_3ch(_token, input, output, weights),
-        _ => filter_h_generic(_token, input, output, weights, channels),
-    }
+    super::wide_kernels::filter_h_row_f32(input, output, weights, channels)
 }
 
-/// Horizontal filter for 4-channel (RGBA) data using NEON.
-/// Each output pixel is accumulated using float32x4_t FMA.
-#[archmage::rite]
-fn filter_h_4ch(_token: NeonToken, input: &[f32], output: &mut [f32], weights: &F32WeightTable) {
-    let out_width = weights.len();
-
-    for out_x in 0..out_width {
-        let left = weights.left[out_x] as usize;
-        let w = weights.weights(out_x);
-        let out_offset = out_x * 4;
-
-        // SAFETY: vdupq_n_f32 is a value-based intrinsic
-        let mut acc = unsafe { vdupq_n_f32(0.0) };
-
-        for (t, &weight) in w.iter().enumerate() {
-            let in_offset = (left + t) * 4;
-            // SAFETY: in_offset + 4 <= input.len() guaranteed by weight table construction
-            let pixel = unsafe { vld1q_f32(input.as_ptr().add(in_offset)) };
-            let w_vec = unsafe { vdupq_n_f32(weight) };
-            acc = unsafe { vfmaq_f32(acc, pixel, w_vec) };
-        }
-
-        // SAFETY: out_offset + 4 <= output.len() guaranteed by caller
-        unsafe { vst1q_f32(output.as_mut_ptr().add(out_offset), acc) };
-    }
-}
-
-/// Horizontal filter for 3-channel (RGB) data.
-/// Scalar with compiler auto-vectorization.
-#[archmage::rite]
-fn filter_h_3ch(_token: NeonToken, input: &[f32], output: &mut [f32], weights: &F32WeightTable) {
-    let out_width = weights.len();
-
-    for out_x in 0..out_width {
-        let left = weights.left[out_x] as usize;
-        let w = weights.weights(out_x);
-        let out_offset = out_x * 3;
-
-        let mut acc0 = 0.0f32;
-        let mut acc1 = 0.0f32;
-        let mut acc2 = 0.0f32;
-
-        for (t, &weight) in w.iter().enumerate() {
-            let in_offset = (left + t) * 3;
-            acc0 += input[in_offset] * weight;
-            acc1 += input[in_offset + 1] * weight;
-            acc2 += input[in_offset + 2] * weight;
-        }
-
-        output[out_offset] = acc0;
-        output[out_offset + 1] = acc1;
-        output[out_offset + 2] = acc2;
-    }
-}
-
-/// Horizontal filter for arbitrary channel count.
-#[archmage::rite]
-fn filter_h_generic(
-    _token: NeonToken,
-    input: &[f32],
-    output: &mut [f32],
-    weights: &F32WeightTable,
-    channels: usize,
-) {
-    let out_width = weights.len();
-
-    for out_x in 0..out_width {
-        let left = weights.left[out_x] as usize;
-        let w = weights.weights(out_x);
-        let out_offset = out_x * channels;
-
-        for c in 0..channels {
-            output[out_offset + c] = 0.0;
-        }
-
-        for (t, &weight) in w.iter().enumerate() {
-            let in_offset = (left + t) * channels;
-            for c in 0..channels {
-                output[out_offset + c] += input[in_offset + c] * weight;
-            }
-        }
-    }
-}
-
-/// Vertical convolution using NEON.
-///
-/// Processes 4 floats at a time across the row width using FMA.
 #[archmage::arcane]
 pub(crate) fn filter_v_row_f32_neon(
     _token: NeonToken,
@@ -120,34 +24,85 @@ pub(crate) fn filter_v_row_f32_neon(
     output: &mut [f32],
     weights: &[f32],
 ) {
-    let width = output.len();
-    debug_assert_eq!(rows.len(), weights.len());
+    super::wide_kernels::filter_v_row_f32(rows, output, weights)
+}
 
-    let chunks4 = width / 4;
-    let base4 = chunks4 * 4;
+#[archmage::arcane]
+pub(crate) fn u8_to_f32_row_neon(_token: NeonToken, input: &[u8], output: &mut [f32]) {
+    super::wide_kernels::u8_to_f32_row(input, output)
+}
 
-    // Process 4 floats at a time using NEON FMA
-    for chunk_idx in 0..chunks4 {
-        let base = chunk_idx * 4;
-        let mut acc = unsafe { vdupq_n_f32(0.0) };
+#[archmage::arcane]
+pub(crate) fn f32_to_u8_row_neon(_token: NeonToken, input: &[f32], output: &mut [u8]) {
+    super::wide_kernels::f32_to_u8_row(input, output)
+}
 
-        for (row, &weight) in rows.iter().zip(weights.iter()) {
-            // SAFETY: base + 4 <= row.len() since row.len() >= width
-            let src = unsafe { vld1q_f32(row.as_ptr().add(base)) };
-            let w = unsafe { vdupq_n_f32(weight) };
-            acc = unsafe { vfmaq_f32(acc, src, w) };
-        }
+#[archmage::arcane]
+pub(crate) fn premultiply_alpha_row_neon(_token: NeonToken, row: &mut [f32]) {
+    super::wide_kernels::premultiply_alpha_row(row)
+}
 
-        // SAFETY: base + 4 <= output.len()
-        unsafe { vst1q_f32(output.as_mut_ptr().add(base), acc) };
-    }
+#[archmage::arcane]
+pub(crate) fn unpremultiply_alpha_row_neon(_token: NeonToken, row: &mut [f32]) {
+    super::wide_kernels::unpremultiply_alpha_row(row)
+}
 
-    // Scalar tail for remaining 1-3 elements
-    for x in base4..width {
-        let mut sum = 0.0f32;
-        for (row, &weight) in rows.iter().zip(weights.iter()) {
-            sum += row[x] * weight;
-        }
-        output[x] = sum;
-    }
+#[archmage::arcane]
+pub(crate) fn filter_h_u8_i16_neon(
+    _token: NeonToken,
+    input: &[u8],
+    output: &mut [u8],
+    weights: &I16WeightTable,
+    channels: usize,
+) {
+    super::wide_kernels::filter_h_u8_i16(input, output, weights, channels)
+}
+
+#[archmage::arcane]
+pub(crate) fn filter_h_u8_i16_4rows_neon(
+    _token: NeonToken,
+    in0: &[u8],
+    in1: &[u8],
+    in2: &[u8],
+    in3: &[u8],
+    out0: &mut [u8],
+    out1: &mut [u8],
+    out2: &mut [u8],
+    out3: &mut [u8],
+    weights: &I16WeightTable,
+) {
+    super::wide_kernels::filter_h_u8_i16_4rows(in0, in1, in2, in3, out0, out1, out2, out3, weights)
+}
+
+#[archmage::arcane]
+pub(crate) fn filter_v_u8_i16_neon(
+    _token: NeonToken,
+    rows: &[&[u8]],
+    output: &mut [u8],
+    weights: &[i16],
+) {
+    super::wide_kernels::filter_v_u8_i16(rows, output, weights)
+}
+
+#[archmage::arcane]
+pub(crate) fn filter_v_all_u8_i16_neon(
+    _token: NeonToken,
+    intermediate: &[u8],
+    output: &mut [u8],
+    h_row_len: usize,
+    in_h: usize,
+    out_h: usize,
+    weights: &crate::weights::I16WeightTable,
+) {
+    super::wide_kernels::filter_v_all_u8_i16(intermediate, output, h_row_len, in_h, out_h, weights)
+}
+
+#[archmage::arcane]
+pub(crate) fn premultiply_u8_row_neon(_token: NeonToken, input: &[u8], output: &mut [u8]) {
+    super::wide_kernels::premultiply_u8_row(input, output)
+}
+
+#[archmage::arcane]
+pub(crate) fn unpremultiply_u8_row_neon(_token: NeonToken, row: &mut [u8]) {
+    super::wide_kernels::unpremultiply_u8_row(row)
 }
