@@ -1,13 +1,24 @@
-# zenresize [![ci](https://img.shields.io/github/actions/workflow/status/imazen/zenresize/ci.yml?branch=main&style=flat-square)](https://github.com/imazen/zenresize/actions/workflows/ci.yml) [![crates.io](https://img.shields.io/crates/v/zenresize?style=flat-square)](https://crates.io/crates/zenresize) [![docs.rs](https://img.shields.io/docsrs/zenresize?style=flat-square)](https://docs.rs/zenresize) [![msrv](https://img.shields.io/badge/MSRV-1.93-blue?style=flat-square)](https://doc.rust-lang.org/cargo/reference/manifest.html#the-rust-version-field) [![license](https://img.shields.io/crates/l/zenresize?style=flat-square)](https://github.com/imazen/zenresize#license)
+# zenresize [![CI](https://img.shields.io/github/actions/workflow/status/imazen/zenresize/ci.yml?style=flat-square&label=CI)](https://github.com/imazen/zenresize/actions/workflows/ci.yml) [![crates.io](https://img.shields.io/crates/v/zenresize?style=flat-square)](https://crates.io/crates/zenresize) [![lib.rs](https://img.shields.io/crates/v/zenresize?style=flat-square&label=lib.rs&color=blue)](https://lib.rs/crates/zenresize) [![docs.rs](https://img.shields.io/docsrs/zenresize?style=flat-square)](https://docs.rs/zenresize) [![MSRV](https://img.shields.io/badge/MSRV-1.93-blue?style=flat-square)](https://doc.rust-lang.org/cargo/reference/manifest.html#the-rust-version-field) [![license](https://img.shields.io/crates/l/zenresize?style=flat-square)](#license)
 
-zenresize is a SIMD-accelerated image resampling library with crop, resize, and canvas padding in streaming or fullframe modes.
+zenresize is a SIMD-accelerated image resampling library with crop, resize, and canvas padding in streaming or fullframe modes. Pure Rust, `#![forbid(unsafe_code)]` by default, `no_std`-compatible.
+
+## Quick start
 
 ```toml
 [dependencies]
 zenresize = "0.3"
 ```
 
-## Quick Start
+```rust
+// Resize 8-bit RGBA in one call — Lanczos filter, correct sRGB linear-light:
+let resized = zenresize::resize_rgba8(&rgba, 1920, 1080, 800, 450);
+
+// Or fit within a box, aspect preserved (never upscales past the source):
+let (thumb, tw, th) = zenresize::resize_rgba8_to_fit(&rgba, 1920, 1080, 320, 320);
+```
+
+Need a different filter, color space, crop, padding, `Cover`/`Stretch` fit, u16/f32
+I/O, or row-at-a-time streaming? Build a `ResizeConfig` and reuse a `Resizer`:
 
 ```rust
 use zenresize::{Resizer, ResizeConfig, Filter, PixelDescriptor};
@@ -47,7 +58,7 @@ match stream.push_row(row) {
 }
 ```
 
-The crate imposes no max-output-pixels limit and exposes no cancellation token: a server resizing untrusted *target* dimensions should cap output pixels itself, and cancel cooperatively at the `push_row` / `next_output_row` boundary.
+`ResizeConfig::validate` caps output at **120 MP** by default (`max_output_pixels`, `Some(120_000_000)` — large enough for 108 MP phone photos) and rejects zero/NaN/∞/out-of-range configs, so untrusted *target* dimensions can't trigger a runaway allocation. Lift or tighten the cap via the `max_output_pixels` field. There's no built-in cancellation token — cancel cooperatively at the `push_row` / `next_output_row` boundary.
 
 ## Operations
 
@@ -79,6 +90,7 @@ The pipeline order is always: **crop** (input side) -> **resize** -> **pad** (ou
 - `no_std` + `alloc` compatible (std optional)
 - SIMD-accelerated via [archmage](https://crates.io/crates/archmage): AVX2+FMA on x86-64, NEON on ARM, WASM SIMD, scalar fallback
 - Optional AVX-512 V-filter kernel (`avx512` feature)
+- Hardened against adversarial inputs: weight-table allocation is bounded, NaN/∞/out-of-range config fields are rejected, and all buffer sizing uses checked arithmetic — a few-byte container header can't trigger a multi-GB allocation
 
 ## Resizer
 
@@ -598,27 +610,49 @@ The imgref functions override the config's dimensions, formats, and stride. Filt
 | `pretty-safe` | no | Replaces bounds-checked indexing with `get_unchecked` in SIMD kernels where bounds are proven by prior guards. ~17% fewer instructions on x86-64. Introduces `unsafe`; the default build is `#![forbid(unsafe_code)]`. |
 | `bench-simd-competitors` | no | Enables SIMD on pic-scale for the benchmark comparison (off by default, so pic-scale runs scalar-only). |
 
+<!-- crates.io:skip-start -->
 ## Benchmarks
 
-The `benches/` directory contains 19 benchmark binaries covering throughput, precision, and profiling:
+Cross-library comparison lives in [`benches/paired_bench.rs`](benches/paired_bench.rs).
+It is built to be fair: measurements are **interleaved** (A,B,A,B…) so both libraries
+see identical thermal/scheduler state, every contender runs **single-threaded**
+(`ThreadingPolicy::Single`) on the **same in-memory** RGBA image — **no file I/O in the
+timed region** — and it reports a paired 95% confidence interval on the *relative* speed.
+
+For an apples-to-apples SIMD comparison, enable `bench-simd-competitors` (otherwise
+pic-scale runs scalar-only, which would flatter zenresize):
+
+```bash
+git clone https://github.com/imazen/zenresize && cd zenresize
+git checkout <commit>     # the exact commit you're measuring
+cargo bench --bench paired_bench --features bench-simd-competitors
+```
+
+Full methodology, competitor versions, threading modes, and pinned-commit reproduction:
+**[benchmarks/README.md](benchmarks/README.md)**. The `benches/` directory has 19
+binaries covering throughput, precision, regression, and callgrind/perf profiling:
 
 | Benchmark | What it measures |
 |-----------|-----------------|
-| `paired_bench` | Interleaved paired comparison against pic-scale, fast_image_resize, resize. Statistical diff with 95% CI. |
-| `resize_bench` | Criterion throughput at 50%, 25%, and 200% scale across image sizes. |
-| `tango_bench` | Regression detection across code changes. |
-| `sweep_bench` | Performance across sizes (64–7680 px) and ratios (12.5%–300%). CSV output. |
-| `precision` | f32/u8 accuracy vs f64 reference and cross-library comparison. |
-| `transfer_bench` | sRGB/BT.709/PQ/HLG transfer function speed vs powf and colorutils-rs. |
-| `planar_bench` | Interleaved vs planar resize strategies at 0.5–24 MP. |
+| `paired_bench` | Interleaved paired comparison vs pic-scale, fast_image_resize, resize. 95% CI. |
+| `resize_bench` | Criterion throughput at 50%, 25%, 200% scale across sizes. |
+| `tango_bench` | Self-regression detection across code changes. |
+| `sweep_bench` | Sizes 64–7680 px × ratios 12.5%–300%. CSV output. |
+| `precision` | f32/u8 accuracy vs f64 reference and cross-library. |
+| `transfer_bench` | sRGB/BT.709/PQ/HLG transfer speed vs powf and colorutils-rs. |
+| `planar_bench` | Interleaved vs planar strategies at 0.5–24 MP. |
 | `profile_*` | Minimal binaries for callgrind/perf (sRGB, linear, f32, f16, streaming). |
 
-```bash
-cargo bench --bench paired_bench    # quick paired comparison
-cargo bench --bench resize_bench    # full criterion suite (HTML reports in target/criterion/)
-```
+Build benchmarks **without** `-C target-cpu=native` — runtime SIMD dispatch is what ships.
+<!-- crates.io:skip-end -->
 
-The `bench-simd-competitors` feature enables SIMD on pic-scale for fair comparison (off by default, so pic-scale runs scalar-only).
+## Threading
+
+zenresize is single-threaded per call by design — it computes one resize on the calling
+thread, leaving parallelism to the caller (resize N images across a thread pool, or run
+the streaming API inside a pipeline stage). Benchmarks therefore compare single-thread vs
+single-thread; a library with internal threading would need its pool disabled for an
+apples-to-apples per-call comparison (which `paired_bench` does).
 
 ## Limitations
 
@@ -627,31 +661,9 @@ The `bench-simd-competitors` feature enables SIMD on pic-scale for fair comparis
 - Premultiplied input is incompatible with compositing (unpremultiply first, or the pipeline returns `CompositeError::PremultipliedInput`)
 - GrayAlpha and Oklab pixel layouts are not supported
 
-## Image tech I maintain
-
-| | |
-|:--|:--|
-| State of the art codecs* | [zenjpeg] · [zenpng] · [zenwebp] · [zengif] · [zenavif] ([rav1d-safe] · [zenrav1e] · [zenavif-parse] · [zenavif-serialize]) · [zenjxl] ([jxl-encoder] · [zenjxl-decoder]) · [zentiff] · [zenbitmaps] · [heic] · [zenraw] · [zenpdf] · [ultrahdr] · [mozjpeg-rs] · [webpx] |
-| Compression | [zenflate] · [zenzop] |
-| Processing | **zenresize** · [zenfilters] · [zenquant] · [zenblend] |
-| Metrics | [zensim] · [fast-ssim2] · [butteraugli] · [resamplescope-rs] · [codec-eval] · [codec-corpus] |
-| Pixel types & color | [zenpixels] · [zenpixels-convert] · [linear-srgb] · [garb] |
-| Pipeline | [zenpipe] · [zencodec] · [zencodecs] · [zenlayout] · [zennode] |
-| ImageResizer | [ImageResizer] (C#) — 24M+ NuGet downloads across all packages |
-| [Imageflow][] | Image optimization engine (Rust) — [.NET][imageflow-dotnet] · [node][imageflow-node] · [go][imageflow-go] — 9M+ NuGet downloads across all packages |
-| [Imageflow Server][] | [The fast, safe image server](https://www.imazen.io/) (Rust+C#) — 552K+ NuGet downloads, deployed by Fortune 500s and major brands |
-
-<sub>* as of 2026</sub>
-
-### General Rust awesomeness
-
-[archmage] · [magetypes] · [enough] · [whereat] · [zenbench] · [cargo-copter]
-
-[And other projects](https://www.imazen.io/open-source) · [GitHub @imazen](https://github.com/imazen) · [GitHub @lilith](https://github.com/lilith) · [lib.rs/~lilith](https://lib.rs/~lilith) · [NuGet](https://www.nuget.org/profiles/imazen) (over 30 million downloads / 87 packages)
-
 ## License
 
-Dual-licensed: [AGPL-3.0](LICENSE-AGPL3) or [commercial](LICENSE-COMMERCIAL).
+Dual-licensed: [AGPL-3.0](https://github.com/imazen/zenresize/blob/main/LICENSE-AGPL3) or [commercial](https://github.com/imazen/zenresize/blob/main/LICENSE-COMMERCIAL).
 
 I've maintained and developed open-source image server software — and the 40+
 library ecosystem it depends on — full-time since 2011. Fifteen years of
@@ -672,7 +684,29 @@ Support sustainable and secure software; swap patch tuesday for patch leap-year.
   [Pricing & 60-day free trial →](https://www.imazen.io/pricing)
 - **AGPL v3** — Free and open. Share your source if you distribute.
 
-See [LICENSE-COMMERCIAL](LICENSE-COMMERCIAL) for details.
+See [LICENSE-COMMERCIAL](https://github.com/imazen/zenresize/blob/main/LICENSE-COMMERCIAL) for details.
+
+## Image tech I maintain
+
+| | |
+|:--|:--|
+| **Codecs** ¹ | [zenjpeg] · [zenpng] · [zenwebp] · [zengif] · [zenavif] · [zenjxl] · [zenbitmaps] · [heic] · [zentiff] · [zenpdf] · [zensvg] · [zenjp2] · [zenraw] · [ultrahdr] |
+| Codec internals | [zenjxl-decoder] · [jxl-encoder] · [zenrav1e] · [rav1d-safe] · [zenavif-parse] · [zenavif-serialize] |
+| Compression | [zenflate] · [zenzop] · [zenzstd] |
+| Processing | **zenresize** · [zenquant] · [zenblend] · [zenfilters] · [zensally] · [zentone] |
+| Pixels & color | [zenpixels] · [zenpixels-convert] · [linear-srgb] · [garb] |
+| Pipeline & framework | [zenpipe] · [zencodec] · [zencodecs] · [zenlayout] · [zennode] · [zenwasm] · [zentract] |
+| Metrics | [zensim] · [fast-ssim2] · [butteraugli] · [zenmetrics] · [resamplescope-rs] |
+| Pickers & ML | [zenanalyze] · [zenpredict] · [zenpicker] |
+| Products | [Imageflow] image engine ([.NET][imageflow-dotnet] · [Node][imageflow-node] · [Go][imageflow-go]) · [Imageflow Server] · [ImageResizer] (C#) |
+
+<sub>¹ pure-Rust, `#![forbid(unsafe_code)]` codecs, as of 2026</sub>
+
+### General Rust awesomeness
+
+[zenbench] · [archmage] · [magetypes] · [enough] · [whereat] · [cargo-copter]
+
+[Open source](https://www.imazen.io/open-source) · [@imazen](https://github.com/imazen) · [@lilith](https://github.com/lilith) · [lib.rs/~lilith](https://lib.rs/~lilith)
 
 [zenjpeg]: https://github.com/imazen/zenjpeg
 [zenpng]: https://github.com/imazen/zenpng
@@ -680,28 +714,28 @@ See [LICENSE-COMMERCIAL](LICENSE-COMMERCIAL) for details.
 [zengif]: https://github.com/imazen/zengif
 [zenavif]: https://github.com/imazen/zenavif
 [zenjxl]: https://github.com/imazen/zenjxl
-[zentiff]: https://github.com/imazen/zentiff
 [zenbitmaps]: https://github.com/imazen/zenbitmaps
-[heic]: https://github.com/imazen/heic-decoder-rs
-[zenraw]: https://github.com/imazen/zenraw
+[heic]: https://github.com/imazen/heic
+[zentiff]: https://github.com/imazen/zentiff
 [zenpdf]: https://github.com/imazen/zenpdf
+[zensvg]: https://github.com/imazen/zenextras
+[zenjp2]: https://github.com/imazen/zenextras
+[zenraw]: https://github.com/imazen/zenraw
 [ultrahdr]: https://github.com/imazen/ultrahdr
-[jxl-encoder]: https://github.com/imazen/jxl-encoder
 [zenjxl-decoder]: https://github.com/imazen/zenjxl-decoder
-[rav1d-safe]: https://github.com/imazen/rav1d-safe
+[jxl-encoder]: https://github.com/imazen/jxl-encoder
 [zenrav1e]: https://github.com/imazen/zenrav1e
-[mozjpeg-rs]: https://github.com/imazen/mozjpeg-rs
+[rav1d-safe]: https://github.com/imazen/rav1d-safe
 [zenavif-parse]: https://github.com/imazen/zenavif-parse
 [zenavif-serialize]: https://github.com/imazen/zenavif-serialize
-[webpx]: https://github.com/imazen/webpx
 [zenflate]: https://github.com/imazen/zenflate
 [zenzop]: https://github.com/imazen/zenzop
-[zenfilters]: https://github.com/imazen/zenfilters
+[zenzstd]: https://github.com/imazen/zenzstd
 [zenquant]: https://github.com/imazen/zenquant
 [zenblend]: https://github.com/imazen/zenblend
-[zensim]: https://github.com/imazen/zensim
-[fast-ssim2]: https://github.com/imazen/fast-ssim2
-[butteraugli]: https://github.com/imazen/butteraugli
+[zenfilters]: https://github.com/imazen/zenfilters
+[zensally]: https://github.com/imazen/zensally
+[zentone]: https://github.com/imazen/zentone
 [zenpixels]: https://github.com/imazen/zenpixels
 [zenpixels-convert]: https://github.com/imazen/zenpixels
 [linear-srgb]: https://github.com/imazen/linear-srgb
@@ -711,18 +745,25 @@ See [LICENSE-COMMERCIAL](LICENSE-COMMERCIAL) for details.
 [zencodecs]: https://github.com/imazen/zencodecs
 [zenlayout]: https://github.com/imazen/zenlayout
 [zennode]: https://github.com/imazen/zennode
-[Imageflow]: https://github.com/imazen/imageflow
-[Imageflow Server]: https://github.com/imazen/imageflow-server
-[imageflow-dotnet]: https://github.com/imazen/imageflow-dotnet
-[imageflow-node]: https://github.com/imazen/imageflow-node
-[imageflow-go]: https://github.com/imazen/imageflow-go
-[ImageResizer]: https://github.com/imazen/resizer
+[zenwasm]: https://github.com/imazen/zenwasm
+[zentract]: https://github.com/imazen/zentract
+[zensim]: https://github.com/imazen/zensim
+[fast-ssim2]: https://github.com/imazen/fast-ssim2
+[butteraugli]: https://github.com/imazen/butteraugli
+[zenmetrics]: https://github.com/imazen/zenmetrics
+[resamplescope-rs]: https://github.com/imazen/resamplescope-rs
+[zenanalyze]: https://github.com/imazen/zenanalyze
+[zenpredict]: https://github.com/imazen/zenanalyze
+[zenpicker]: https://github.com/imazen/zenanalyze
+[zenbench]: https://github.com/imazen/zenbench
 [archmage]: https://github.com/imazen/archmage
 [magetypes]: https://github.com/imazen/archmage
 [enough]: https://github.com/imazen/enough
 [whereat]: https://github.com/lilith/whereat
-[zenbench]: https://github.com/imazen/zenbench
 [cargo-copter]: https://github.com/imazen/cargo-copter
-[resamplescope-rs]: https://github.com/imazen/resamplescope-rs
-[codec-eval]: https://github.com/imazen/codec-eval
-[codec-corpus]: https://github.com/imazen/codec-corpus
+[Imageflow]: https://github.com/imazen/imageflow
+[Imageflow Server]: https://github.com/imazen/imageflow-dotnet-server
+[ImageResizer]: https://github.com/imazen/resizer
+[imageflow-dotnet]: https://github.com/imazen/imageflow-dotnet
+[imageflow-node]: https://github.com/imazen/imageflow-node
+[imageflow-go]: https://github.com/imazen/imageflow-go
