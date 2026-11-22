@@ -30,8 +30,6 @@ jobs:
         include:
           - name: Linux x64
             os: ubuntu-latest
-          - name: macOS x64
-            os: macos-26-intel
           - name: Linux aarch64 (control)
             os: ubuntu-24.04-arm
     steps:
