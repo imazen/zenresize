@@ -4,7 +4,13 @@
 
 ### QUEUED BREAKING CHANGES
 
-None.
+- **Upgraded `zenpixels` to `0.5`** (`>=0.5.0, <0.6.0`):
+  - `ResizeConfig::{input, output}` now use `zenpixels::PixelFormat` (replacing `PixelDescriptor`). `ResizeConfigBuilder::{format, input, output}` and `resize_4ch` accept `impl Into<PixelFormat>` (so both `PixelFormat` and `Copy` `ParametricFormat` work directly).
+  - `SolidBackground::{from_srgb_u8, from_linear, transparent, white, black}` now accept `impl AsRef<PixelFormat>`.
+  - Renamed `ResizeConfig::input_channel_type()` / `output_channel_type()` to `input_sample_type()` / `output_sample_type()` returning `SampleType`, and updated `effective_input_transfer()` / `effective_output_transfer()` to return `Transfer` (`Bt601` / `Smpte240` share the BT.709 curve; `Hlg(HlgMode::Scene)` is supported).
+  - Renamed `OrientOutput::is_row_local()` to `keeps_row_index()` to match `zenpixels::Orientation::keeps_row_index()`.
+  - Updated re-exports to `AlphaMode`, `ChannelOrder`, `ColorSpace`, `HlgMode`, `Orientation`, `ParametricColor`, `ParametricFormat`, `PixelFormat`, `Primaries`, `SampleLayout`, `SampleType`, `SignalRange`, `Transfer`.
+  - `ResizeConfig::validate()` now validates `PixelFormat::validate()`, full bit packing, full signal range, supported sample types/channel orders/transfers, and rejects ICC/Oklab/Perceptual/`Hlg(Display(_))` formats.
 
 ### Fixed
 

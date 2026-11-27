@@ -42,7 +42,7 @@ fn make_f32(u8_data: &[u8]) -> Vec<f32> {
 fn zen_srgb(src: &[u8], iw: u32, ih: u32, ow: u32, oh: u32) -> Vec<u8> {
     let config = zenresize::ResizeConfig::builder(iw, ih, ow, oh)
         .filter(zenresize::Filter::Lanczos)
-        .format(zenresize::PixelDescriptor::RGBA8_SRGB)
+        .format(zenresize::PixelFormat::RGBA8_SRGB)
         .srgb()
         .build();
     zenresize::Resizer::new(&config).resize(src)
@@ -51,7 +51,7 @@ fn zen_srgb(src: &[u8], iw: u32, ih: u32, ow: u32, oh: u32) -> Vec<u8> {
 fn zen_srgb_i16(src: &[u8], iw: u32, ih: u32, ow: u32, oh: u32) -> Vec<u8> {
     let config = zenresize::ResizeConfig::builder(iw, ih, ow, oh)
         .filter(zenresize::Filter::Lanczos)
-        .format(zenresize::PixelDescriptor::RGBX8_SRGB)
+        .format(zenresize::PixelFormat::RGBX8_SRGB)
         .srgb()
         .build();
     zenresize::Resizer::new(&config).resize(src)
@@ -60,7 +60,7 @@ fn zen_srgb_i16(src: &[u8], iw: u32, ih: u32, ow: u32, oh: u32) -> Vec<u8> {
 fn zen_linear(src: &[u8], iw: u32, ih: u32, ow: u32, oh: u32) -> Vec<u8> {
     let config = zenresize::ResizeConfig::builder(iw, ih, ow, oh)
         .filter(zenresize::Filter::Lanczos)
-        .format(zenresize::PixelDescriptor::RGBA8_SRGB)
+        .format(zenresize::PixelFormat::RGBA8_SRGB)
         .linear()
         .build();
     zenresize::Resizer::new(&config).resize(src)
@@ -69,7 +69,7 @@ fn zen_linear(src: &[u8], iw: u32, ih: u32, ow: u32, oh: u32) -> Vec<u8> {
 fn zen_linear_i16(src: &[u8], iw: u32, ih: u32, ow: u32, oh: u32) -> Vec<u8> {
     let config = zenresize::ResizeConfig::builder(iw, ih, ow, oh)
         .filter(zenresize::Filter::Lanczos)
-        .format(zenresize::PixelDescriptor::RGBX8_SRGB)
+        .format(zenresize::PixelFormat::RGBX8_SRGB)
         .linear()
         .build();
     zenresize::Resizer::new(&config).resize(src)
@@ -78,10 +78,7 @@ fn zen_linear_i16(src: &[u8], iw: u32, ih: u32, ow: u32, oh: u32) -> Vec<u8> {
 fn zen_f32(src_f32: &[f32], iw: u32, ih: u32, ow: u32, oh: u32) -> Vec<f32> {
     let config = zenresize::ResizeConfig::builder(iw, ih, ow, oh)
         .filter(zenresize::Filter::Lanczos)
-        .format(
-            zenresize::PixelDescriptor::RGBAF32_LINEAR
-                .with_alpha(Some(zenresize::AlphaMode::Undefined)),
-        )
+        .format(zenresize::PixelFormat::RGBAF32_LINEAR.with_alpha(zenresize::AlphaMode::Opaque))
         .build();
     zenresize::Resizer::new(&config).resize_f32(src_f32)
 }
@@ -89,7 +86,7 @@ fn zen_f32(src_f32: &[f32], iw: u32, ih: u32, ow: u32, oh: u32) -> Vec<f32> {
 fn zen_stream_srgb(src: &[u8], iw: u32, ih: u32, ow: u32, oh: u32) -> Vec<u8> {
     let config = zenresize::ResizeConfig::builder(iw, ih, ow, oh)
         .filter(zenresize::Filter::Lanczos)
-        .format(zenresize::PixelDescriptor::RGBA8_SRGB)
+        .format(zenresize::PixelFormat::RGBA8_SRGB)
         .srgb()
         .build();
     let row_len = iw as usize * 4;

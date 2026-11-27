@@ -4,7 +4,8 @@
 //! with both transfer functions {Srgb, Linear} on input and output (where applicable).
 
 use zenresize::{
-    ChannelType, Filter, PixelDescriptor, ResizeConfig, Resizer, StreamingResize, TransferFunction,
+    Filter, ParametricFormat, PixelFormat, ResizeConfig, Resizer, SampleType, StreamingResize,
+    Transfer,
 };
 
 const IN_W: u32 = 40;
@@ -58,7 +59,7 @@ fn make_u16_image(r: u16, g: u16, b: u16, a: u16) -> Vec<u16> {
 fn same_format_u8_srgb() {
     let config = ResizeConfig::builder(IN_W, IN_H, OUT_W, OUT_H)
         .filter(Filter::Lanczos)
-        .format(PixelDescriptor::RGBA8_SRGB)
+        .format(PixelFormat::RGBA8_SRGB)
         .linear()
         .build();
     let input = make_u8_image(128, 64, 32, 255);
@@ -88,7 +89,7 @@ fn same_format_u8_srgb() {
 fn same_format_f32_linear() {
     let config = ResizeConfig::builder(IN_W, IN_H, OUT_W, OUT_H)
         .filter(Filter::Lanczos)
-        .format(PixelDescriptor::RGBAF32_LINEAR)
+        .format(PixelFormat::RGBAF32_LINEAR)
         .build();
     let input = make_f32_image(0.5, 0.3, 0.1, 1.0);
     let output = Resizer::new(&config).resize_f32(&input);
@@ -104,7 +105,7 @@ fn same_format_f32_linear() {
 fn same_format_u16_encoded() {
     let config = ResizeConfig::builder(IN_W, IN_H, OUT_W, OUT_H)
         .filter(Filter::Lanczos)
-        .format(PixelDescriptor::RGBA16_SRGB)
+        .format(PixelFormat::RGBA16_SRGB)
         .build();
     let input = make_u16_image(32768, 16384, 8192, 65535);
     let output = Resizer::new(&config).resize_u16(&input);
@@ -140,8 +141,8 @@ fn same_format_u16_encoded() {
 fn cross_u8_to_f32() {
     let config = ResizeConfig::builder(IN_W, IN_H, OUT_W, OUT_H)
         .filter(Filter::Lanczos)
-        .input(PixelDescriptor::RGBA8_SRGB)
-        .output(PixelDescriptor::RGBAF32_LINEAR)
+        .input(PixelFormat::RGBA8_SRGB)
+        .output(PixelFormat::RGBAF32_LINEAR)
         .linear()
         .build();
     let input = make_u8_image(128, 64, 32, 255);
@@ -158,8 +159,8 @@ fn cross_u8_to_f32() {
 fn cross_f32_to_u8() {
     let config = ResizeConfig::builder(IN_W, IN_H, OUT_W, OUT_H)
         .filter(Filter::Lanczos)
-        .input(PixelDescriptor::RGBAF32_LINEAR)
-        .output(PixelDescriptor::RGBA8_SRGB)
+        .input(PixelFormat::RGBAF32_LINEAR)
+        .output(PixelFormat::RGBA8_SRGB)
         .linear()
         .build();
     // 0.216 linear ≈ 128 sRGB, 0.0514 ≈ 64, 0.01444 ≈ 32
@@ -190,8 +191,8 @@ fn cross_f32_to_u8() {
 fn cross_u8_to_u16() {
     let config = ResizeConfig::builder(IN_W, IN_H, OUT_W, OUT_H)
         .filter(Filter::Lanczos)
-        .input(PixelDescriptor::RGBA8_SRGB)
-        .output(PixelDescriptor::RGBA16_SRGB)
+        .input(PixelFormat::RGBA8_SRGB)
+        .output(PixelFormat::RGBA16_SRGB)
         .linear()
         .build();
     let input = make_u8_image(128, 128, 128, 255);
@@ -216,8 +217,8 @@ fn cross_u8_to_u16() {
 fn cross_u16_to_u8() {
     let config = ResizeConfig::builder(IN_W, IN_H, OUT_W, OUT_H)
         .filter(Filter::Lanczos)
-        .input(PixelDescriptor::RGBA16_SRGB)
-        .output(PixelDescriptor::RGBA8_SRGB)
+        .input(PixelFormat::RGBA16_SRGB)
+        .output(PixelFormat::RGBA8_SRGB)
         .linear()
         .build();
     let input = make_u16_image(32768, 32768, 32768, 65535);
@@ -238,8 +239,8 @@ fn cross_u16_to_u8() {
 fn cross_u16_to_f32() {
     let config = ResizeConfig::builder(IN_W, IN_H, OUT_W, OUT_H)
         .filter(Filter::Lanczos)
-        .input(PixelDescriptor::RGBA16_SRGB)
-        .output(PixelDescriptor::RGBAF32_LINEAR)
+        .input(PixelFormat::RGBA16_SRGB)
+        .output(PixelFormat::RGBAF32_LINEAR)
         .build();
     let input = make_u16_image(32768, 0, 65535, 65535);
     let output = Resizer::new(&config).resize_u16_to_f32(&input);
@@ -257,8 +258,8 @@ fn cross_u16_to_f32() {
 fn cross_f32_to_u16() {
     let config = ResizeConfig::builder(IN_W, IN_H, OUT_W, OUT_H)
         .filter(Filter::Lanczos)
-        .input(PixelDescriptor::RGBAF32_LINEAR)
-        .output(PixelDescriptor::RGBA16_SRGB)
+        .input(PixelFormat::RGBAF32_LINEAR)
+        .output(PixelFormat::RGBA16_SRGB)
         .build();
     // 0.5 linear → ~0.735 sRGB → ~48163 u16
     let input = make_f32_image(0.5, 0.0, 1.0, 1.0);
@@ -288,7 +289,7 @@ fn roundtrip_u8_f32_u8() {
     // Direct u8 → u8
     let direct_config = ResizeConfig::builder(IN_W, IN_H, OUT_W, OUT_H)
         .filter(Filter::Lanczos)
-        .format(PixelDescriptor::RGBA8_SRGB)
+        .format(PixelFormat::RGBA8_SRGB)
         .linear()
         .build();
     let input = make_u8_image(200, 100, 50, 255);
@@ -297,8 +298,8 @@ fn roundtrip_u8_f32_u8() {
     // u8 → f32
     let to_f32_config = ResizeConfig::builder(IN_W, IN_H, OUT_W, OUT_H)
         .filter(Filter::Lanczos)
-        .input(PixelDescriptor::RGBA8_SRGB)
-        .output(PixelDescriptor::RGBAF32_LINEAR)
+        .input(PixelFormat::RGBA8_SRGB)
+        .output(PixelFormat::RGBAF32_LINEAR)
         .linear()
         .build();
     let f32_output = Resizer::new(&to_f32_config).resize_u8_to_f32(&input);
@@ -306,8 +307,8 @@ fn roundtrip_u8_f32_u8() {
     // f32 → u8 (identity resize, same dimensions)
     let to_u8_config = ResizeConfig::builder(OUT_W, OUT_H, OUT_W, OUT_H)
         .filter(Filter::Lanczos)
-        .input(PixelDescriptor::RGBAF32_LINEAR)
-        .output(PixelDescriptor::RGBA8_SRGB)
+        .input(PixelFormat::RGBAF32_LINEAR)
+        .output(PixelFormat::RGBA8_SRGB)
         .linear()
         .build();
     let roundtrip_output = Resizer::new(&to_u8_config).resize_f32_to_u8(&f32_output);
@@ -333,7 +334,7 @@ fn roundtrip_u8_u16_u8() {
     // Direct u8 → u8
     let direct_config = ResizeConfig::builder(IN_W, IN_H, OUT_W, OUT_H)
         .filter(Filter::Lanczos)
-        .format(PixelDescriptor::RGBA8_SRGB)
+        .format(PixelFormat::RGBA8_SRGB)
         .linear()
         .build();
     let input = make_u8_image(200, 100, 50, 255);
@@ -342,8 +343,8 @@ fn roundtrip_u8_u16_u8() {
     // u8 → u16
     let to_u16_config = ResizeConfig::builder(IN_W, IN_H, OUT_W, OUT_H)
         .filter(Filter::Lanczos)
-        .input(PixelDescriptor::RGBA8_SRGB)
-        .output(PixelDescriptor::RGBA16_SRGB)
+        .input(PixelFormat::RGBA8_SRGB)
+        .output(PixelFormat::RGBA16_SRGB)
         .linear()
         .build();
     let u16_output = Resizer::new(&to_u16_config).resize_u8_to_u16(&input);
@@ -351,8 +352,8 @@ fn roundtrip_u8_u16_u8() {
     // u16 → u8 (identity resize)
     let to_u8_config = ResizeConfig::builder(OUT_W, OUT_H, OUT_W, OUT_H)
         .filter(Filter::Lanczos)
-        .input(PixelDescriptor::RGBA16_SRGB)
-        .output(PixelDescriptor::RGBA8_SRGB)
+        .input(PixelFormat::RGBA16_SRGB)
+        .output(PixelFormat::RGBA8_SRGB)
         .linear()
         .build();
     let roundtrip_output = Resizer::new(&to_u8_config).resize_u16_to_u8(&u16_output);
@@ -382,8 +383,8 @@ fn tf_srgb_decode_linear_output() {
     // sRGB u8 → linear f32: sRGB decode, no output TF needed (f32 is always identity)
     let config = ResizeConfig::builder(IN_W, IN_H, OUT_W, OUT_H)
         .filter(Filter::Lanczos)
-        .input(PixelDescriptor::RGBA8_SRGB)
-        .output(PixelDescriptor::RGBAF32_LINEAR)
+        .input(PixelFormat::RGBA8_SRGB)
+        .output(PixelFormat::RGBAF32_LINEAR)
         .build();
     let input = make_u8_image(128, 128, 128, 255);
     let output = Resizer::new(&config).resize_u8_to_f32(&input);
@@ -399,8 +400,8 @@ fn tf_linear_input_srgb_encode() {
     // linear f32 → sRGB u8: no input TF, sRGB encode
     let config = ResizeConfig::builder(IN_W, IN_H, OUT_W, OUT_H)
         .filter(Filter::Lanczos)
-        .input(PixelDescriptor::RGBAF32_LINEAR)
-        .output(PixelDescriptor::RGBA8_SRGB)
+        .input(PixelFormat::RGBAF32_LINEAR)
+        .output(PixelFormat::RGBA8_SRGB)
         .build();
     // 0.216 linear → ~128 sRGB
     let input = make_f32_image(0.2158605, 0.2158605, 0.2158605, 1.0);
@@ -423,13 +424,13 @@ fn tf_none_decode_srgb_encode_shifts_brightness() {
     // from a normal sRGB→sRGB resize.
     let config_none_srgb = ResizeConfig::builder(IN_W, IN_H, OUT_W, OUT_H)
         .filter(Filter::Lanczos)
-        .input(PixelDescriptor::RGBA8_SRGB.with_transfer(TransferFunction::Linear))
-        .output(PixelDescriptor::RGBA8_SRGB)
+        .input(PixelFormat::RGBA8_SRGB.with_transfer(Transfer::Linear))
+        .output(PixelFormat::RGBA8_SRGB)
         .build();
 
     let config_srgb_srgb = ResizeConfig::builder(IN_W, IN_H, OUT_W, OUT_H)
         .filter(Filter::Lanczos)
-        .format(PixelDescriptor::RGBA8_SRGB)
+        .format(PixelFormat::RGBA8_SRGB)
         .build();
 
     let input = make_u8_image(128, 128, 128, 255);
@@ -448,8 +449,8 @@ fn tf_u16_srgb_to_u8_srgb() {
     // RGBA16_SRGB(sRGB) → RGBA8_SRGB(sRGB): just precision loss
     let config = ResizeConfig::builder(IN_W, IN_H, OUT_W, OUT_H)
         .filter(Filter::Lanczos)
-        .input(PixelDescriptor::RGBA16_SRGB)
-        .output(PixelDescriptor::RGBA8_SRGB)
+        .input(PixelFormat::RGBA16_SRGB)
+        .output(PixelFormat::RGBA8_SRGB)
         .build();
     // u16 32768 ≈ sRGB 128
     let input = make_u16_image(32768, 32768, 32768, 65535);
@@ -471,8 +472,8 @@ fn tf_u16_none_to_u8_none() {
     // Both sides are identity: u16 v/65535 → linear f32 → u8 clamp+round
     let config = ResizeConfig::builder(IN_W, IN_H, OUT_W, OUT_H)
         .filter(Filter::Lanczos)
-        .input(PixelDescriptor::RGBA16_SRGB.with_transfer(TransferFunction::Linear))
-        .output(PixelDescriptor::RGBA8_SRGB.with_transfer(TransferFunction::Linear))
+        .input(PixelFormat::RGBA16_SRGB.with_transfer(Transfer::Linear))
+        .output(PixelFormat::RGBA8_SRGB.with_transfer(Transfer::Linear))
         .build();
     // u16 32768 ≈ 0.5 → u8 128 (identity both ways)
     let input = make_u16_image(32768, 16384, 65535, 65535);
@@ -502,8 +503,8 @@ fn tf_u16_none_to_u8_none() {
 fn streaming_matches_fullframe_u8_to_f32() {
     let config = ResizeConfig::builder(IN_W, IN_H, OUT_W, OUT_H)
         .filter(Filter::Lanczos)
-        .input(PixelDescriptor::RGBA8_SRGB)
-        .output(PixelDescriptor::RGBAF32_LINEAR)
+        .input(PixelFormat::RGBA8_SRGB)
+        .output(PixelFormat::RGBAF32_LINEAR)
         .linear()
         .build();
 
@@ -545,8 +546,8 @@ fn streaming_matches_fullframe_u8_to_f32() {
 fn streaming_matches_fullframe_u16_to_u8() {
     let config = ResizeConfig::builder(IN_W, IN_H, OUT_W, OUT_H)
         .filter(Filter::Lanczos)
-        .input(PixelDescriptor::RGBA16_SRGB)
-        .output(PixelDescriptor::RGBA8_SRGB)
+        .input(PixelFormat::RGBA16_SRGB)
+        .output(PixelFormat::RGBA8_SRGB)
         .build();
 
     let input = make_u16_image(40000, 20000, 10000, 65535);
@@ -590,50 +591,50 @@ fn streaming_matches_fullframe_u16_to_u8() {
 
 #[test]
 fn all_9_pairs_smoke_test() {
-    let pairs: &[(PixelDescriptor, PixelDescriptor, &str)] = &[
+    let pairs: &[(ParametricFormat, ParametricFormat, &str)] = &[
         (
-            PixelDescriptor::RGBA8_SRGB,
-            PixelDescriptor::RGBA8_SRGB,
+            ParametricFormat::RGBA8_SRGB,
+            ParametricFormat::RGBA8_SRGB,
             "u8→u8",
         ),
         (
-            PixelDescriptor::RGBA8_SRGB,
-            PixelDescriptor::RGBAF32_LINEAR,
+            ParametricFormat::RGBA8_SRGB,
+            ParametricFormat::RGBAF32_LINEAR,
             "u8→f32",
         ),
         (
-            PixelDescriptor::RGBA8_SRGB,
-            PixelDescriptor::RGBA16_SRGB,
+            ParametricFormat::RGBA8_SRGB,
+            ParametricFormat::RGBA16_SRGB,
             "u8→u16",
         ),
         (
-            PixelDescriptor::RGBAF32_LINEAR,
-            PixelDescriptor::RGBA8_SRGB,
+            ParametricFormat::RGBAF32_LINEAR,
+            ParametricFormat::RGBA8_SRGB,
             "f32→u8",
         ),
         (
-            PixelDescriptor::RGBAF32_LINEAR,
-            PixelDescriptor::RGBAF32_LINEAR,
+            ParametricFormat::RGBAF32_LINEAR,
+            ParametricFormat::RGBAF32_LINEAR,
             "f32→f32",
         ),
         (
-            PixelDescriptor::RGBAF32_LINEAR,
-            PixelDescriptor::RGBA16_SRGB,
+            ParametricFormat::RGBAF32_LINEAR,
+            ParametricFormat::RGBA16_SRGB,
             "f32→u16",
         ),
         (
-            PixelDescriptor::RGBA16_SRGB,
-            PixelDescriptor::RGBA8_SRGB,
+            ParametricFormat::RGBA16_SRGB,
+            ParametricFormat::RGBA8_SRGB,
             "u16→u8",
         ),
         (
-            PixelDescriptor::RGBA16_SRGB,
-            PixelDescriptor::RGBAF32_LINEAR,
+            ParametricFormat::RGBA16_SRGB,
+            ParametricFormat::RGBAF32_LINEAR,
             "u16→f32",
         ),
         (
-            PixelDescriptor::RGBA16_SRGB,
-            PixelDescriptor::RGBA16_SRGB,
+            ParametricFormat::RGBA16_SRGB,
+            ParametricFormat::RGBA16_SRGB,
             "u16→u16",
         ),
     ];
@@ -648,15 +649,15 @@ fn all_9_pairs_smoke_test() {
         let mut resizer = Resizer::new(&config);
         let out_len = OUT_W as usize * OUT_H as usize * CH;
 
-        match in_fmt.channel_type() {
-            ChannelType::U8 => {
+        match in_fmt.layout.sample {
+            SampleType::U8 => {
                 let input = make_u8_image(128, 128, 128, 255);
-                match out_fmt.channel_type() {
-                    ChannelType::U8 => {
+                match out_fmt.layout.sample {
+                    SampleType::U8 => {
                         let output = resizer.resize(&input);
                         assert_eq!(output.len(), out_len, "{label}: wrong u8 output length");
                     }
-                    ChannelType::F32 => {
+                    SampleType::F32 => {
                         let output = resizer.resize_u8_to_f32(&input);
                         assert_eq!(output.len(), out_len, "{label}: wrong f32 output length");
                     }
@@ -666,14 +667,14 @@ fn all_9_pairs_smoke_test() {
                     }
                 }
             }
-            ChannelType::F32 => {
+            SampleType::F32 => {
                 let input = make_f32_image(0.5, 0.5, 0.5, 1.0);
-                match out_fmt.channel_type() {
-                    ChannelType::U8 => {
+                match out_fmt.layout.sample {
+                    SampleType::U8 => {
                         let output = resizer.resize_f32_to_u8(&input);
                         assert_eq!(output.len(), out_len, "{label}: wrong u8 output length");
                     }
-                    ChannelType::F32 => {
+                    SampleType::F32 => {
                         let output = resizer.resize_f32(&input);
                         assert_eq!(output.len(), out_len, "{label}: wrong f32 output length");
                     }
@@ -683,14 +684,14 @@ fn all_9_pairs_smoke_test() {
                     }
                 }
             }
-            ChannelType::U16 => {
+            SampleType::U16 => {
                 let input = make_u16_image(32768, 32768, 32768, 65535);
-                match out_fmt.channel_type() {
-                    ChannelType::U8 => {
+                match out_fmt.layout.sample {
+                    SampleType::U8 => {
                         let output = resizer.resize_u16_to_u8(&input);
                         assert_eq!(output.len(), out_len, "{label}: wrong u8 output length");
                     }
-                    ChannelType::F32 => {
+                    SampleType::F32 => {
                         let output = resizer.resize_u16_to_f32(&input);
                         assert_eq!(output.len(), out_len, "{label}: wrong f32 output length");
                     }
@@ -711,17 +712,14 @@ fn all_9_pairs_smoke_test() {
 
 #[test]
 fn transfer_matrix_u8_to_u8() {
-    let tfs = [
-        (TransferFunction::Srgb, "Srgb"),
-        (TransferFunction::Linear, "Linear"),
-    ];
+    let tfs = [(Transfer::Srgb, "Srgb"), (Transfer::Linear, "Linear")];
 
     for (in_tf, in_name) in &tfs {
         for (out_tf, out_name) in &tfs {
             let config = ResizeConfig::builder(IN_W, IN_H, OUT_W, OUT_H)
                 .filter(Filter::Lanczos)
-                .input(PixelDescriptor::RGBA8_SRGB.with_transfer(*in_tf))
-                .output(PixelDescriptor::RGBA8_SRGB.with_transfer(*out_tf))
+                .input(PixelFormat::RGBA8_SRGB.with_transfer(*in_tf))
+                .output(PixelFormat::RGBA8_SRGB.with_transfer(*out_tf))
                 .build();
             let input = make_u8_image(128, 128, 128, 255);
             let output = Resizer::new(&config).resize(&input);
@@ -748,17 +746,14 @@ fn transfer_matrix_u8_to_u8() {
 
 #[test]
 fn transfer_matrix_u16_to_u16() {
-    let tfs = [
-        (TransferFunction::Srgb, "Srgb"),
-        (TransferFunction::Linear, "Linear"),
-    ];
+    let tfs = [(Transfer::Srgb, "Srgb"), (Transfer::Linear, "Linear")];
 
     for (in_tf, in_name) in &tfs {
         for (out_tf, out_name) in &tfs {
             let config = ResizeConfig::builder(IN_W, IN_H, OUT_W, OUT_H)
                 .filter(Filter::Lanczos)
-                .input(PixelDescriptor::RGBA16_SRGB.with_transfer(*in_tf))
-                .output(PixelDescriptor::RGBA16_SRGB.with_transfer(*out_tf))
+                .input(PixelFormat::RGBA16_SRGB.with_transfer(*in_tf))
+                .output(PixelFormat::RGBA16_SRGB.with_transfer(*out_tf))
                 .build();
             let input = make_u16_image(32768, 32768, 32768, 65535);
             let output = Resizer::new(&config).resize_u16(&input);
@@ -791,8 +786,8 @@ fn transfer_matrix_u16_to_u16() {
 fn into_matches_alloc_u8_to_f32() {
     let config = ResizeConfig::builder(IN_W, IN_H, OUT_W, OUT_H)
         .filter(Filter::Lanczos)
-        .input(PixelDescriptor::RGBA8_SRGB)
-        .output(PixelDescriptor::RGBAF32_LINEAR)
+        .input(PixelFormat::RGBA8_SRGB)
+        .output(PixelFormat::RGBAF32_LINEAR)
         .linear()
         .build();
     let input = make_u8_image(128, 64, 32, 255);
@@ -808,8 +803,8 @@ fn into_matches_alloc_u8_to_f32() {
 fn into_matches_alloc_f32_to_u8() {
     let config = ResizeConfig::builder(IN_W, IN_H, OUT_W, OUT_H)
         .filter(Filter::Lanczos)
-        .input(PixelDescriptor::RGBAF32_LINEAR)
-        .output(PixelDescriptor::RGBA8_SRGB)
+        .input(PixelFormat::RGBAF32_LINEAR)
+        .output(PixelFormat::RGBA8_SRGB)
         .linear()
         .build();
     let input = make_f32_image(0.5, 0.3, 0.1, 1.0);

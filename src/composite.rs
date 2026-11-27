@@ -15,7 +15,7 @@
 use alloc::{vec, vec::Vec};
 
 pub use zenblend::BlendMode;
-use zenpixels::PixelDescriptor;
+use zenpixels::PixelFormat;
 
 /// Error type for compositing configuration.
 #[non_exhaustive]
@@ -108,12 +108,16 @@ impl SolidBackground {
     /// Create from sRGB u8 color values.
     ///
     /// The color is converted to premultiplied linear f32.
-    /// For non-alpha descriptors (Gray, Rgb), alpha is set to 1.0.
-    pub fn from_srgb_u8(r: u8, g: u8, b: u8, a: u8, desc: PixelDescriptor) -> Self {
+    /// For non-alpha formats (Gray, Rgb, Rgbx), alpha is set to 1.0.
+    pub fn from_srgb_u8(r: u8, g: u8, b: u8, a: u8, format: impl AsRef<PixelFormat>) -> Self {
+        Self::from_srgb_u8_inner(r, g, b, a, format.as_ref())
+    }
+
+    fn from_srgb_u8_inner(r: u8, g: u8, b: u8, a: u8, format: &PixelFormat) -> Self {
         let lr = linear_srgb::precise::srgb_to_linear(r as f32 / 255.0);
         let lg = linear_srgb::precise::srgb_to_linear(g as f32 / 255.0);
         let lb = linear_srgb::precise::srgb_to_linear(b as f32 / 255.0);
-        let fa = if desc.has_alpha() {
+        let fa = if crate::pixel::format_has_alpha(format) {
             a as f32 / 255.0
         } else {
             1.0
@@ -128,9 +132,13 @@ impl SolidBackground {
     /// Create from linear f32 color values (already in linear light).
     ///
     /// Values should be straight (non-premultiplied). They will be premultiplied internally.
-    /// For non-alpha descriptors, alpha is forced to 1.0.
-    pub fn from_linear(r: f32, g: f32, b: f32, a: f32, desc: PixelDescriptor) -> Self {
-        let fa = if desc.has_alpha() { a } else { 1.0 };
+    /// For non-alpha formats, alpha is forced to 1.0.
+    pub fn from_linear(r: f32, g: f32, b: f32, a: f32, format: impl AsRef<PixelFormat>) -> Self {
+        let fa = if crate::pixel::format_has_alpha(format.as_ref()) {
+            a
+        } else {
+            1.0
+        };
         Self {
             pixel: [r * fa, g * fa, b * fa, fa],
             opaque: fa >= 1.0,
@@ -138,7 +146,7 @@ impl SolidBackground {
     }
 
     /// Fully transparent background (equivalent to [`NoBackground`] but as a concrete type).
-    pub fn transparent(_desc: PixelDescriptor) -> Self {
+    pub fn transparent(_format: impl AsRef<PixelFormat>) -> Self {
         Self {
             pixel: [0.0; 4],
             opaque: false,
@@ -146,13 +154,13 @@ impl SolidBackground {
     }
 
     /// Opaque white background.
-    pub fn white(desc: PixelDescriptor) -> Self {
-        Self::from_srgb_u8(255, 255, 255, 255, desc)
+    pub fn white(format: impl AsRef<PixelFormat>) -> Self {
+        Self::from_srgb_u8(255, 255, 255, 255, format)
     }
 
     /// Opaque black background.
-    pub fn black(desc: PixelDescriptor) -> Self {
-        Self::from_srgb_u8(0, 0, 0, 255, desc)
+    pub fn black(format: impl AsRef<PixelFormat>) -> Self {
+        Self::from_srgb_u8(0, 0, 0, 255, format)
     }
 }
 
@@ -402,7 +410,7 @@ mod tests {
 
     #[test]
     fn solid_background_white() {
-        let bg = SolidBackground::white(PixelDescriptor::RGBA8_SRGB);
+        let bg = SolidBackground::white(PixelFormat::RGBA8_SRGB);
         assert!(bg.is_opaque());
         assert!(!bg.is_transparent());
         let pixel = bg.solid_pixel().unwrap();
@@ -415,7 +423,7 @@ mod tests {
 
     #[test]
     fn solid_background_transparent() {
-        let bg = SolidBackground::transparent(PixelDescriptor::RGBA8_SRGB);
+        let bg = SolidBackground::transparent(PixelFormat::RGBA8_SRGB);
         assert!(bg.is_transparent());
         assert!(!bg.is_opaque());
         let pixel = bg.solid_pixel().unwrap();
@@ -424,7 +432,7 @@ mod tests {
 
     #[test]
     fn solid_background_from_srgb() {
-        let bg = SolidBackground::from_srgb_u8(128, 0, 0, 128, PixelDescriptor::RGBA8_SRGB);
+        let bg = SolidBackground::from_srgb_u8(128, 0, 0, 128, PixelFormat::RGBA8_SRGB);
         assert!(!bg.is_opaque());
         assert!(!bg.is_transparent());
         let pixel = bg.solid_pixel().unwrap();
@@ -493,7 +501,7 @@ mod tests {
 
     #[test]
     fn composite_dispatch_solid_opaque() {
-        let mut bg = SolidBackground::white(PixelDescriptor::RGBA8_SRGB);
+        let mut bg = SolidBackground::white(PixelFormat::RGBA8_SRGB);
         let mut src = [0.0, 0.0, 0.0, 0.0]; // transparent fg
         let mut buf = Vec::new(); // not used for solid
         composite_dispatch(&mut src, &mut bg, &mut buf, 0, 4, BlendMode::SrcOver);

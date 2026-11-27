@@ -26,7 +26,7 @@ fn streaming_resize_composite(
     bg: zenresize::SolidBackground,
 ) -> Vec<u8> {
     let in_w = config.in_width as usize;
-    let channels = config.input.channels();
+    let channels = config.channels();
     let row_len = in_w * channels;
     let in_h = config.in_height as usize;
     let mut resizer = zenresize::StreamingResize::with_background(config, bg).unwrap();
@@ -49,7 +49,7 @@ fn streaming_resize_composite(
 
 fn streaming_resize_no_bg(config: &zenresize::ResizeConfig, input: &[u8]) -> Vec<u8> {
     let in_w = config.in_width as usize;
-    let channels = config.input.channels();
+    let channels = config.channels();
     let row_len = in_w * channels;
     let in_h = config.in_height as usize;
     let mut resizer = zenresize::StreamingResize::new(config);
@@ -106,7 +106,7 @@ zenbench::main!(|suite| {
     for s in &scenarios {
         let config = zenresize::ResizeConfig::builder(s.in_w, s.in_h, s.out_w, s.out_h)
             .filter(zenresize::Filter::Lanczos)
-            .format(zenresize::PixelDescriptor::RGBA8_SRGB)
+            .format(zenresize::PixelFormat::RGBA8_SRGB)
             .linear()
             .build();
 
@@ -137,9 +137,8 @@ zenbench::main!(|suite| {
                     let c = config.clone();
                     let i = input.clone();
                     b.iter(|| {
-                        let bg = zenresize::SolidBackground::white(
-                            zenresize::PixelDescriptor::RGBA8_SRGB,
-                        );
+                        let bg =
+                            zenresize::SolidBackground::white(zenresize::PixelFormat::RGBA8_SRGB);
                         black_box(streaming_resize_composite(&c, &i, bg));
                     });
                 });
@@ -157,7 +156,7 @@ zenbench::main!(|suite| {
                             128,
                             128,
                             128,
-                            zenresize::PixelDescriptor::RGBA8_SRGB,
+                            zenresize::PixelFormat::RGBA8_SRGB,
                         );
                         black_box(streaming_resize_composite(&c, &i, bg));
                     });

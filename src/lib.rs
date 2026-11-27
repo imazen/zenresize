@@ -12,14 +12,14 @@
 //! # Quick Start
 //!
 //! ```
-//! use zenresize::{Resizer, ResizeConfig, Filter, PixelDescriptor};
+//! use zenresize::{Resizer, ResizeConfig, Filter, PixelFormat};
 //!
 //! // Create a 4×4 RGBA test image
 //! let input_pixels = vec![128u8; 4 * 4 * 4];
 //!
 //! let config = ResizeConfig::builder(4, 4, 2, 2)
 //!     .filter(Filter::Lanczos)
-//!     .format(PixelDescriptor::RGBA8_SRGB)
+//!     .format(PixelFormat::RGBA8_SRGB)
 //!     .build();
 //!
 //! let output = Resizer::new(&config).resize(&input_pixels);
@@ -58,7 +58,8 @@ pub mod simd;
 
 // Re-exports from zenpixels
 pub use zenpixels::{
-    AlphaMode, ChannelLayout, ChannelType, Orientation, PixelDescriptor, TransferFunction,
+    AlphaMode, ChannelOrder, ColorSpace, HlgMode, Orientation, ParametricColor, ParametricFormat,
+    PixelFormat, Primaries, SampleLayout, SampleType, SignalRange, Transfer,
 };
 
 // Re-exports: minimal public API

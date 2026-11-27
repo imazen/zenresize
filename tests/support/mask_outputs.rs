@@ -1,7 +1,7 @@
 //! Shared oracle for the mask diagnostic and asserting integration test.
 use archmage::testing::{CompileTimePolicy, for_each_token_permutation};
 use zenresize::{
-    Background, Filter, MaskFill, MaskSource, PixelDescriptor, ResizeConfig, SolidBackground,
+    Background, Filter, MaskFill, MaskSource, PixelFormat, ResizeConfig, SolidBackground,
     StreamingResize,
 };
 
@@ -86,7 +86,7 @@ pub(crate) fn run(mut check: impl FnMut(&str, usize, usize)) {
                 Filter::MagicKernelSharp2021,
             ] {
                 let config = ResizeConfig::builder(iw, ih, ow, oh)
-                    .format(PixelDescriptor::RGBA8_SRGB)
+                    .format(PixelFormat::RGBA8_SRGB)
                     .filter(filter)
                     .linear()
                     .build();
@@ -113,7 +113,7 @@ pub(crate) fn run(mut check: impl FnMut(&str, usize, usize)) {
                         bg[1],
                         bg[2],
                         bg[3],
-                        PixelDescriptor::RGBA8_SRGB,
+                        PixelFormat::RGBA8_SRGB,
                     );
                     let reference = bytes(
                         StreamingResize::with_background(&config, owned)
