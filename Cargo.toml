@@ -179,4 +179,4 @@ harness = false
 
 # The zenpixels 0.5 integration cohort.
 [patch.crates-io]
-zenpixels = { git = "https://github.com/imazen/zenpixels", rev = "8bcf0fb63dd50dc0a9d1004f9b6e08da5a0d7bd8" }
+zenpixels = { git = "https://github.com/imazen/zenpixels", rev = "07a9efb91a3e2d1a693db1b0d057377efcd35966" }
