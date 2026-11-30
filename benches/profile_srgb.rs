@@ -29,7 +29,7 @@ fn main() {
 
     let config = zenresize::ResizeConfig::builder(w, h, w / 2, h / 2)
         .filter(zenresize::Filter::Lanczos)
-        .format(zenresize::PixelDescriptor::RGBX8_SRGB)
+        .format(zenresize::PixelFormat::RGBX8_SRGB)
         .srgb()
         .build();
 

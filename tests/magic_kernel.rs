@@ -1,7 +1,7 @@
 //! Clean-room oracle: compose a quadratic B-spline with discrete sharpening.
 //! Production instead evaluates expanded piecewise quadratics.
 use zenresize::filter::InterpolationDetails;
-use zenresize::{Filter, PixelDescriptor, ResizeConfig, Resizer, StreamingResize};
+use zenresize::{Filter, PixelFormat, ResizeConfig, Resizer, StreamingResize};
 
 fn spline(x: f64) -> f64 {
     let t = x.abs();
@@ -107,7 +107,7 @@ fn magic_fullframe_and_streaming_match_dense_oracle() {
                 .collect();
             let config = ResizeConfig::builder(w as u32, h as u32, ow as u32, oh as u32)
                 .filter(filter)
-                .format(PixelDescriptor::RGBAF32_LINEAR)
+                .format(PixelFormat::RGBAF32_LINEAR)
                 .build();
             let actual = Resizer::new(&config).resize_f32(&input);
             let mut stream = StreamingResize::new(&config);
@@ -172,7 +172,7 @@ fn mitchell_comparison_and_integer_constant_preservation() {
         for (w, h, ow, oh) in [(1, 1, 11, 9), (17, 13, 5, 3), (5, 3, 17, 13)] {
             let config = ResizeConfig::builder(w, h, ow, oh)
                 .filter(filter)
-                .format(PixelDescriptor::RGBA8_SRGB)
+                .format(PixelFormat::RGBA8_SRGB)
                 .srgb()
                 .build();
             let input: Vec<u8> = (0..w * h).flat_map(|_| [80, 120, 160, 255]).collect();

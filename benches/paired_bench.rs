@@ -85,7 +85,7 @@ fn test_image() -> TestImage {
 fn run_zenresize_srgb(img: &TestImage, out_w: u32, out_h: u32) -> Vec<u8> {
     let config = zenresize::ResizeConfig::builder(img.width, img.height, out_w, out_h)
         .filter(zenresize::Filter::Lanczos)
-        .format(zenresize::PixelDescriptor::RGBX8_SRGB)
+        .format(zenresize::PixelFormat::RGBX8_SRGB)
         .srgb()
         .build();
     zenresize::Resizer::new(&config).resize(&img.rgba)
@@ -94,7 +94,7 @@ fn run_zenresize_srgb(img: &TestImage, out_w: u32, out_h: u32) -> Vec<u8> {
 fn run_zenresize_linear(img: &TestImage, out_w: u32, out_h: u32) -> Vec<u8> {
     let config = zenresize::ResizeConfig::builder(img.width, img.height, out_w, out_h)
         .filter(zenresize::Filter::Lanczos)
-        .format(zenresize::PixelDescriptor::RGBA8_SRGB)
+        .format(zenresize::PixelFormat::RGBA8_SRGB)
         .linear()
         .build();
     zenresize::Resizer::new(&config).resize(&img.rgba)
@@ -103,7 +103,7 @@ fn run_zenresize_linear(img: &TestImage, out_w: u32, out_h: u32) -> Vec<u8> {
 fn run_zenresize_linear_i16(img: &TestImage, out_w: u32, out_h: u32) -> Vec<u8> {
     let config = zenresize::ResizeConfig::builder(img.width, img.height, out_w, out_h)
         .filter(zenresize::Filter::Lanczos)
-        .format(zenresize::PixelDescriptor::RGBX8_SRGB)
+        .format(zenresize::PixelFormat::RGBX8_SRGB)
         .linear()
         .build();
     zenresize::Resizer::new(&config).resize(&img.rgba)
@@ -209,8 +209,9 @@ fn run_zenresize_f32(img: &TestImage, out_w: u32, out_h: u32) -> Vec<u8> {
     let config = zenresize::ResizeConfig::builder(img.width, img.height, out_w, out_h)
         .filter(zenresize::Filter::Lanczos)
         .format(
-            zenresize::PixelDescriptor::RGBAF32_LINEAR
-                .with_alpha(Some(zenresize::AlphaMode::Undefined)),
+            zenresize::PixelFormat::RGBAF32_LINEAR
+                .with_alpha(zenresize::AlphaMode::Opaque)
+                .unwrap(),
         )
         .build();
     let result_f32 = zenresize::Resizer::new(&config).resize_f32(&img.rgba_f32);
@@ -495,7 +496,7 @@ fn main() {
     {
         let config = zenresize::ResizeConfig::builder(img.width, img.height, out_w, out_h)
             .filter(zenresize::Filter::Lanczos)
-            .format(zenresize::PixelDescriptor::RGBX8_SRGB)
+            .format(zenresize::PixelFormat::RGBX8_SRGB)
             .srgb()
             .build();
         let mut resizer = zenresize::Resizer::new(&config);
@@ -530,7 +531,7 @@ fn main() {
         // Linear f32 path — same as zenresize_linear but through streaming API
         let config = zenresize::ResizeConfig::builder(img.width, img.height, out_w, out_h)
             .filter(zenresize::Filter::Lanczos)
-            .format(zenresize::PixelDescriptor::RGBA8_SRGB)
+            .format(zenresize::PixelFormat::RGBA8_SRGB)
             .linear()
             .build();
 
