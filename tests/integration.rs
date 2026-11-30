@@ -4,8 +4,8 @@
 //! edge cases, stride handling, and format combinations.
 
 use zenresize::{
-    AlphaMode, ChannelOrder, ColorSpace, Filter, ParametricFormat, PixelFormat, ResizeConfig,
-    Resizer, SampleLayout, SampleType, StreamingResize,
+    AlphaMode, ChannelOrder, ColorSpace, Filter, PixelFormat, ResizeConfig, Resizer, SampleLayout,
+    SampleType, StreamingResize,
 };
 
 fn config_srgb(in_w: u32, in_h: u32, out_w: u32, out_h: u32) -> ResizeConfig {
@@ -486,7 +486,11 @@ fn resize_rgbx_no_premul() {
 fn resize_premultiplied_alpha() {
     // RgbaPremul: 4 channels, already premultiplied — skip premul/unpremul
     let config = ResizeConfig::builder(20, 20, 10, 10)
-        .format(PixelFormat::RGBA8_SRGB.with_alpha(AlphaMode::Premultiplied))
+        .format(
+            PixelFormat::RGBA8_SRGB
+                .with_alpha(AlphaMode::Premultiplied)
+                .unwrap(),
+        )
         .srgb()
         .build();
 
@@ -532,7 +536,8 @@ fn resize_f32_gradient() {
     let rgbx_f32 = PixelFormat::new(
         SampleLayout::new(SampleType::F32, ChannelOrder::Rgbx),
         ColorSpace::LINEAR_SRGB.with_alpha(AlphaMode::Undefined),
-    );
+    )
+    .unwrap();
     let config = ResizeConfig::builder(30, 30, 15, 15)
         .format(rgbx_f32)
         .linear()
@@ -725,23 +730,23 @@ fn no_catastrophic_errors_across_all_combinations() {
     ];
 
     // Path configs: (format, color_space_fn, label)
-    let path_configs: Vec<(ParametricFormat, bool, &str)> = vec![
-        (ParametricFormat::RGBX8_SRGB, false, "srgb-noalpha"),
-        (ParametricFormat::RGBA8_SRGB, false, "srgb-alpha"),
-        (ParametricFormat::RGBX8_SRGB, true, "linear-noalpha"),
-        (ParametricFormat::RGBA8_SRGB, true, "linear-alpha"),
+    let path_configs: Vec<(PixelFormat, bool, &str)> = vec![
+        (PixelFormat::RGBX8_SRGB, false, "srgb-noalpha"),
+        (PixelFormat::RGBA8_SRGB, false, "srgb-alpha"),
+        (PixelFormat::RGBX8_SRGB, true, "linear-noalpha"),
+        (PixelFormat::RGBA8_SRGB, true, "linear-alpha"),
     ];
 
     let mut failures: Vec<String> = Vec::new();
 
     for &filter in Filter::all() {
         for &(in_size, out_size, scale_name) in scales {
-            for &(format, linearize, path_name) in &path_configs {
+            for (format, linearize, path_name) in &path_configs {
                 let config = {
                     let mut b = ResizeConfig::builder(in_size, in_size, out_size, out_size)
                         .filter(filter)
-                        .format(format);
-                    if linearize {
+                        .format(format.clone());
+                    if *linearize {
                         b = b.linear();
                     } else {
                         b = b.srgb();

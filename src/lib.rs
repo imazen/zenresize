@@ -58,8 +58,8 @@ pub mod simd;
 
 // Re-exports from zenpixels
 pub use zenpixels::{
-    AlphaMode, ChannelOrder, ColorSpace, HlgMode, Orientation, ParametricColor, ParametricFormat,
-    PixelFormat, Primaries, SampleLayout, SampleType, SignalRange, Transfer,
+    AlphaMode, ChannelOrder, ColorSpace, HlgMode, Orientation, PixelFormat, Primaries,
+    SampleLayout, SampleType, SignalRange, Transfer,
 };
 
 // Re-exports: minimal public API

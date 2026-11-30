@@ -6,7 +6,11 @@ fn main() {
 
     let config = zenresize::ResizeConfig::builder(w, h, ow, oh)
         .filter(zenresize::Filter::Lanczos)
-        .format(zenresize::PixelFormat::RGBAF32_LINEAR.with_alpha(zenresize::AlphaMode::Opaque))
+        .format(
+            zenresize::PixelFormat::RGBAF32_LINEAR
+                .with_alpha(zenresize::AlphaMode::Opaque)
+                .unwrap(),
+        )
         .build();
 
     for _ in 0..10 {

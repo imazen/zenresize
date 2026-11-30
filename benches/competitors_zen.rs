@@ -78,7 +78,11 @@ fn zen_linear_i16(src: &[u8], iw: u32, ih: u32, ow: u32, oh: u32) -> Vec<u8> {
 fn zen_f32(src_f32: &[f32], iw: u32, ih: u32, ow: u32, oh: u32) -> Vec<f32> {
     let config = zenresize::ResizeConfig::builder(iw, ih, ow, oh)
         .filter(zenresize::Filter::Lanczos)
-        .format(zenresize::PixelFormat::RGBAF32_LINEAR.with_alpha(zenresize::AlphaMode::Opaque))
+        .format(
+            zenresize::PixelFormat::RGBAF32_LINEAR
+                .with_alpha(zenresize::AlphaMode::Opaque)
+                .unwrap(),
+        )
         .build();
     zenresize::Resizer::new(&config).resize_f32(src_f32)
 }

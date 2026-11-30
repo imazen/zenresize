@@ -170,7 +170,7 @@ impl<B: Background> Resizer<B> {
     /// Panics if the config uses `LinearF32` format (use [`resize_f32`](Self::resize_f32) instead).
     pub fn resize(&mut self, input: &[u8]) -> Vec<u8> {
         assert!(
-            self.config.input.layout.sample == SampleType::U8,
+            self.config.input.layout().sample() == SampleType::U8,
             "resize() requires Srgb8 format; use resize_f32() for LinearF32 or resize_u16() for Encoded16"
         );
         let len = self.config.total_output_len();
@@ -185,14 +185,14 @@ impl<B: Background> Resizer<B> {
     /// Panics if the config uses `LinearF32` format.
     pub fn resize_into(&mut self, input: &[u8], output: &mut [u8]) {
         assert!(
-            self.config.input.layout.sample == SampleType::U8,
+            self.config.input.layout().sample() == SampleType::U8,
             "resize_into() requires Srgb8 format; use resize_f32_into() for LinearF32 or resize_u16_into() for Encoded16"
         );
         let config = &self.config;
         let in_stride = config.effective_in_stride();
         let in_row_len = config.input_row_len();
         let out_row_len = config.total_output_row_len();
-        let channels = config.input.layout.channels();
+        let channels = config.input.layout().channels();
         let in_h = config.in_height as usize;
         let out_h = config.total_output_height() as usize;
 
@@ -251,7 +251,7 @@ impl<B: Background> Resizer<B> {
     /// Panics if the config uses `Srgb8` format (use [`resize`](Self::resize) instead).
     pub fn resize_f32(&mut self, input: &[f32]) -> Vec<f32> {
         assert!(
-            self.config.input.layout.sample == SampleType::F32,
+            self.config.input.layout().sample() == SampleType::F32,
             "resize_f32() requires LinearF32 format; use resize() for Srgb8 or resize_u16() for Encoded16"
         );
         let len = self.config.total_output_len();
@@ -266,14 +266,14 @@ impl<B: Background> Resizer<B> {
     /// Panics if the config uses `Srgb8` format.
     pub fn resize_f32_into(&mut self, input: &[f32], output: &mut [f32]) {
         assert!(
-            self.config.input.layout.sample == SampleType::F32,
+            self.config.input.layout().sample() == SampleType::F32,
             "resize_f32_into() requires LinearF32 format; use resize_into() for Srgb8 or resize_u16_into() for Encoded16"
         );
         let config = &self.config;
         let in_stride = config.effective_in_stride();
         let in_row_len = config.input_row_len();
         let out_row_len = config.total_output_row_len();
-        let out_channels = config.output.layout.channels();
+        let out_channels = config.output.layout().channels();
         let in_h = config.in_height as usize;
         let out_h = config.total_output_height() as usize;
 
@@ -334,7 +334,7 @@ impl<B: Background> Resizer<B> {
     /// Panics if the config doesn't use `Encoded16` format.
     pub fn resize_u16(&mut self, input: &[u16]) -> Vec<u16> {
         assert!(
-            self.config.input.layout.sample == SampleType::U16,
+            self.config.input.layout().sample() == SampleType::U16,
             "resize_u16() requires Encoded16 format"
         );
         let len = self.config.total_output_len();
@@ -349,7 +349,7 @@ impl<B: Background> Resizer<B> {
     /// Panics if the config doesn't use `Encoded16` format.
     pub fn resize_u16_into(&mut self, input: &[u16], output: &mut [u16]) {
         assert!(
-            self.config.input.layout.sample == SampleType::U16,
+            self.config.input.layout().sample() == SampleType::U16,
             "resize_u16_into() requires Encoded16 format"
         );
         let config = &self.config;
@@ -391,11 +391,11 @@ impl<B: Background> Resizer<B> {
     /// Resize u8 input to f32 output, allocating and returning the output.
     pub fn resize_u8_to_f32(&mut self, input: &[u8]) -> Vec<f32> {
         assert!(
-            self.config.input.layout.sample == SampleType::U8,
+            self.config.input.layout().sample() == SampleType::U8,
             "input must be u8"
         );
         assert!(
-            self.config.output.layout.sample == SampleType::F32,
+            self.config.output.layout().sample() == SampleType::F32,
             "output must be LinearF32"
         );
         let len = self.config.total_output_len();
@@ -407,11 +407,11 @@ impl<B: Background> Resizer<B> {
     /// Resize u8 input to f32 output into a caller-provided buffer.
     pub fn resize_u8_to_f32_into(&mut self, input: &[u8], output: &mut [f32]) {
         assert!(
-            self.config.input.layout.sample == SampleType::U8,
+            self.config.input.layout().sample() == SampleType::U8,
             "input must be u8"
         );
         assert!(
-            self.config.output.layout.sample == SampleType::F32,
+            self.config.output.layout().sample() == SampleType::F32,
             "output must be LinearF32"
         );
         let config = &self.config;
@@ -449,11 +449,11 @@ impl<B: Background> Resizer<B> {
     /// Resize f32 input to u8 output, allocating and returning the output.
     pub fn resize_f32_to_u8(&mut self, input: &[f32]) -> Vec<u8> {
         assert!(
-            self.config.input.layout.sample == SampleType::F32,
+            self.config.input.layout().sample() == SampleType::F32,
             "input must be f32"
         );
         assert!(
-            self.config.output.layout.sample == SampleType::U8,
+            self.config.output.layout().sample() == SampleType::U8,
             "output must be u8"
         );
         let len = self.config.total_output_len();
@@ -465,11 +465,11 @@ impl<B: Background> Resizer<B> {
     /// Resize f32 input to u8 output into a caller-provided buffer.
     pub fn resize_f32_to_u8_into(&mut self, input: &[f32], output: &mut [u8]) {
         assert!(
-            self.config.input.layout.sample == SampleType::F32,
+            self.config.input.layout().sample() == SampleType::F32,
             "input must be f32"
         );
         assert!(
-            self.config.output.layout.sample == SampleType::U8,
+            self.config.output.layout().sample() == SampleType::U8,
             "output must be u8"
         );
         let config = &self.config;
@@ -507,11 +507,11 @@ impl<B: Background> Resizer<B> {
     /// Resize u8 input to u16 output, allocating and returning the output.
     pub fn resize_u8_to_u16(&mut self, input: &[u8]) -> Vec<u16> {
         assert!(
-            self.config.input.layout.sample == SampleType::U8,
+            self.config.input.layout().sample() == SampleType::U8,
             "input must be u8"
         );
         assert!(
-            self.config.output.layout.sample == SampleType::U16,
+            self.config.output.layout().sample() == SampleType::U16,
             "output must be Encoded16"
         );
         let len = self.config.total_output_len();
@@ -523,11 +523,11 @@ impl<B: Background> Resizer<B> {
     /// Resize u8 input to u16 output into a caller-provided buffer.
     pub fn resize_u8_to_u16_into(&mut self, input: &[u8], output: &mut [u16]) {
         assert!(
-            self.config.input.layout.sample == SampleType::U8,
+            self.config.input.layout().sample() == SampleType::U8,
             "input must be u8"
         );
         assert!(
-            self.config.output.layout.sample == SampleType::U16,
+            self.config.output.layout().sample() == SampleType::U16,
             "output must be Encoded16"
         );
         let config = &self.config;
@@ -565,11 +565,11 @@ impl<B: Background> Resizer<B> {
     /// Resize u16 input to u8 output, allocating and returning the output.
     pub fn resize_u16_to_u8(&mut self, input: &[u16]) -> Vec<u8> {
         assert!(
-            self.config.input.layout.sample == SampleType::U16,
+            self.config.input.layout().sample() == SampleType::U16,
             "input must be u16"
         );
         assert!(
-            self.config.output.layout.sample == SampleType::U8,
+            self.config.output.layout().sample() == SampleType::U8,
             "output must be u8"
         );
         let len = self.config.total_output_len();
@@ -581,11 +581,11 @@ impl<B: Background> Resizer<B> {
     /// Resize u16 input to u8 output into a caller-provided buffer.
     pub fn resize_u16_to_u8_into(&mut self, input: &[u16], output: &mut [u8]) {
         assert!(
-            self.config.input.layout.sample == SampleType::U16,
+            self.config.input.layout().sample() == SampleType::U16,
             "input must be u16"
         );
         assert!(
-            self.config.output.layout.sample == SampleType::U8,
+            self.config.output.layout().sample() == SampleType::U8,
             "output must be u8"
         );
         let config = &self.config;
@@ -623,11 +623,11 @@ impl<B: Background> Resizer<B> {
     /// Resize u16 input to f32 output, allocating and returning the output.
     pub fn resize_u16_to_f32(&mut self, input: &[u16]) -> Vec<f32> {
         assert!(
-            self.config.input.layout.sample == SampleType::U16,
+            self.config.input.layout().sample() == SampleType::U16,
             "input must be u16"
         );
         assert!(
-            self.config.output.layout.sample == SampleType::F32,
+            self.config.output.layout().sample() == SampleType::F32,
             "output must be LinearF32"
         );
         let len = self.config.total_output_len();
@@ -639,11 +639,11 @@ impl<B: Background> Resizer<B> {
     /// Resize u16 input to f32 output into a caller-provided buffer.
     pub fn resize_u16_to_f32_into(&mut self, input: &[u16], output: &mut [f32]) {
         assert!(
-            self.config.input.layout.sample == SampleType::U16,
+            self.config.input.layout().sample() == SampleType::U16,
             "input must be u16"
         );
         assert!(
-            self.config.output.layout.sample == SampleType::F32,
+            self.config.output.layout().sample() == SampleType::F32,
             "output must be LinearF32"
         );
         let config = &self.config;
@@ -681,11 +681,11 @@ impl<B: Background> Resizer<B> {
     /// Resize f32 input to u16 output, allocating and returning the output.
     pub fn resize_f32_to_u16(&mut self, input: &[f32]) -> Vec<u16> {
         assert!(
-            self.config.input.layout.sample == SampleType::F32,
+            self.config.input.layout().sample() == SampleType::F32,
             "input must be f32"
         );
         assert!(
-            self.config.output.layout.sample == SampleType::U16,
+            self.config.output.layout().sample() == SampleType::U16,
             "output must be Encoded16"
         );
         let len = self.config.total_output_len();
@@ -697,11 +697,11 @@ impl<B: Background> Resizer<B> {
     /// Resize f32 input to u16 output into a caller-provided buffer.
     pub fn resize_f32_to_u16_into(&mut self, input: &[f32], output: &mut [u16]) {
         assert!(
-            self.config.input.layout.sample == SampleType::F32,
+            self.config.input.layout().sample() == SampleType::F32,
             "input must be f32"
         );
         assert!(
-            self.config.output.layout.sample == SampleType::U16,
+            self.config.output.layout().sample() == SampleType::U16,
             "output must be Encoded16"
         );
         let config = &self.config;
@@ -773,7 +773,7 @@ mod imgref_impl {
     {
         let format = format.into();
         assert_eq!(core::mem::size_of::<P>(), 4, "pixel type must be 4 bytes");
-        assert_eq!(format.layout.channels(), 4, "format must be 4-channel");
+        assert_eq!(format.layout().channels(), 4, "format must be 4-channel");
 
         let mut cfg = config.clone();
         cfg.in_width = img.width() as u32;
@@ -1644,7 +1644,8 @@ mod tests {
         let rgbx_f32 = PixelFormat::new(
             SampleLayout::new(SampleType::F32, ChannelOrder::Rgbx),
             ColorSpace::LINEAR_SRGB.with_alpha(AlphaMode::Undefined),
-        );
+        )
+        .unwrap();
         let config = ResizeConfig::builder(20, 20, 10, 10)
             .filter(Filter::Lanczos)
             .format(rgbx_f32)
@@ -1792,11 +1793,18 @@ mod tests {
     #[test]
     fn rejects_premultiplied_input() {
         let config = ResizeConfig::builder(10, 10, 5, 5)
-            .format(PixelFormat::RGBA8_SRGB.with_alpha(AlphaMode::Premultiplied))
+            .format(
+                PixelFormat::RGBA8_SRGB
+                    .with_alpha(AlphaMode::Premultiplied)
+                    .unwrap(),
+            )
             .build();
 
-        let bg =
-            SolidBackground::white(PixelFormat::RGBA8_SRGB.with_alpha(AlphaMode::Premultiplied));
+        let bg = SolidBackground::white(
+            PixelFormat::RGBA8_SRGB
+                .with_alpha(AlphaMode::Premultiplied)
+                .unwrap(),
+        );
         let result = Resizer::with_background(&config, bg);
         assert!(
             matches!(

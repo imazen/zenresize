@@ -154,7 +154,11 @@ fn main() {
     // --- f32 end-to-end, no alpha ---
     let config_f32_noalpha = zenresize::ResizeConfig::builder(w, h, out_w, out_h)
         .filter(zenresize::Filter::Lanczos)
-        .format(zenresize::PixelFormat::RGBAF32_LINEAR.with_alpha(zenresize::AlphaMode::Opaque))
+        .format(
+            zenresize::PixelFormat::RGBAF32_LINEAR
+                .with_alpha(zenresize::AlphaMode::Opaque)
+                .unwrap(),
+        )
         .build();
 
     for _ in 0..warmup {

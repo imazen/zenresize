@@ -4,8 +4,7 @@
 //! with both transfer functions {Srgb, Linear} on input and output (where applicable).
 
 use zenresize::{
-    Filter, ParametricFormat, PixelFormat, ResizeConfig, Resizer, SampleType, StreamingResize,
-    Transfer,
+    Filter, PixelFormat, ResizeConfig, Resizer, SampleType, StreamingResize, Transfer,
 };
 
 const IN_W: u32 = 40;
@@ -424,7 +423,11 @@ fn tf_none_decode_srgb_encode_shifts_brightness() {
     // from a normal sRGB→sRGB resize.
     let config_none_srgb = ResizeConfig::builder(IN_W, IN_H, OUT_W, OUT_H)
         .filter(Filter::Lanczos)
-        .input(PixelFormat::RGBA8_SRGB.with_transfer(Transfer::Linear))
+        .input(
+            PixelFormat::RGBA8_SRGB
+                .with_transfer(Transfer::Linear)
+                .unwrap(),
+        )
         .output(PixelFormat::RGBA8_SRGB)
         .build();
 
@@ -472,8 +475,16 @@ fn tf_u16_none_to_u8_none() {
     // Both sides are identity: u16 v/65535 → linear f32 → u8 clamp+round
     let config = ResizeConfig::builder(IN_W, IN_H, OUT_W, OUT_H)
         .filter(Filter::Lanczos)
-        .input(PixelFormat::RGBA16_SRGB.with_transfer(Transfer::Linear))
-        .output(PixelFormat::RGBA8_SRGB.with_transfer(Transfer::Linear))
+        .input(
+            PixelFormat::RGBA16_SRGB
+                .with_transfer(Transfer::Linear)
+                .unwrap(),
+        )
+        .output(
+            PixelFormat::RGBA8_SRGB
+                .with_transfer(Transfer::Linear)
+                .unwrap(),
+        )
         .build();
     // u16 32768 ≈ 0.5 → u8 128 (identity both ways)
     let input = make_u16_image(32768, 16384, 65535, 65535);
@@ -591,50 +602,38 @@ fn streaming_matches_fullframe_u16_to_u8() {
 
 #[test]
 fn all_9_pairs_smoke_test() {
-    let pairs: &[(ParametricFormat, ParametricFormat, &str)] = &[
+    let pairs: &[(PixelFormat, PixelFormat, &str)] = &[
+        (PixelFormat::RGBA8_SRGB, PixelFormat::RGBA8_SRGB, "u8→u8"),
         (
-            ParametricFormat::RGBA8_SRGB,
-            ParametricFormat::RGBA8_SRGB,
-            "u8→u8",
-        ),
-        (
-            ParametricFormat::RGBA8_SRGB,
-            ParametricFormat::RGBAF32_LINEAR,
+            PixelFormat::RGBA8_SRGB,
+            PixelFormat::RGBAF32_LINEAR,
             "u8→f32",
         ),
+        (PixelFormat::RGBA8_SRGB, PixelFormat::RGBA16_SRGB, "u8→u16"),
         (
-            ParametricFormat::RGBA8_SRGB,
-            ParametricFormat::RGBA16_SRGB,
-            "u8→u16",
-        ),
-        (
-            ParametricFormat::RGBAF32_LINEAR,
-            ParametricFormat::RGBA8_SRGB,
+            PixelFormat::RGBAF32_LINEAR,
+            PixelFormat::RGBA8_SRGB,
             "f32→u8",
         ),
         (
-            ParametricFormat::RGBAF32_LINEAR,
-            ParametricFormat::RGBAF32_LINEAR,
+            PixelFormat::RGBAF32_LINEAR,
+            PixelFormat::RGBAF32_LINEAR,
             "f32→f32",
         ),
         (
-            ParametricFormat::RGBAF32_LINEAR,
-            ParametricFormat::RGBA16_SRGB,
+            PixelFormat::RGBAF32_LINEAR,
+            PixelFormat::RGBA16_SRGB,
             "f32→u16",
         ),
+        (PixelFormat::RGBA16_SRGB, PixelFormat::RGBA8_SRGB, "u16→u8"),
         (
-            ParametricFormat::RGBA16_SRGB,
-            ParametricFormat::RGBA8_SRGB,
-            "u16→u8",
-        ),
-        (
-            ParametricFormat::RGBA16_SRGB,
-            ParametricFormat::RGBAF32_LINEAR,
+            PixelFormat::RGBA16_SRGB,
+            PixelFormat::RGBAF32_LINEAR,
             "u16→f32",
         ),
         (
-            ParametricFormat::RGBA16_SRGB,
-            ParametricFormat::RGBA16_SRGB,
+            PixelFormat::RGBA16_SRGB,
+            PixelFormat::RGBA16_SRGB,
             "u16→u16",
         ),
     ];
@@ -642,17 +641,17 @@ fn all_9_pairs_smoke_test() {
     for (in_fmt, out_fmt, label) in pairs {
         let config = ResizeConfig::builder(IN_W, IN_H, OUT_W, OUT_H)
             .filter(Filter::Lanczos)
-            .input(*in_fmt)
-            .output(*out_fmt)
+            .input(in_fmt.clone())
+            .output(out_fmt.clone())
             .linear()
             .build();
         let mut resizer = Resizer::new(&config);
         let out_len = OUT_W as usize * OUT_H as usize * CH;
 
-        match in_fmt.layout.sample {
+        match in_fmt.layout().sample() {
             SampleType::U8 => {
                 let input = make_u8_image(128, 128, 128, 255);
-                match out_fmt.layout.sample {
+                match out_fmt.layout().sample() {
                     SampleType::U8 => {
                         let output = resizer.resize(&input);
                         assert_eq!(output.len(), out_len, "{label}: wrong u8 output length");
@@ -669,7 +668,7 @@ fn all_9_pairs_smoke_test() {
             }
             SampleType::F32 => {
                 let input = make_f32_image(0.5, 0.5, 0.5, 1.0);
-                match out_fmt.layout.sample {
+                match out_fmt.layout().sample() {
                     SampleType::U8 => {
                         let output = resizer.resize_f32_to_u8(&input);
                         assert_eq!(output.len(), out_len, "{label}: wrong u8 output length");
@@ -686,7 +685,7 @@ fn all_9_pairs_smoke_test() {
             }
             SampleType::U16 => {
                 let input = make_u16_image(32768, 32768, 32768, 65535);
-                match out_fmt.layout.sample {
+                match out_fmt.layout().sample() {
                     SampleType::U8 => {
                         let output = resizer.resize_u16_to_u8(&input);
                         assert_eq!(output.len(), out_len, "{label}: wrong u8 output length");
@@ -718,8 +717,8 @@ fn transfer_matrix_u8_to_u8() {
         for (out_tf, out_name) in &tfs {
             let config = ResizeConfig::builder(IN_W, IN_H, OUT_W, OUT_H)
                 .filter(Filter::Lanczos)
-                .input(PixelFormat::RGBA8_SRGB.with_transfer(*in_tf))
-                .output(PixelFormat::RGBA8_SRGB.with_transfer(*out_tf))
+                .input(PixelFormat::RGBA8_SRGB.with_transfer(*in_tf).unwrap())
+                .output(PixelFormat::RGBA8_SRGB.with_transfer(*out_tf).unwrap())
                 .build();
             let input = make_u8_image(128, 128, 128, 255);
             let output = Resizer::new(&config).resize(&input);
@@ -752,8 +751,8 @@ fn transfer_matrix_u16_to_u16() {
         for (out_tf, out_name) in &tfs {
             let config = ResizeConfig::builder(IN_W, IN_H, OUT_W, OUT_H)
                 .filter(Filter::Lanczos)
-                .input(PixelFormat::RGBA16_SRGB.with_transfer(*in_tf))
-                .output(PixelFormat::RGBA16_SRGB.with_transfer(*out_tf))
+                .input(PixelFormat::RGBA16_SRGB.with_transfer(*in_tf).unwrap())
+                .output(PixelFormat::RGBA16_SRGB.with_transfer(*out_tf).unwrap())
                 .build();
             let input = make_u16_image(32768, 32768, 32768, 65535);
             let output = Resizer::new(&config).resize_u16(&input);

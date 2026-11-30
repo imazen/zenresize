@@ -87,7 +87,11 @@ fn resize_to_premul_f32(
     let config = ResizeConfig::builder(in_w, in_h, out_w, out_h)
         .filter(filter)
         .input(PixelFormat::RGBA8_SRGB)
-        .output(PixelFormat::RGBAF32_LINEAR.with_alpha(AlphaMode::Premultiplied))
+        .output(
+            PixelFormat::RGBAF32_LINEAR
+                .with_alpha(AlphaMode::Premultiplied)
+                .unwrap(),
+        )
         .linear()
         .build();
     Resizer::new(&config).resize_u8_to_f32(input)

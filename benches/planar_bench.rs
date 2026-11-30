@@ -152,10 +152,13 @@ fn f32_planar_vs_interleaved(c: &mut Criterion) {
             let mut output = vec![0.0f32; (out_w as usize) * (out_h as usize) * 4];
             let config = ResizeConfig::builder(w, h, out_w, out_h)
                 .filter(FILTER)
-                .format(PixelFormat::new(
-                    SampleLayout::new(SampleType::F32, ChannelOrder::Rgbx),
-                    ColorSpace::LINEAR_SRGB.with_alpha(AlphaMode::Undefined),
-                ))
+                .format(
+                    PixelFormat::new(
+                        SampleLayout::new(SampleType::F32, ChannelOrder::Rgbx),
+                        ColorSpace::LINEAR_SRGB.with_alpha(AlphaMode::Undefined),
+                    )
+                    .unwrap(),
+                )
                 .build();
             let mut resizer = Resizer::new(&config);
 

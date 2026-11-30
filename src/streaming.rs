@@ -607,7 +607,7 @@ impl<B: Background> StreamingResize<B> {
         config: &ResizeConfig,
         background: B,
     ) -> Result<Self, At<CompositeError>> {
-        if config.input.color.alpha() == AlphaMode::Premultiplied {
+        if config.input.color().alpha() == AlphaMode::Premultiplied {
             return Err(at!(CompositeError::PremultipliedInput));
         }
         Ok(Self::new_inner(config, background, true, 0))
@@ -661,8 +661,8 @@ impl<B: Background> StreamingResize<B> {
         // exact match — any other transfer (BT.709, PQ, HLG) goes to f32.
         let input_tf = config.effective_input_transfer();
         let output_tf = config.effective_output_transfer();
-        let is_u8_io = config.input.layout.sample == SampleType::U8
-            && config.output.layout.sample == SampleType::U8;
+        let is_u8_io = config.input.layout().sample() == SampleType::U8
+            && config.output.layout().sample() == SampleType::U8;
         // Positive adjusted weights sum to 1/(1-r). Near r=1/2 a coefficient
         // can reach the Q14 limit. Reserve a step for largest-remainder
         // correction; use f32 rather than saturating the rounded coefficient.
@@ -3467,11 +3467,18 @@ mod tests {
     #[test]
     fn rejects_premultiplied_input() {
         let config = ResizeConfig::builder(10, 10, 5, 5)
-            .format(PixelFormat::RGBA8_SRGB.with_alpha(AlphaMode::Premultiplied))
+            .format(
+                PixelFormat::RGBA8_SRGB
+                    .with_alpha(AlphaMode::Premultiplied)
+                    .unwrap(),
+            )
             .build();
 
-        let bg =
-            SolidBackground::white(PixelFormat::RGBA8_SRGB.with_alpha(AlphaMode::Premultiplied));
+        let bg = SolidBackground::white(
+            PixelFormat::RGBA8_SRGB
+                .with_alpha(AlphaMode::Premultiplied)
+                .unwrap(),
+        );
         let result = StreamingResize::with_background(&config, bg);
         assert!(
             matches!(
@@ -3954,7 +3961,7 @@ mod tests {
 
     #[test]
     fn test_pq_forces_f32_path() {
-        let pq = PixelFormat::RGBA8_SRGB.with_transfer(Transfer::Pq);
+        let pq = PixelFormat::RGBA8_SRGB.with_transfer(Transfer::Pq).unwrap();
         let config = ResizeConfig::builder(20, 20, 10, 10)
             .format(pq)
             .srgb()
@@ -3965,7 +3972,9 @@ mod tests {
 
     #[test]
     fn test_hlg_forces_f32_path() {
-        let hlg = PixelFormat::RGBX8_SRGB.with_transfer(Transfer::Hlg(HlgMode::Scene));
+        let hlg = PixelFormat::RGBX8_SRGB
+            .with_transfer(Transfer::Hlg(HlgMode::Scene))
+            .unwrap();
         let config = ResizeConfig::builder(20, 20, 10, 10)
             .format(hlg)
             .linear()
@@ -3977,7 +3986,9 @@ mod tests {
     #[test]
     fn test_bt709_allows_f32_path() {
         // BT.709 is not identity/srgb so it goes to F32 anyway.
-        let bt709 = PixelFormat::RGBA8_SRGB.with_transfer(Transfer::Bt709);
+        let bt709 = PixelFormat::RGBA8_SRGB
+            .with_transfer(Transfer::Bt709)
+            .unwrap();
         let config = ResizeConfig::builder(20, 20, 10, 10).format(bt709).build();
         let resizer = StreamingResize::new(&config);
         assert_eq!(resizer.working_format(), super::WorkingFormat::F32);
@@ -4106,7 +4117,9 @@ mod tests {
 
     #[test]
     fn test_bt709_resize_constant_color() {
-        let bt709 = PixelFormat::RGBA8_SRGB.with_transfer(Transfer::Bt709);
+        let bt709 = PixelFormat::RGBA8_SRGB
+            .with_transfer(Transfer::Bt709)
+            .unwrap();
         let config = ResizeConfig::builder(20, 20, 10, 10).format(bt709).build();
 
         let mut resizer = StreamingResize::new(&config);
@@ -4141,7 +4154,7 @@ mod tests {
 
     #[test]
     fn test_pq_resize_streaming_matches_fullframe() {
-        let pq = PixelFormat::RGBA8_SRGB.with_transfer(Transfer::Pq);
+        let pq = PixelFormat::RGBA8_SRGB.with_transfer(Transfer::Pq).unwrap();
         let config = ResizeConfig::builder(20, 20, 10, 10).format(pq).build();
 
         let mut input = vec![0u8; 20 * 20 * 4];
@@ -4188,7 +4201,9 @@ mod tests {
 
     #[test]
     fn test_hlg_resize_constant_color() {
-        let hlg = PixelFormat::RGBA8_SRGB.with_transfer(Transfer::Hlg(HlgMode::Scene));
+        let hlg = PixelFormat::RGBA8_SRGB
+            .with_transfer(Transfer::Hlg(HlgMode::Scene))
+            .unwrap();
         let config = ResizeConfig::builder(20, 20, 10, 10).format(hlg).build();
 
         let mut resizer = StreamingResize::new(&config);

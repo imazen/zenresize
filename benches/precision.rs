@@ -27,7 +27,11 @@ fn main() {
     // === zenresize f32 output ===
     let config_f32 = zenresize::ResizeConfig::builder(w, h, out_w, out_h)
         .filter(zenresize::Filter::Lanczos)
-        .format(zenresize::PixelFormat::RGBAF32_LINEAR.with_alpha(zenresize::AlphaMode::Opaque))
+        .format(
+            zenresize::PixelFormat::RGBAF32_LINEAR
+                .with_alpha(zenresize::AlphaMode::Opaque)
+                .unwrap(),
+        )
         .build();
     let zen_f32 = zenresize::Resizer::new(&config_f32).resize_f32(&f32_rgba);
 

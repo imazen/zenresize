@@ -1,7 +1,7 @@
 //! Independent dense image oracle for every sample-type conversion and working path.
 use zenresize::{
-    AlphaMode, Filter, ParametricFormat, ResizeConfig, Resizer, SampleType, StreamingResize,
-    Transfer, WorkingFormat,
+    AlphaMode, Filter, PixelFormat, ResizeConfig, Resizer, SampleType, StreamingResize, Transfer,
+    WorkingFormat,
 };
 
 fn kernel(x: f64, newer: bool) -> f64 {
@@ -52,8 +52,8 @@ fn srgb(x: f64) -> f64 {
     }
 }
 fn run(
-    input_fmt: ParametricFormat,
-    output_fmt: ParametricFormat,
+    input_fmt: PixelFormat,
+    output_fmt: PixelFormat,
     channels: usize,
     integer_linear: bool,
     ow: usize,
@@ -63,8 +63,8 @@ fn run(
     let (w, h) = (13, 9);
     let stride = w * channels + 7;
     let config_builder = ResizeConfig::builder(w as u32, h as u32, ow as u32, oh as u32)
-        .input(input_fmt)
-        .output(output_fmt)
+        .input(input_fmt.clone())
+        .output(output_fmt.clone())
         .in_stride(stride)
         .filter(if newer {
             Filter::MagicKernelSharp2021
@@ -82,8 +82,8 @@ fn run(
         WorkingFormat::F32
     } else if integer_linear {
         WorkingFormat::I16Linear
-    } else if input_fmt.layout.sample == SampleType::U8
-        && output_fmt.layout.sample == SampleType::U8
+    } else if input_fmt.layout().sample() == SampleType::U8
+        && output_fmt.layout().sample() == SampleType::U8
         && channels == 4
     {
         WorkingFormat::I16Srgb
@@ -100,7 +100,7 @@ fn run(
         for x in 0..w {
             for c in 0..channels {
                 let v = if c == 3 {
-                    if input_fmt.color.alpha() == AlphaMode::Straight {
+                    if input_fmt.color().alpha() == AlphaMode::Straight {
                         128 + ((x * 17 + y * 11) % 128) as u8
                     } else {
                         255
@@ -112,7 +112,7 @@ fn run(
                 bytes[offset] = v;
                 words[offset] = v as u16 * 257;
                 floats[offset] = v as f32 / 255.0;
-                let value = match input_fmt.layout.sample {
+                let value = match input_fmt.layout().sample() {
                     SampleType::F32 => floats[offset] as f64,
                     _ => v as f64 / 255.0,
                 };
@@ -134,7 +134,7 @@ fn run(
         }
     }
     let mut resizer = Resizer::new(&config);
-    let full: Vec<f64> = match (input_fmt.layout.sample, output_fmt.layout.sample) {
+    let full: Vec<f64> = match (input_fmt.layout().sample(), output_fmt.layout().sample()) {
         (SampleType::U8, SampleType::U8) => resizer
             .resize(&bytes)
             .into_iter()
@@ -181,28 +181,28 @@ fn run(
             .map(|v| v as f64)
             .collect(),
     };
-    let drain = |stream: &mut StreamingResize, actual: &mut Vec<f64>| match output_fmt.layout.sample
-    {
-        SampleType::U8 => {
-            while let Some(row) = stream.next_output_row() {
-                actual.extend(row.iter().map(|&v| v as f64 / 255.0));
+    let drain =
+        |stream: &mut StreamingResize, actual: &mut Vec<f64>| match output_fmt.layout().sample() {
+            SampleType::U8 => {
+                while let Some(row) = stream.next_output_row() {
+                    actual.extend(row.iter().map(|&v| v as f64 / 255.0));
+                }
             }
-        }
-        SampleType::U16 => {
-            while let Some(row) = stream.next_output_row_u16() {
-                actual.extend(row.iter().map(|&v| v as f64 / 65535.0));
+            SampleType::U16 => {
+                while let Some(row) = stream.next_output_row_u16() {
+                    actual.extend(row.iter().map(|&v| v as f64 / 65535.0));
+                }
             }
-        }
-        _ => {
-            while let Some(row) = stream.next_output_row_f32() {
-                actual.extend(row.iter().map(|&v| v as f64));
+            _ => {
+                while let Some(row) = stream.next_output_row_f32() {
+                    actual.extend(row.iter().map(|&v| v as f64));
+                }
             }
-        }
-    };
+        };
     let mut actual = Vec::new();
     for y in 0..h {
         let range = y * stride..y * stride + w * channels;
-        match input_fmt.layout.sample {
+        match input_fmt.layout().sample() {
             SampleType::U8 => stream.push_row(&bytes[range]).unwrap(),
             SampleType::U16 => stream.push_row_u16(&words[range]).unwrap(),
             _ => stream.push_row_f32(&floats[range]).unwrap(),
@@ -223,7 +223,7 @@ fn run(
         } else {
             2.0 / 255.0
         }
-    } else if output_fmt.layout.sample == SampleType::U8 {
+    } else if output_fmt.layout().sample() == SampleType::U8 {
         1.0 / 255.0
     } else {
         0.001
@@ -253,7 +253,7 @@ fn run(
                 if config.effective_output_transfer() == Transfer::Srgb && c < 3 {
                     value = srgb(value);
                 }
-                if output_fmt.layout.sample != SampleType::F32 {
+                if output_fmt.layout().sample() != SampleType::F32 {
                     value = value.clamp(0.0, 1.0);
                 }
                 let got = actual[(y * ow + x) * channels + c];
@@ -276,20 +276,20 @@ fn all_sample_pairs_and_working_paths_match_independent_oracle() {
         archmage::NeonToken::dangerously_disable_token_process_wide(true).unwrap();
     }
     let formats = [
-        ParametricFormat::RGBA8_SRGB,
-        ParametricFormat::RGBA16_SRGB,
-        ParametricFormat::RGBAF32_LINEAR,
+        PixelFormat::RGBA8_SRGB,
+        PixelFormat::RGBA16_SRGB,
+        PixelFormat::RGBAF32_LINEAR,
     ];
     for newer in [false, true] {
         for (ow, oh) in [(23, 15), (11, 8), (7, 5)] {
-            for input in formats {
-                for output in formats {
-                    run(input, output, 4, false, ow, oh, newer);
+            for input in &formats {
+                for output in &formats {
+                    run(input.clone(), output.clone(), 4, false, ow, oh, newer);
                 }
             }
             run(
-                ParametricFormat::RGBX8_SRGB,
-                ParametricFormat::RGBX8_SRGB,
+                PixelFormat::RGBX8_SRGB,
+                PixelFormat::RGBX8_SRGB,
                 4,
                 true,
                 ow,
@@ -297,8 +297,8 @@ fn all_sample_pairs_and_working_paths_match_independent_oracle() {
                 newer,
             );
             run(
-                ParametricFormat::RGB8_SRGB,
-                ParametricFormat::RGB8_SRGB,
+                PixelFormat::RGB8_SRGB,
+                PixelFormat::RGB8_SRGB,
                 3,
                 false,
                 ow,
