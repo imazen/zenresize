@@ -248,18 +248,6 @@ checksum = "1d07550c9036bf2ae0c684c4297d503f838287c83c53686d05370d0e139ae570"
 
 [[package]]
 name = "colorutils-rs"
-version = "0.7.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6e2fc25857fa523662de5cae84225b0e7bfb24a2a3f9ed8802fecf03df7252b1"
-dependencies = [
- "erydanos",
- "half",
- "num-traits",
- "rayon",
-]
-
-[[package]]
-name = "colorutils-rs"
 version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "69abc9a8ed011e2b7946769f460b9e76e8b659ece9ef4001b9d8bba3489f796d"
@@ -807,7 +795,7 @@ version = "0.7.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d76fd225dc3b8f089eaac369a74f57f557faffbd5da109ddd4e011010ab3ca10"
 dependencies = [
- "colorutils-rs 0.8.0",
+ "colorutils-rs",
  "num-traits",
  "pxfm",
 ]
@@ -1633,7 +1621,7 @@ name = "zenresize"
 version = "0.3.1"
 dependencies = [
  "archmage",
- "colorutils-rs 0.7.6",
+ "colorutils-rs",
  "coz",
  "fast_image_resize",
  "image",

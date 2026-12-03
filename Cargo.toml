@@ -43,7 +43,7 @@ zenblend = { version = "0.1.0", default-features = false }
 [dev-dependencies]
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 linear-srgb = { version = "0.6.11" }
-colorutils-rs = "0.7"
+colorutils-rs = "0.8"
 zenblend = { version = "0.1.0" }
 rgb = "0.8"
 # Reference implementation for fit/within/cover constraint-solver parity tests
