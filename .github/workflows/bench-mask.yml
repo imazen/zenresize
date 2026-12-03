@@ -33,7 +33,7 @@ jobs:
           - name: Linux aarch64 (control)
             os: ubuntu-24.04-arm
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
       # Same as ci.yml: build against published zenblend, not the sibling path dep.
       - name: Strip local paths
