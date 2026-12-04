@@ -3,7 +3,131 @@
 #[cfg(not(feature = "std"))]
 use alloc::{vec, vec::Vec};
 
-use zenpixels::{AlphaMode, ChannelType, PixelDescriptor, TransferFunction};
+use zenpixels::{
+    AlphaMode, ChannelOrder, ColorError, ColorSpace, HlgMode, PixelFormat, SampleType, SignalRange,
+    Transfer,
+};
+
+/// Whether `format` carries an active alpha channel (`Straight`, `Premultiplied`, or `Opaque`).
+///
+/// Returns `false` for formats without alpha (`AlphaMode::None`) and padding formats
+/// such as `RGBX8` / `BGRX8` (`AlphaMode::Undefined`).
+#[inline]
+pub(crate) const fn format_has_alpha(format: &PixelFormat) -> bool {
+    matches!(
+        format.color().alpha(),
+        AlphaMode::Straight | AlphaMode::Premultiplied | AlphaMode::Opaque
+    )
+}
+
+/// Extract the transfer curve carried by `format`'s color space.
+///
+/// Linear-only spaces (`Xyz`), ink spaces (`Cmyk`), and numeric (`Untagged`)
+/// payloads return [`Transfer::Linear`] (identity). Unsupported spaces (`Icc`,
+/// `Oklab`, `Perceptual`) return [`Transfer::Unknown`].
+#[inline]
+pub(crate) const fn format_transfer(format: &PixelFormat) -> Transfer {
+    match *format.color() {
+        ColorSpace::Rgb { transfer, .. } | ColorSpace::Gray { transfer, .. } => transfer,
+        ColorSpace::Xyz { .. } | ColorSpace::Cmyk { .. } | ColorSpace::Untagged { .. } => {
+            Transfer::Linear
+        }
+        _ => Transfer::Unknown,
+    }
+}
+
+/// Whether `zenresize` has a transfer curve implementation for `tf`.
+#[inline]
+pub(crate) const fn is_supported_transfer(tf: Transfer) -> bool {
+    matches!(
+        tf,
+        Transfer::Linear | Transfer::Srgb | Transfer::Pq | Transfer::Hlg(HlgMode::Scene)
+    ) || tf.is_bt709_curve()
+}
+
+fn validate_pixel_format(format: &PixelFormat) -> Result<(), &'static str> {
+    if let Err(err) = format.validate() {
+        return Err(match err.error() {
+            ColorError::AlphaLayoutMismatch => {
+                "invalid pixel format: alpha mode does not match channel order"
+            }
+            ColorError::ColorLayoutMismatch => {
+                "invalid pixel format: color space does not match channel order or sample type"
+            }
+            ColorError::NarrowRangeRequiresInteger => {
+                "narrow signal range is not supported; expand to full range first"
+            }
+            ColorError::HlgDisplayRequiresBt2020Full => {
+                "invalid pixel format: HLG display rendering requires BT.2020 primaries and full range"
+            }
+            ColorError::InvalidIccProfile => "invalid pixel format: malformed ICC profile",
+            ColorError::Layout(_) => "invalid pixel format: invalid sample layout",
+            _ => "invalid pixel format",
+        });
+    }
+    if !format.layout().packing().is_full() {
+        return Err("bit-packed sample layouts are not supported; unpack to full samples first");
+    }
+    match format.layout().sample() {
+        SampleType::U8 | SampleType::U16 | SampleType::F32 => {}
+        SampleType::F16 => {
+            return Err("F16 sample type is not supported; convert to F32 first");
+        }
+        _ => {
+            return Err("unsupported sample type; only U8, U16, and F32 are supported");
+        }
+    }
+    let supported_order = matches!(
+        format.layout().order(),
+        ChannelOrder::Gray
+            | ChannelOrder::Rgb
+            | ChannelOrder::Bgr
+            | ChannelOrder::Rgba
+            | ChannelOrder::Bgra
+            | ChannelOrder::Rgbx
+            | ChannelOrder::Bgrx
+            | ChannelOrder::Cmyk
+            | ChannelOrder::CmykInverted
+            | ChannelOrder::Xyz
+            | ChannelOrder::XyzA
+            | ChannelOrder::Generic(1 | 3 | 4)
+    );
+    if !supported_order {
+        return Err("unsupported channel order; convert to a supported layout first");
+    }
+    match &format.color() {
+        ColorSpace::Rgb {
+            transfer, range, ..
+        }
+        | ColorSpace::Gray {
+            transfer, range, ..
+        } => {
+            if *range == SignalRange::Narrow {
+                return Err("narrow signal range is not supported; expand to full range first");
+            }
+            if *transfer == Transfer::Unknown {
+                return Err(
+                    "unknown transfer function; specify Srgb, Linear, Bt709, Pq, or Hlg(HlgMode::Scene)",
+                );
+            }
+            if !is_supported_transfer(*transfer) {
+                return Err(
+                    "unsupported transfer function; convert to Linear, Srgb, Bt709, Pq, or Hlg(HlgMode::Scene) first",
+                );
+            }
+        }
+        ColorSpace::Xyz { .. } | ColorSpace::Cmyk { .. } | ColorSpace::Untagged { .. } => {}
+        ColorSpace::Icc { .. } => {
+            return Err(
+                "ICC color spaces are not supported directly; convert to a parametric color space first",
+            );
+        }
+        _ => {
+            return Err("unsupported color space; convert to a supported color space first");
+        }
+    }
+    Ok(())
+}
 
 // =============================================================================
 // Element trait
@@ -264,10 +388,10 @@ pub struct ResizeConfig {
     pub out_width: u32,
     /// Output image height in pixels.
     pub out_height: u32,
-    /// Input pixel descriptor.
-    pub input: PixelDescriptor,
-    /// Output pixel descriptor.
-    pub output: PixelDescriptor,
+    /// Input pixel format.
+    pub input: PixelFormat,
+    /// Output pixel format.
+    pub output: PixelFormat,
     /// Post-resize unsharp mask amount (0.0 = none).
     ///
     /// Runs a separate unsharp-mask pass over the output.
@@ -348,8 +472,6 @@ impl ResizeConfig {
 
     /// Validate the configuration.
     pub fn validate(&self) -> Result<(), &'static str> {
-        use zenpixels::{ChannelLayout, SignalRange};
-
         if self.in_width == 0 || self.in_height == 0 {
             return Err("input dimensions must be positive");
         }
@@ -446,37 +568,12 @@ impl ResizeConfig {
                 }
             }
         }
+        // Validate input and output pixel formats
+        validate_pixel_format(&self.input)?;
+        validate_pixel_format(&self.output)?;
         // Channel count must match between input and output
-        if self.input.channels() != self.output.channels() {
+        if self.input.layout().channels() != self.output.layout().channels() {
             return Err("input and output must have the same number of channels");
-        }
-        // Reject unsupported channel types
-        if self.input.channel_type() == ChannelType::F16
-            || self.output.channel_type() == ChannelType::F16
-        {
-            return Err("F16 channel type is not supported; convert to F32 first");
-        }
-        // Reject unsupported layouts
-        let reject_layout = |l: ChannelLayout| {
-            matches!(
-                l,
-                ChannelLayout::GrayAlpha | ChannelLayout::Oklab | ChannelLayout::OklabA
-            )
-        };
-        if reject_layout(self.input.layout()) || reject_layout(self.output.layout()) {
-            return Err("unsupported channel layout; convert to a supported layout first");
-        }
-        // Reject unknown transfer
-        if self.input.transfer == TransferFunction::Unknown
-            || self.output.transfer == TransferFunction::Unknown
-        {
-            return Err("unknown transfer function; specify Srgb, Linear, Bt709, Pq, or Hlg");
-        }
-        // Reject narrow range
-        if self.input.signal_range == SignalRange::Narrow
-            || self.output.signal_range == SignalRange::Narrow
-        {
-            return Err("narrow signal range is not supported; expand to full range first");
         }
         // Validate source region
         if let Some(ref r) = self.source_region {
@@ -530,9 +627,9 @@ impl ResizeConfig {
         {
             return Err("total padded output pixel count exceeds max_output_pixels cap");
         }
-        let elem_size = self.output.channel_type().byte_size() as u64;
+        let elem_size = self.output.layout().sample().byte_size() as u64;
         if total_pixels
-            .checked_mul(self.output.channels() as u64)
+            .checked_mul(self.output.layout().channels() as u64)
             .and_then(|v| v.checked_mul(elem_size))
             .is_none_or(|bytes| bytes > isize::MAX as u64)
         {
@@ -544,7 +641,7 @@ impl ResizeConfig {
     /// Effective input row stride in elements.
     pub fn effective_in_stride(&self) -> usize {
         if self.in_stride == 0 {
-            self.in_width as usize * self.input.channels()
+            self.in_width as usize * self.input.layout().channels()
         } else {
             self.in_stride
         }
@@ -553,7 +650,7 @@ impl ResizeConfig {
     /// Effective output row stride in elements.
     pub fn effective_out_stride(&self) -> usize {
         if self.out_stride == 0 {
-            self.out_width as usize * self.output.channels()
+            self.out_width as usize * self.output.layout().channels()
         } else {
             self.out_stride
         }
@@ -561,12 +658,12 @@ impl ResizeConfig {
 
     /// Pixel-packed input row length (no padding).
     pub fn input_row_len(&self) -> usize {
-        self.in_width as usize * self.input.channels()
+        self.in_width as usize * self.input.layout().channels()
     }
 
     /// Pixel-packed output row length (no padding).
     pub fn output_row_len(&self) -> usize {
-        self.out_width as usize * self.output.channels()
+        self.out_width as usize * self.output.layout().channels()
     }
 
     /// Effective input width for the resize kernel (crop width if set, else full width).
@@ -601,7 +698,7 @@ impl ResizeConfig {
 
     /// Row length for the total output including padding.
     pub fn total_output_row_len(&self) -> usize {
-        self.total_output_width() as usize * self.output.channels()
+        self.total_output_width() as usize * self.output.layout().channels()
     }
 
     /// Element count of the full padded output buffer
@@ -624,84 +721,88 @@ impl ResizeConfig {
     /// (linearizing premultiplied sRGB data is mathematically incorrect).
     pub fn needs_linearization(&self) -> bool {
         self.linear
-            && self.input.channel_type().is_integer()
-            && self.input.transfer != TransferFunction::Linear
-            && self.input.alpha != Some(AlphaMode::Premultiplied)
+            && self.input.layout().sample().is_integer()
+            && format_transfer(&self.input) != Transfer::Linear
+            && self.input.color().alpha() != AlphaMode::Premultiplied
     }
 
     /// Effective input transfer function after inference.
     ///
-    /// Returns `TransferFunction::Linear` (identity) when no linearization
+    /// Returns `Transfer::Linear` (identity) when no linearization
     /// should occur:
     /// - Premultiplied alpha → identity (linearizing premul sRGB is wrong)
     /// - Already linear transfer → identity
     /// - `linear=false` and u8 input → identity (gamma-space filtering)
     /// - f32 input with linear transfer → identity
     ///
-    /// Otherwise returns the descriptor's transfer function.
-    pub fn effective_input_transfer(&self) -> TransferFunction {
+    /// Otherwise returns the format's transfer function.
+    pub fn effective_input_transfer(&self) -> Transfer {
         // Premultiplied sRGB data must not be linearized
-        if self.input.alpha == Some(AlphaMode::Premultiplied) {
-            return TransferFunction::Linear;
+        if self.input.color().alpha() == AlphaMode::Premultiplied {
+            return Transfer::Linear;
         }
+        let transfer = format_transfer(&self.input);
         // Already linear → identity
-        if self.input.transfer == TransferFunction::Linear {
-            return TransferFunction::Linear;
+        if transfer == Transfer::Linear {
+            return Transfer::Linear;
         }
         // For u8 sRGB: linear=false means gamma-space filtering (no linearization).
         // Non-standard transfers (PQ, HLG, Bt709) are always respected.
         if !self.linear
-            && self.input.channel_type() == ChannelType::U8
-            && self.input.transfer == TransferFunction::Srgb
+            && self.input.layout().sample() == SampleType::U8
+            && transfer == Transfer::Srgb
         {
-            return TransferFunction::Linear;
+            return Transfer::Linear;
         }
-        // Use the descriptor's transfer
-        self.input.transfer
+        // Use the format's transfer
+        transfer
     }
 
     /// Effective output transfer function after inference.
     ///
     /// Same logic as [`effective_input_transfer()`](Self::effective_input_transfer)
-    /// but for the output descriptor.
-    pub fn effective_output_transfer(&self) -> TransferFunction {
-        if self.output.alpha == Some(AlphaMode::Premultiplied) {
-            return TransferFunction::Linear;
+    /// but for the output format.
+    pub fn effective_output_transfer(&self) -> Transfer {
+        if self.output.color().alpha() == AlphaMode::Premultiplied {
+            return Transfer::Linear;
         }
-        if self.output.transfer == TransferFunction::Linear {
-            return TransferFunction::Linear;
+        let transfer = format_transfer(&self.output);
+        if transfer == Transfer::Linear {
+            return Transfer::Linear;
         }
         if !self.linear
-            && self.output.channel_type() == ChannelType::U8
-            && self.output.transfer == TransferFunction::Srgb
+            && self.output.layout().sample() == SampleType::U8
+            && transfer == Transfer::Srgb
         {
-            return TransferFunction::Linear;
+            return Transfer::Linear;
         }
-        self.output.transfer
+        transfer
     }
 
-    /// Number of channels per pixel (from input descriptor).
+    /// Number of channels per pixel (from input format).
     #[inline]
     pub fn channels(&self) -> usize {
-        self.input.channels()
+        self.input.layout().channels()
     }
 
     /// Whether the pipeline needs to premultiply alpha.
     #[inline]
     pub fn needs_premultiply(&self) -> bool {
-        self.input.alpha == Some(AlphaMode::Straight)
+        self.input.color().alpha() == AlphaMode::Straight
     }
 
-    /// Input channel type.
+    /// Input sample type.
     #[inline]
-    pub fn input_channel_type(&self) -> ChannelType {
-        self.input.channel_type()
+    #[doc(alias = "input_channel_type")]
+    pub fn input_sample_type(&self) -> SampleType {
+        self.input.layout().sample()
     }
 
-    /// Output channel type.
+    /// Output sample type.
     #[inline]
-    pub fn output_channel_type(&self) -> ChannelType {
-        self.output.channel_type()
+    #[doc(alias = "output_channel_type")]
+    pub fn output_sample_type(&self) -> SampleType {
+        self.output.layout().sample()
     }
 }
 
@@ -709,11 +810,11 @@ impl ResizeConfig {
 ///
 /// # Example
 /// ```
-/// use zenresize::{ResizeConfig, Filter, PixelDescriptor};
+/// use zenresize::{ResizeConfig, Filter, PixelFormat};
 ///
 /// let config = ResizeConfig::builder(1024, 768, 512, 384)
 ///     .filter(Filter::Lanczos)
-///     .format(PixelDescriptor::RGBA8_SRGB)
+///     .format(PixelFormat::RGBA8_SRGB)
 ///     .linear()
 ///     .build();
 /// ```
@@ -724,8 +825,8 @@ pub struct ResizeConfigBuilder {
     out_height: u32,
     filter: crate::filter::Filter,
     up_filter: Option<crate::filter::Filter>,
-    input: PixelDescriptor,
-    output: Option<PixelDescriptor>,
+    input: PixelFormat,
+    output: Option<PixelFormat>,
     post_sharpen: f32,
     post_blur_sigma: f32,
     kernel_width_scale: Option<f64>,
@@ -747,7 +848,7 @@ impl ResizeConfigBuilder {
             out_height,
             filter: crate::filter::Filter::default(),
             up_filter: None,
-            input: PixelDescriptor::RGBA8_SRGB,
+            input: PixelFormat::RGBA8_SRGB,
             output: None,
             post_sharpen: 0.0,
             post_blur_sigma: 0.0,
@@ -775,22 +876,23 @@ impl ResizeConfigBuilder {
         self
     }
 
-    /// Set both input and output pixel descriptor.
-    pub fn format(mut self, desc: PixelDescriptor) -> Self {
-        self.input = desc;
-        self.output = Some(desc);
+    /// Set both input and output pixel format.
+    pub fn format(mut self, format: impl Into<PixelFormat>) -> Self {
+        let format = format.into();
+        self.input = format.clone();
+        self.output = Some(format);
         self
     }
 
-    /// Set input pixel descriptor.
-    pub fn input(mut self, desc: PixelDescriptor) -> Self {
-        self.input = desc;
+    /// Set input pixel format.
+    pub fn input(mut self, format: impl Into<PixelFormat>) -> Self {
+        self.input = format.into();
         self
     }
 
-    /// Set output pixel descriptor.
-    pub fn output(mut self, desc: PixelDescriptor) -> Self {
-        self.output = Some(desc);
+    /// Set output pixel format.
+    pub fn output(mut self, format: impl Into<PixelFormat>) -> Self {
+        self.output = Some(format.into());
         self
     }
 
@@ -970,11 +1072,11 @@ impl ResizeConfigBuilder {
     /// # Example
     ///
     /// ```
-    /// use zenresize::{FitMode, PixelDescriptor, ResizeConfig};
+    /// use zenresize::{FitMode, PixelFormat, ResizeConfig};
     ///
     /// // 1600x900 source, fit into 800x600 letterbox (450 tall, no crop).
     /// let cfg = ResizeConfig::builder(1600, 900, 0, 0)
-    ///     .format(PixelDescriptor::RGBA8_SRGB)
+    ///     .format(PixelFormat::RGBA8_SRGB)
     ///     .fit(FitMode::Fit, 800, 600)
     ///     .build();
     /// assert_eq!((cfg.out_width, cfg.out_height), (800, 450));
@@ -1014,7 +1116,7 @@ impl ResizeConfigBuilder {
 
     /// Build the configuration.
     pub fn build(self) -> ResizeConfig {
-        let output = self.output.unwrap_or(self.input);
+        let output = self.output.unwrap_or_else(|| self.input.clone());
         ResizeConfig {
             filter: self.filter,
             up_filter: self.up_filter,
@@ -1045,7 +1147,7 @@ mod validate_tests {
     fn base_config() -> ResizeConfig {
         ResizeConfig::builder(4, 4, 2, 2)
             .filter(crate::filter::Filter::Lanczos)
-            .format(zenpixels::PixelDescriptor::RGBA8_SRGB)
+            .format(PixelFormat::RGBA8_SRGB)
             .build()
     }
 
@@ -1118,7 +1220,7 @@ mod validate_tests {
         // ≈ 2^64 bytes: exceeds isize::MAX on every target. With the cap
         // disabled, only the usize-fit check can reject it.
         let cfg = ResizeConfig::builder(1, 1, 1, 1)
-            .format(zenpixels::PixelDescriptor::RGBA8_SRGB)
+            .format(PixelFormat::RGBA8_SRGB)
             .padding(1 << 31, 0, 0, 1 << 31)
             .max_output_pixels(None)
             .build();
@@ -1131,7 +1233,7 @@ mod validate_tests {
     #[test]
     fn padded_canvas_len_is_checked_for_valid_config() {
         let cfg = ResizeConfig::builder(4, 4, 2, 2)
-            .format(zenpixels::PixelDescriptor::RGBA8_SRGB)
+            .format(PixelFormat::RGBA8_SRGB)
             .padding(1, 2, 3, 4)
             .build();
         assert_eq!(cfg.validate(), Ok(()));
@@ -1261,5 +1363,77 @@ mod validate_tests {
         let mut cfg = base_config();
         cfg.lobe_ratio = LobeRatio::Natural;
         assert!(cfg.validate().is_ok());
+    }
+
+    #[test]
+    fn validates_zenpixels_05_formats() {
+        use zenpixels::SampleLayout;
+
+        // Supported 0.5 formats
+        for fmt in [
+            PixelFormat::RGB8_SRGB,
+            PixelFormat::RGBA8_SRGB,
+            PixelFormat::RGBX8_SRGB,
+            PixelFormat::BGR8_SRGB,
+            PixelFormat::BGRA8_SRGB,
+            PixelFormat::BGRX8_SRGB,
+            PixelFormat::GRAY8_SRGB,
+            PixelFormat::RGB16_SRGB,
+            PixelFormat::RGBA16_SRGB,
+            PixelFormat::GRAY16_SRGB,
+            PixelFormat::RGBF32_LINEAR,
+            PixelFormat::RGBAF32_LINEAR,
+            PixelFormat::GRAYF32_LINEAR,
+            PixelFormat::RGB16_BT2100_PQ,
+            PixelFormat::RGB16_BT2100_HLG_SCENE,
+            PixelFormat::cmyk8(None).unwrap(),
+            PixelFormat::RGBA8_SRGB
+                .with_transfer(Transfer::Bt601)
+                .unwrap(),
+            PixelFormat::RGBA8_SRGB
+                .with_alpha(AlphaMode::Opaque)
+                .unwrap(),
+        ] {
+            let cfg = ResizeConfig::builder(4, 4, 2, 2)
+                .format(fmt.clone())
+                .build();
+            assert!(
+                cfg.validate().is_ok(),
+                "expected {fmt:?} to validate, got {:?}",
+                cfg.validate()
+            );
+        }
+
+        assert!(PixelFormat::RGBA8_SRGB.with_alpha(AlphaMode::None).is_err());
+
+        // Rejected 0.5 formats
+        let rejected = [
+            PixelFormat::RGBF16_LINEAR,
+            PixelFormat::RGBAF16_LINEAR,
+            PixelFormat::GRAYA8_SRGB,
+            PixelFormat::OKLAB_F32,
+            PixelFormat::OKLABA_F32,
+            PixelFormat::RGB16_BT2100_HLG_1000,
+            PixelFormat::RGBA8_SRGB
+                .with_transfer(Transfer::Unknown)
+                .unwrap(),
+            PixelFormat::RGBA8_SRGB
+                .with_transfer(Transfer::Gamma22)
+                .unwrap(),
+            PixelFormat::RGBA8_SRGB
+                .with_range(SignalRange::Narrow)
+                .unwrap(),
+            PixelFormat::new(SampleLayout::RGB565, ColorSpace::SRGB).unwrap(),
+            PixelFormat::new(SampleLayout::RGB10A2, ColorSpace::SRGB_ALPHA).unwrap(),
+        ];
+        for fmt in rejected {
+            let cfg = ResizeConfig::builder(4, 4, 2, 2)
+                .format(fmt.clone())
+                .build();
+            assert!(
+                cfg.validate().is_err(),
+                "expected {fmt:?} to be rejected by validate()"
+            );
+        }
     }
 }

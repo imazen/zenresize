@@ -57,7 +57,7 @@ fn make_gradient(w: u32, h: u32) -> Vec<u8> {
 fn resize_srgb(src: &[u8], w: u32, h: u32, ow: u32, oh: u32) -> Vec<u8> {
     let config = zenresize::ResizeConfig::builder(w, h, ow, oh)
         .filter(zenresize::Filter::Lanczos)
-        .format(zenresize::PixelDescriptor::RGBA8_SRGB)
+        .format(zenresize::PixelFormat::RGBA8_SRGB)
         .srgb()
         .build();
     zenresize::Resizer::new(&config).resize(src)
@@ -66,7 +66,7 @@ fn resize_srgb(src: &[u8], w: u32, h: u32, ow: u32, oh: u32) -> Vec<u8> {
 fn resize_linear(src: &[u8], w: u32, h: u32, ow: u32, oh: u32) -> Vec<u8> {
     let config = zenresize::ResizeConfig::builder(w, h, ow, oh)
         .filter(zenresize::Filter::Lanczos)
-        .format(zenresize::PixelDescriptor::RGBA8_SRGB)
+        .format(zenresize::PixelFormat::RGBA8_SRGB)
         .linear()
         .build();
     zenresize::Resizer::new(&config).resize(src)

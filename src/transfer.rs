@@ -18,8 +18,6 @@
 //! Standard TFs permanently cache runtime LUTs via `OnceLock` (with the `std` feature).
 //! For `Srgb`, the u8↔i12 tables are compile-time constants — no runtime allocation.
 
-#[cfg(not(feature = "std"))]
-use alloc::{vec, vec::Vec};
 #[cfg(feature = "std")]
 use core::cell::RefCell;
 
@@ -1468,33 +1466,23 @@ mod tests {
 
     #[test]
     fn cicp_transfer_known_codes() {
-        use zenpixels::TransferFunction;
-        assert_eq!(
-            TransferFunction::from_cicp(1),
-            Some(TransferFunction::Bt709)
-        );
-        // TC=6 (SMPTE 170M / BT.601) uses the BT.709 OETF — zenpixels maps it since 0.2.4
-        assert_eq!(
-            TransferFunction::from_cicp(6),
-            Some(TransferFunction::Bt709)
-        );
-        assert_eq!(
-            TransferFunction::from_cicp(8),
-            Some(TransferFunction::Linear)
-        );
-        assert_eq!(
-            TransferFunction::from_cicp(13),
-            Some(TransferFunction::Srgb)
-        );
-        assert_eq!(TransferFunction::from_cicp(16), Some(TransferFunction::Pq));
-        assert_eq!(TransferFunction::from_cicp(18), Some(TransferFunction::Hlg));
+        use zenpixels::{HlgMode, Transfer};
+        assert_eq!(Transfer::from_cicp(1), Some(Transfer::Bt709));
+        // TC=6 (SMPTE 170M / BT.601) has its own lossless variant in zenpixels 0.5
+        // while evaluating the exact same curve as BT.709.
+        assert_eq!(Transfer::from_cicp(6), Some(Transfer::Bt601));
+        assert!(Transfer::Bt601.is_bt709_curve());
+        assert_eq!(Transfer::from_cicp(8), Some(Transfer::Linear));
+        assert_eq!(Transfer::from_cicp(13), Some(Transfer::Srgb));
+        assert_eq!(Transfer::from_cicp(16), Some(Transfer::Pq));
+        assert_eq!(Transfer::from_cicp(18), Some(Transfer::Hlg(HlgMode::Scene)));
     }
 
     #[test]
     fn cicp_transfer_unknown_codes() {
-        use zenpixels::TransferFunction;
-        assert_eq!(TransferFunction::from_cicp(0), None);
-        assert_eq!(TransferFunction::from_cicp(2), None);
-        assert_eq!(TransferFunction::from_cicp(255), None);
+        use zenpixels::Transfer;
+        assert_eq!(Transfer::from_cicp(0), None);
+        assert_eq!(Transfer::from_cicp(2), None);
+        assert_eq!(Transfer::from_cicp(255), None);
     }
 }
