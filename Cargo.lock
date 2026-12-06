@@ -1620,8 +1620,8 @@ dependencies = [
 
 [[package]]
 name = "zenpixels"
-version = "0.5.0"
-source = "git+https://github.com/imazen/zenpixels?rev=2e5a1735f60dec2888ed07db29be936cdf9bf9db#2e5a1735f60dec2888ed07db29be936cdf9bf9db"
+version = "0.6.0"
+source = "git+https://github.com/imazen/zenpixels?rev=15c63d8191fb44dbbdceb780bff405e540d08ab0#15c63d8191fb44dbbdceb780bff405e540d08ab0"
 dependencies = [
  "bytemuck",
  "whereat",

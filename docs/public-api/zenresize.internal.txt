@@ -17,7 +17,7 @@
 #   struct fields                              16
 #   enum variants                              66
 #   re-exports                                  8
-#   trait roster entries (type × trait)        25
+#   trait roster entries (type × trait)        29
 #   auto-trait-complete types                   4
 #
 # per-module pub lines:
@@ -215,11 +215,11 @@ Srgb: TrivialClone
 WorkingFormat: TrivialClone
 composite::NoBackground: TrivialClone
 composite::SliceBackground<'a>: TrivialClone
-filter::Filter: Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd, TrivialClone
-filter::InterpolationDetails: Clone, Default
+filter::Filter: Clone, Copy, Debug, Default, Eq, Forget, Hash, Ord, PartialEq, PartialOrd, TrivialClone
+filter::InterpolationDetails: Clone, Default, Forget
 fit::FitMode: TrivialClone
-weights::F32WeightTable: Clone
-weights::I16WeightTable: Clone
+weights::F32WeightTable: Clone, Forget
+weights::I16WeightTable: Clone, Forget
 
 ## auto traits
 

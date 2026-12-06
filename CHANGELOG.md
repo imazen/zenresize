@@ -4,6 +4,8 @@
 
 ### QUEUED BREAKING CHANGES
 
+- **zenresize:** use the `zenpixels` 0.6 format and orientation types (`15c63d81`), replacing the 0.5 dependency cohort. Resampling kernels and existing numerical expectations are unchanged.
+
 - **Upgraded `zenpixels` to `0.5`** (`>=0.5.0, <0.6.0`):
   - `ResizeConfig::{input, output}` now use `zenpixels::PixelFormat` (replacing `PixelDescriptor`). `ResizeConfigBuilder::{format, input, output}` and `resize_4ch` accept `impl Into<PixelFormat>` (so both `PixelFormat` and `Copy` `ParametricFormat` work directly).
   - `SolidBackground::{from_srgb_u8, from_linear, transparent, white, black}` now accept `impl AsRef<PixelFormat>`.

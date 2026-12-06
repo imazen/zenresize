@@ -316,3 +316,11 @@ Intermediate clamping removed from all i16 kernels. Max diff 52→1.
   directly to straight-alpha bytes with AVX2/NEON/WASM dispatch and exact
   scalar division. `benches/alpha_output.rs` compares preallocated end-to-end
   resizes against a frozen executable, including opaque and RGBX controls.
+
+## zenpixels 0.6 integration
+
+The 0.6 migration changes the format/orientation dependency cohort only; numerical kernels and tests remain unchanged. The root manifest pins zenpixels `15c63d81`. Default library/integration tests and the no-default library tests pass on ARM64; the 24 generated golden files are byte-identical to the 0.5 parent `2186dfee`. Public API snapshots correct two stale alias entries absent from both revisions of the source re-export list and reflect current rustdoc trait reporting.
+
+### Known Bugs: existing SIMD deprecations
+
+Strict ARM64 library Clippy reports 102 deprecated magetypes calls in unchanged SIMD sources at both `2186dfee` and the 0.6 candidate. The diagnostics are identical; this migration does not suppress them or claim a clean strict lint run.
