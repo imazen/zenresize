@@ -22,10 +22,10 @@ pub(super) fn tf_row_inplace<T: F32x4Convert>(
 ) {
     if has_alpha && channels == 4 {
         // RGBA: process 4 floats (1 pixel) at a time, restore alpha
-        let (chunks, _tail) = f32x4::<T>::partition_slice_mut(t, row);
+        let (chunks, _tail) = f32x4::<T>::partition_slice_mut_t(t, row);
         for chunk in chunks.iter_mut() {
             let alpha = chunk[3];
-            let v = f32x4::load(t, chunk);
+            let v = f32x4::load_t(t, chunk);
             let converted = tf_x4(t, v);
             converted.store(chunk);
             chunk[3] = alpha;
@@ -40,9 +40,9 @@ pub(super) fn tf_row_inplace<T: F32x4Convert>(
         }
     } else {
         // No alpha: process all values flat, 4 at a time
-        let (chunks, tail) = f32x4::<T>::partition_slice_mut(t, row);
+        let (chunks, tail) = f32x4::<T>::partition_slice_mut_t(t, row);
         for chunk in chunks.iter_mut() {
-            let v = f32x4::load(t, chunk);
+            let v = f32x4::load_t(t, chunk);
             let converted = tf_x4(t, v);
             converted.store(chunk);
         }

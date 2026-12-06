@@ -2744,7 +2744,7 @@ macro_rules! tf_x8_wrapper {
         fn $name(_token: X64V3Token, v: __m256) -> __m256 {
             let mut arr = [0.0f32; 8];
             safe_unaligned_simd::x86_64::_mm256_storeu_ps(&mut arr, v);
-            let result = $rite(_token, arr);
+            let result = $rite(arr);
             safe_unaligned_simd::x86_64::_mm256_loadu_ps(&result)
         }
     };
@@ -2752,26 +2752,35 @@ macro_rules! tf_x8_wrapper {
 
 tf_x8_wrapper!(
     srgb_to_linear_x8,
-    linear_srgb::tokens::x8::tf_srgb_to_linear_v3
+    linear_srgb::target_features::x8::srgb_to_linear_v3
 );
 tf_x8_wrapper!(
     srgb_from_linear_x8,
-    linear_srgb::tokens::x8::tf_linear_to_srgb_v3
+    linear_srgb::target_features::x8::linear_to_srgb_v3
 );
 tf_x8_wrapper!(
     bt709_to_linear_x8,
-    linear_srgb::tokens::x8::bt709_to_linear_v3
+    linear_srgb::target_features::x8::bt709_to_linear_v3
 );
 tf_x8_wrapper!(
     bt709_from_linear_x8,
-    linear_srgb::tokens::x8::linear_to_bt709_v3
+    linear_srgb::target_features::x8::linear_to_bt709_v3
 );
-tf_x8_wrapper!(pq_to_linear_x8, linear_srgb::tokens::x8::pq_to_linear_v3);
-tf_x8_wrapper!(pq_from_linear_x8, linear_srgb::tokens::x8::linear_to_pq_v3);
-tf_x8_wrapper!(hlg_to_linear_x8, linear_srgb::tokens::x8::hlg_to_linear_v3);
+tf_x8_wrapper!(
+    pq_to_linear_x8,
+    linear_srgb::target_features::x8::pq_to_linear_v3
+);
+tf_x8_wrapper!(
+    pq_from_linear_x8,
+    linear_srgb::target_features::x8::linear_to_pq_v3
+);
+tf_x8_wrapper!(
+    hlg_to_linear_x8,
+    linear_srgb::target_features::x8::hlg_to_linear_v3
+);
 tf_x8_wrapper!(
     hlg_from_linear_x8,
-    linear_srgb::tokens::x8::linear_to_hlg_v3
+    linear_srgb::target_features::x8::linear_to_hlg_v3
 );
 
 // --- Batch transfer function row processors ---

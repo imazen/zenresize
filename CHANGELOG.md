@@ -28,6 +28,8 @@
 
 ### Dependency compatibility
 
+- Replace deprecated transfer and SIMD constructor calls with their supported equivalents. Scalar sRGB tails retain the existing f64-evaluated arithmetic through the pinned linear-srgb compatibility functions.
+
 - Admit archmage/magetypes 0.9.31-beta.1 in the current-main tool graph while retaining compatible stable requirements (`17c39822`). Strict library lint and all 224 library tests pass.
 
 ### Changed

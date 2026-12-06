@@ -65,7 +65,7 @@ pub(crate) fn filter_v_row_f32(rows: &[&[f32]], output: &mut [f32], weights: &[f
 pub(crate) fn u8_to_f32_row(input: &[u8], output: &mut [f32]) {
     // aarch64: the NEON kernel is SLOWER than the scalar one here. NEON is
     // baseline on AArch64, so LLVM autovectorises the scalar body, and this
-    // kernel's per-4-pixel `i32x4::from_array([a as i32, b as i32, ...])`
+    // kernel's per-4-pixel `i32x4::from_array_t([a as i32, b as i32, ...])`
     // widening is scalar lane-assembly that the autovectoriser does better.
     // Measured on a 1920-px RGBA row (benches/kernel_tiers.rs):
     //   neon 2.00us vs scalar 1.20us  (0.60x — 1.67x slower)
