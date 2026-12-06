@@ -467,15 +467,34 @@ macro_rules! tf_neon {
     };
 }
 
-tf_neon!(
+macro_rules! srgb_neon {
+    ($name:ident, $rite_fn:path, $scalar_fn:path, $ext_slice:path) => {
+        #[archmage::arcane]
+        pub(crate) fn $name(_token: NeonToken, row: &mut [f32], channels: usize, has_alpha: bool) {
+            super::tf_portable::srgb_row_inplace(
+                _token,
+                row,
+                channels,
+                has_alpha,
+                |t, v: f32x4<NeonToken>| f32x4::from_array_t(t, $rite_fn(v.to_array())),
+                $scalar_fn,
+                $ext_slice,
+            );
+        }
+    };
+}
+
+srgb_neon!(
     srgb_to_linear_row_neon,
     linear_srgb::target_features::x4::srgb_to_linear_neon,
-    linear_srgb::default::srgb_to_linear_f64_eval
+    linear_srgb::default::srgb_to_linear_f64_eval,
+    linear_srgb::default::srgb_to_linear_extended_slice
 );
-tf_neon!(
+srgb_neon!(
     srgb_from_linear_row_neon,
     linear_srgb::target_features::x4::linear_to_srgb_neon,
-    linear_srgb::default::linear_to_srgb_f64_eval
+    linear_srgb::default::linear_to_srgb_f64_eval,
+    linear_srgb::default::linear_to_srgb_extended_slice
 );
 tf_neon!(
     bt709_to_linear_row_neon,

@@ -524,3 +524,346 @@ fn srgb_mixed_layouts_alpha_and_premul_ordering() {
     assert_eq!(row_out[6].to_bits(), 0x0000_0000); // +0.0 exact
     assert_eq!(row_out[7].to_bits(), 0.5f32.to_bits());
 }
+
+#[test]
+fn srgb_seam_131px_all_layouts_and_exceptional_alpha() {
+    // 131 pixels crosses 256 floats for GrayA (262), RGB (393), RGBA (524),
+    // and 4ch no-alpha (524), while also testing odd RGBA pixel counts.
+    let alpha_specials = [-5.0f32, 2.5, f32::NAN, f32::INFINITY, f32::NEG_INFINITY];
+    for &(channels, has_alpha) in &[(1, false), (2, true), (3, false), (4, true), (4, false)] {
+        for pixels in [1usize, 3, 5, 7, 9, 131] {
+            let mut base = vec![0.0f32; pixels * channels];
+            for p in 0..pixels {
+                for c in 0..channels {
+                    base[p * channels + c] = if has_alpha && c == channels - 1 {
+                        if p < alpha_specials.len() {
+                            alpha_specials[p]
+                        } else if p + 1 == pixels {
+                            -2.25
+                        } else {
+                            0.5
+                        }
+                    } else {
+                        ((p * 7 + c * 3) as f32 / (pixels * 7 + 12) as f32).clamp(0.0, 1.0)
+                    };
+                }
+            }
+
+            let mut exc_pixels: Vec<usize> = [0, 1, 63, 64, 85, 86, 127, 128, pixels - 1]
+                .into_iter()
+                .filter(|&p| p < pixels)
+                .collect();
+            exc_pixels.sort_unstable();
+            exc_pixels.dedup();
+            let exc_vals = [-0.001f32, -0.02, 1.25, -8.5, 65.0, -100.0, 1e6];
+
+            for encode in [false, true] {
+                let mut norm_ref = base.clone();
+                let mut mixed = base.clone();
+                for (k, &p) in exc_pixels.iter().enumerate() {
+                    let color_ch = if has_alpha { channels - 1 } else { channels };
+                    let target_c = k % color_ch;
+                    mixed[p * channels + target_c] = exc_vals[k % exc_vals.len()];
+                }
+
+                if encode {
+                    Srgb.linear_to_f32_inplace(&mut norm_ref, channels, has_alpha, false);
+                    Srgb.linear_to_f32_inplace(&mut mixed, channels, has_alpha, false);
+                } else {
+                    Srgb.f32_to_linear_inplace(&mut norm_ref, channels, has_alpha, false);
+                    Srgb.f32_to_linear_inplace(&mut mixed, channels, has_alpha, false);
+                }
+
+                for p in 0..pixels {
+                    let color_ch = if has_alpha { channels - 1 } else { channels };
+                    for c in 0..channels {
+                        let idx = p * channels + c;
+                        if has_alpha && c == channels - 1 {
+                            if base[idx].is_nan() {
+                                assert!(
+                                    mixed[idx].is_nan(),
+                                    "NaN alpha lost ch={channels} px={pixels} p={p}"
+                                );
+                            } else {
+                                assert_eq!(
+                                    mixed[idx].to_bits(),
+                                    base[idx].to_bits(),
+                                    "alpha changed ch={channels} px={pixels} p={p} enc={encode}"
+                                );
+                            }
+                        } else if let Some(k) = exc_pixels.iter().position(|&ep| ep == p)
+                            && c == k % color_ch
+                        {
+                            let orig = exc_vals[k % exc_vals.len()];
+                            let exp = if encode {
+                                extended_l2s_one(orig)
+                            } else {
+                                extended_s2l_one(orig)
+                            };
+                            assert_eq!(
+                                mixed[idx].to_bits(),
+                                exp.to_bits(),
+                                "exc mismatch ch={channels} a={has_alpha} px={pixels} p={p} c={c} enc={encode}"
+                            );
+                        } else {
+                            assert_eq!(
+                                mixed[idx].to_bits(),
+                                norm_ref[idx].to_bits(),
+                                "neighbor changed ch={channels} a={has_alpha} px={pixels} p={p} c={c} enc={encode}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn srgb_sparse_alternating_dense_tails_and_boundaries() {
+    let mut boundary_vals = vec![
+        0.0f32,
+        -0.0,
+        1.0,
+        1.0f32.next_down(),
+        1.0f32.next_up(),
+        f32::from_bits(1),
+        -f32::from_bits(1),
+        f32::from_bits(0x007f_ffff),
+        -f32::from_bits(0x007f_ffff),
+        f32::MIN_POSITIVE,
+        -f32::MIN_POSITIVE,
+        f32::NAN,
+        -f32::NAN,
+        f32::from_bits(0x7fc0_1234),
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+        9.0,
+        -9.0,
+        65.0,
+        -65.0,
+        100.0,
+        -100.0,
+        1e6,
+        -1e6,
+        1e15,
+        -1e15,
+        f32::MAX,
+        -f32::MAX,
+    ];
+    for &c in &[0.0031308f32, 0.003_130_805, 0.04045, 0.040449936, 8.0, 64.0] {
+        for s in [c, -c] {
+            boundary_vals.push(s.next_down());
+            boundary_vals.push(s);
+            boundary_vals.push(s.next_up());
+        }
+    }
+
+    // Check every tail length 1..=33 under sparse, alternating, and dense patterns.
+    for len in 1usize..=33 {
+        let base_norm: Vec<f32> = (0..len)
+            .map(|i| match i % 5 {
+                0 => 0.0,
+                1 => -0.0,
+                2 => 0.5,
+                3 => 1.0,
+                _ => (i as f32 / 33.0).clamp(0.0, 1.0),
+            })
+            .collect();
+
+        for encode in [false, true] {
+            let mut ref_norm = base_norm.clone();
+            if encode {
+                Srgb.linear_to_f32_inplace(&mut ref_norm, 1, false, false);
+            } else {
+                Srgb.f32_to_linear_inplace(&mut ref_norm, 1, false, false);
+            }
+
+            // 1. Alternating (even lanes exceptional, odd normalized) and inverse
+            for parity in [0usize, 1] {
+                let mut row = base_norm.clone();
+                let mut orig_exc = vec![None; len];
+                for i in 0..len {
+                    if i % 2 == parity {
+                        let v = boundary_vals[(i * 7 + len) % boundary_vals.len()];
+                        if v.is_finite() && !(0.0..=1.0).contains(&v) {
+                            row[i] = v;
+                            orig_exc[i] = Some(v);
+                        }
+                    }
+                }
+                if encode {
+                    Srgb.linear_to_f32_inplace(&mut row, 1, false, false);
+                } else {
+                    Srgb.f32_to_linear_inplace(&mut row, 1, false, false);
+                }
+                for i in 0..len {
+                    if let Some(v) = orig_exc[i] {
+                        let exp = if encode {
+                            extended_l2s_one(v)
+                        } else {
+                            extended_s2l_one(v)
+                        };
+                        assert_eq!(
+                            row[i].to_bits(),
+                            exp.to_bits(),
+                            "alt exc mismatch len={len} parity={parity} i={i} enc={encode}"
+                        );
+                    } else {
+                        assert_eq!(
+                            row[i].to_bits(),
+                            ref_norm[i].to_bits(),
+                            "alt norm mismatch len={len} parity={parity} i={i} enc={encode}"
+                        );
+                    }
+                }
+            }
+
+            // 2. Dense (all lanes finite exceptional, mixing polynomial + power fallback)
+            let dense_pool = [-100.0f32, -8.5, -0.5, -0.001, 1.25, 8.5, 65.0, 1e6];
+            let mut dense: Vec<f32> = (0..len).map(|i| dense_pool[i % dense_pool.len()]).collect();
+            let mut expected = dense.clone();
+            if encode {
+                Srgb.linear_to_f32_inplace(&mut dense, 1, false, false);
+                linear_srgb::default::linear_to_srgb_extended_slice(&mut expected);
+            } else {
+                Srgb.f32_to_linear_inplace(&mut dense, 1, false, false);
+                linear_srgb::default::srgb_to_linear_extended_slice(&mut expected);
+            }
+            for i in 0..len {
+                assert_eq!(
+                    dense[i].to_bits(),
+                    expected[i].to_bits(),
+                    "dense mismatch len={len} i={i} enc={encode}"
+                );
+            }
+        }
+    }
+
+    // Mixed fallback + polynomial + nonfinite + ±0 lanes inside the same 8-float chunk.
+    for encode in [false, true] {
+        let base = [
+            0.25f32,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::from_bits(0x7fc0_1234),
+            -0.0,
+            0.0,
+            1.0,
+            0.5,
+            0.75,
+        ];
+        let mut norm_ref = base;
+        let mut mixed = base;
+        mixed[0] = -100.0; // power fallback
+        mixed[7] = -0.02; // negative polynomial
+        mixed[8] = 65.0; // tail power fallback
+        if encode {
+            Srgb.linear_to_f32_inplace(&mut norm_ref, 1, false, false);
+            Srgb.linear_to_f32_inplace(&mut mixed, 1, false, false);
+        } else {
+            Srgb.f32_to_linear_inplace(&mut norm_ref, 1, false, false);
+            Srgb.f32_to_linear_inplace(&mut mixed, 1, false, false);
+        }
+        for i in [0usize, 7, 8] {
+            let orig = match i {
+                0 => -100.0,
+                7 => -0.02,
+                _ => 65.0,
+            };
+            let exp = if encode {
+                extended_l2s_one(orig)
+            } else {
+                extended_s2l_one(orig)
+            };
+            assert_eq!(mixed[i].to_bits(), exp.to_bits());
+        }
+        for i in 1..7 {
+            if norm_ref[i].is_nan() {
+                assert!(mixed[i].is_nan());
+            } else {
+                assert_eq!(mixed[i].to_bits(), norm_ref[i].to_bits());
+            }
+        }
+    }
+}
+
+#[test]
+fn srgb_deterministic_exponent_mantissa_sweep() {
+    // Deterministic sweep across all finite binary32 exponents (0..=254)
+    // and 8 mantissa patterns for both signs, filtering to finite values outside [0, 1].
+    let mantissas = [
+        0x0000_0000u32,
+        0x0000_0001,
+        0x0001_0000,
+        0x002a_aaaa,
+        0x0040_0000,
+        0x0055_5555,
+        0x007f_fffe,
+        0x007f_ffff,
+    ];
+    let mut vals = Vec::new();
+    for exp in 0u32..=254 {
+        for &m in &mantissas {
+            for sign in [0u32, 0x8000_0000] {
+                let v = f32::from_bits(sign | (exp << 23) | m);
+                if v.is_finite() && !(0.0..=1.0).contains(&v) {
+                    vals.push(v);
+                }
+            }
+        }
+    }
+    assert!(
+        vals.len() > 2000,
+        "sweep should cover >2000 finite OOB samples"
+    );
+
+    for encode in [false, true] {
+        // 1. Flat row (vector chunks + scalar tail)
+        let mut flat = vals.clone();
+        let mut expected = vals.clone();
+        if encode {
+            Srgb.linear_to_f32_inplace(&mut flat, 1, false, false);
+            linear_srgb::default::linear_to_srgb_extended_slice(&mut expected);
+        } else {
+            Srgb.f32_to_linear_inplace(&mut flat, 1, false, false);
+            linear_srgb::default::srgb_to_linear_extended_slice(&mut expected);
+        }
+        for (i, (&got, &exp)) in flat.iter().zip(expected.iter()).enumerate() {
+            assert_eq!(
+                got.to_bits(),
+                exp.to_bits(),
+                "sweep flat mismatch idx={i} in=0x{:08x} enc={encode}: got=0x{:08x} exp=0x{:08x}",
+                vals[i].to_bits(),
+                got.to_bits(),
+                exp.to_bits()
+            );
+        }
+
+        // 2. RGBA row (packing 3 values per pixel + sentinel alpha)
+        let n_px = vals.len() / 3;
+        let mut rgba = Vec::with_capacity(n_px * 4);
+        for p in 0..n_px {
+            rgba.push(vals[p * 3]);
+            rgba.push(vals[p * 3 + 1]);
+            rgba.push(vals[p * 3 + 2]);
+            rgba.push(if p % 2 == 0 { -3.5 } else { 2.25 });
+        }
+        if encode {
+            Srgb.linear_to_f32_inplace(&mut rgba, 4, true, false);
+        } else {
+            Srgb.f32_to_linear_inplace(&mut rgba, 4, true, false);
+        }
+        for p in 0..n_px {
+            for c in 0..3 {
+                assert_eq!(
+                    rgba[p * 4 + c].to_bits(),
+                    expected[p * 3 + c].to_bits(),
+                    "sweep rgba mismatch p={p} c={c} enc={encode}"
+                );
+            }
+            let exp_a = if p % 2 == 0 { -3.5f32 } else { 2.25f32 };
+            assert_eq!(rgba[p * 4 + 3].to_bits(), exp_a.to_bits());
+        }
+    }
+}

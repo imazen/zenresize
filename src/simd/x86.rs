@@ -2794,15 +2794,28 @@ macro_rules! tf_row_v3 {
     };
 }
 
-tf_row_v3!(
+macro_rules! srgb_row_v3 {
+    ($name:ident, $tf_x8:ident, $tf_scalar:path, $ext_slice:path) => {
+        #[archmage::arcane]
+        pub(crate) fn $name(_token: X64V3Token, row: &mut [f32], channels: usize, has_alpha: bool) {
+            srgb_row_inplace(
+                _token, row, channels, has_alpha, $tf_x8, $tf_scalar, $ext_slice,
+            );
+        }
+    };
+}
+
+srgb_row_v3!(
     srgb_to_linear_row_v3,
     srgb_to_linear_x8,
-    fastmath::srgb_to_linear
+    fastmath::srgb_to_linear,
+    linear_srgb::default::srgb_to_linear_extended_slice
 );
-tf_row_v3!(
+srgb_row_v3!(
     srgb_from_linear_row_v3,
     srgb_from_linear_x8,
-    fastmath::srgb_from_linear
+    fastmath::srgb_from_linear,
+    linear_srgb::default::linear_to_srgb_extended_slice
 );
 tf_row_v3!(
     bt709_to_linear_row_v3,
@@ -2886,6 +2899,350 @@ fn tf_row_inplace(
         for v in tail.iter_mut() {
             *v = tf_scalar(*v);
         }
+    }
+}
+
+/// sRGB-specific row processor with single-pass exceptional-lane detection and
+/// batched portable `linear-srgb` extended-slice cold fallback.
+///
+/// Normalized `[0, 1]`, `±0.0`, `NaN`, `±inf`, and alpha lanes retain the exact
+/// normalized evaluation at their original vector/tail positions. On the first
+/// finite out-of-range non-alpha lane, execution transfers to a cold AVX2 loop
+/// that finishes the row in one pass and flushes exceptional lanes through
+/// `extended_slice` in 128-lane batches (1 call for sparse 1920px rows).
+#[archmage::rite]
+fn srgb_row_inplace(
+    _token: X64V3Token,
+    row: &mut [f32],
+    channels: usize,
+    has_alpha: bool,
+    tf_x8: fn(X64V3Token, __m256) -> __m256,
+    tf_scalar: fn(f32) -> f32,
+    extended_slice: fn(&mut [f32]),
+) {
+    let zero = _mm256_setzero_ps();
+    let one = _mm256_set1_ps(1.0);
+
+    if has_alpha && channels == 4 {
+        let alpha_mask = _mm256_castsi256_ps(_mm256_set_epi32(
+            -1, 0, 0, 0, // pixel 1: alpha lane mask
+            -1, 0, 0, 0, // pixel 0: alpha lane mask
+        ));
+
+        let (chunks, _) = row.as_chunks_mut::<8>();
+        let mut first_hit: Option<(usize, [f32; 8], u32)> = None;
+        for (chunk_i, chunk) in chunks.iter_mut().enumerate() {
+            let v = _mm256_loadu_ps(chunk);
+            let converted = tf_x8(_token, v);
+            let result = _mm256_blendv_ps(converted, v, alpha_mask);
+            let oob = _mm256_andnot_ps(
+                alpha_mask,
+                _mm256_or_ps(
+                    _mm256_cmp_ps::<_CMP_LT_OQ>(v, zero),
+                    _mm256_cmp_ps::<_CMP_GT_OQ>(v, one),
+                ),
+            );
+            let oob_bits = _mm256_movemask_ps(oob) as u32;
+            _mm256_storeu_ps(chunk, result);
+            if oob_bits != 0 {
+                let mut orig = [0.0f32; 8];
+                _mm256_storeu_ps(&mut orig, v);
+                if super::any_finite_oob(&orig, oob_bits) {
+                    first_hit = Some((chunk_i * 8, orig, oob_bits));
+                    break;
+                }
+            }
+        }
+        if let Some((base, orig, oob_bits)) = first_hit {
+            srgb_rgba_finish_mixed_v3(
+                _token,
+                row,
+                base,
+                &orig,
+                oob_bits,
+                tf_x8,
+                tf_scalar,
+                extended_slice,
+            );
+            return;
+        }
+
+        // Scalar tail: 0 or 1 pixel (4 floats), batched into at most 1 extended call
+        let tail_start = (row.len() / 8) * 8;
+        let tail = &mut row[tail_start..];
+        if tail.len() >= 4 {
+            let mut exc_idx = [0usize; 3];
+            let mut exc_val = [0.0f32; 3];
+            let mut exc_count = 0usize;
+            for c in 0..3 {
+                let v = tail[c];
+                if v.is_finite() && !(0.0..=1.0).contains(&v) {
+                    exc_idx[exc_count] = tail_start + c;
+                    exc_val[exc_count] = v;
+                    exc_count += 1;
+                } else {
+                    tail[c] = tf_scalar(v);
+                }
+            }
+            if exc_count > 0 {
+                super::flush_srgb_extended_batch(
+                    row,
+                    &exc_idx[..exc_count],
+                    &mut exc_val[..exc_count],
+                    extended_slice,
+                );
+            }
+        }
+    } else if has_alpha && channels >= 2 {
+        // Non-4ch with alpha: per-pixel, skip last channel, batched flush
+        super::scalar::srgb_row_non4_alpha_batched(row, channels, tf_scalar, extended_slice);
+    } else {
+        // No alpha: process all values flat
+        let (chunks, _) = row.as_chunks_mut::<8>();
+        let mut first_hit: Option<(usize, [f32; 8], u32)> = None;
+        for (chunk_i, chunk) in chunks.iter_mut().enumerate() {
+            let v = _mm256_loadu_ps(chunk);
+            let converted = tf_x8(_token, v);
+            let oob = _mm256_or_ps(
+                _mm256_cmp_ps::<_CMP_LT_OQ>(v, zero),
+                _mm256_cmp_ps::<_CMP_GT_OQ>(v, one),
+            );
+            let oob_bits = _mm256_movemask_ps(oob) as u32;
+            _mm256_storeu_ps(chunk, converted);
+            if oob_bits != 0 {
+                let mut orig = [0.0f32; 8];
+                _mm256_storeu_ps(&mut orig, v);
+                if super::any_finite_oob(&orig, oob_bits) {
+                    first_hit = Some((chunk_i * 8, orig, oob_bits));
+                    break;
+                }
+            }
+        }
+        if let Some((base, orig, oob_bits)) = first_hit {
+            srgb_flat_finish_mixed_v3(
+                _token,
+                row,
+                base,
+                &orig,
+                oob_bits,
+                tf_x8,
+                tf_scalar,
+                extended_slice,
+            );
+            return;
+        }
+        let tail_start = (row.len() / 8) * 8;
+        let tail_len = row.len() - tail_start;
+        if tail_len > 0 {
+            let mut exc_idx = [0usize; 7];
+            let mut exc_val = [0.0f32; 7];
+            let mut exc_count = 0usize;
+            for i in 0..tail_len {
+                let v = row[tail_start + i];
+                if v.is_finite() && !(0.0..=1.0).contains(&v) {
+                    exc_idx[exc_count] = tail_start + i;
+                    exc_val[exc_count] = v;
+                    exc_count += 1;
+                } else {
+                    row[tail_start + i] = tf_scalar(v);
+                }
+            }
+            if exc_count > 0 {
+                super::flush_srgb_extended_batch(
+                    row,
+                    &exc_idx[..exc_count],
+                    &mut exc_val[..exc_count],
+                    extended_slice,
+                );
+            }
+        }
+    }
+}
+
+#[cold]
+#[inline(never)]
+#[archmage::arcane]
+fn srgb_rgba_finish_mixed_v3(
+    _token: X64V3Token,
+    row: &mut [f32],
+    first_base: usize,
+    first_orig: &[f32; 8],
+    first_oob: u32,
+    tf_x8: fn(X64V3Token, __m256) -> __m256,
+    tf_scalar: fn(f32) -> f32,
+    extended_slice: fn(&mut [f32]),
+) {
+    let mut exc_idx = [0usize; super::SRGB_EXT_BATCH];
+    let mut exc_val = [0.0f32; super::SRGB_EXT_BATCH];
+    let mut exc_count = 0usize;
+
+    super::push_srgb_extended_lanes(
+        row,
+        first_base,
+        first_orig,
+        first_oob,
+        &mut exc_idx,
+        &mut exc_val,
+        &mut exc_count,
+        extended_slice,
+    );
+
+    let zero = _mm256_setzero_ps();
+    let one = _mm256_set1_ps(1.0);
+    let alpha_mask = _mm256_castsi256_ps(_mm256_set_epi32(-1, 0, 0, 0, -1, 0, 0, 0));
+
+    let n_chunks = row.len() / 8;
+    for chunk_i in (first_base / 8 + 1)..n_chunks {
+        let base = chunk_i * 8;
+        let chunk: &mut [f32; 8] = (&mut row[base..base + 8]).try_into().unwrap();
+        let v = _mm256_loadu_ps(chunk);
+        let converted = tf_x8(_token, v);
+        let result = _mm256_blendv_ps(converted, v, alpha_mask);
+        let oob = _mm256_andnot_ps(
+            alpha_mask,
+            _mm256_or_ps(
+                _mm256_cmp_ps::<_CMP_LT_OQ>(v, zero),
+                _mm256_cmp_ps::<_CMP_GT_OQ>(v, one),
+            ),
+        );
+        let oob_bits = _mm256_movemask_ps(oob) as u32;
+        _mm256_storeu_ps(chunk, result);
+        if oob_bits != 0 {
+            let mut orig = [0.0f32; 8];
+            _mm256_storeu_ps(&mut orig, v);
+            super::push_srgb_extended_lanes(
+                row,
+                base,
+                &orig,
+                oob_bits,
+                &mut exc_idx,
+                &mut exc_val,
+                &mut exc_count,
+                extended_slice,
+            );
+        }
+    }
+
+    let tail_start = n_chunks * 8;
+    if row.len() - tail_start >= 4 {
+        for c in 0..3 {
+            let v = row[tail_start + c];
+            if v.is_finite() && !(0.0..=1.0).contains(&v) {
+                exc_idx[exc_count] = tail_start + c;
+                exc_val[exc_count] = v;
+                exc_count += 1;
+                if exc_count == super::SRGB_EXT_BATCH {
+                    super::flush_srgb_extended_batch(
+                        row,
+                        &exc_idx[..],
+                        &mut exc_val[..],
+                        extended_slice,
+                    );
+                    exc_count = 0;
+                }
+            } else {
+                row[tail_start + c] = tf_scalar(v);
+            }
+        }
+    }
+
+    if exc_count > 0 {
+        super::flush_srgb_extended_batch(
+            row,
+            &exc_idx[..exc_count],
+            &mut exc_val[..exc_count],
+            extended_slice,
+        );
+    }
+}
+
+#[cold]
+#[inline(never)]
+#[archmage::arcane]
+fn srgb_flat_finish_mixed_v3(
+    _token: X64V3Token,
+    row: &mut [f32],
+    first_base: usize,
+    first_orig: &[f32; 8],
+    first_oob: u32,
+    tf_x8: fn(X64V3Token, __m256) -> __m256,
+    tf_scalar: fn(f32) -> f32,
+    extended_slice: fn(&mut [f32]),
+) {
+    let mut exc_idx = [0usize; super::SRGB_EXT_BATCH];
+    let mut exc_val = [0.0f32; super::SRGB_EXT_BATCH];
+    let mut exc_count = 0usize;
+
+    super::push_srgb_extended_lanes(
+        row,
+        first_base,
+        first_orig,
+        first_oob,
+        &mut exc_idx,
+        &mut exc_val,
+        &mut exc_count,
+        extended_slice,
+    );
+
+    let zero = _mm256_setzero_ps();
+    let one = _mm256_set1_ps(1.0);
+
+    let n_chunks = row.len() / 8;
+    for chunk_i in (first_base / 8 + 1)..n_chunks {
+        let base = chunk_i * 8;
+        let chunk: &mut [f32; 8] = (&mut row[base..base + 8]).try_into().unwrap();
+        let v = _mm256_loadu_ps(chunk);
+        let converted = tf_x8(_token, v);
+        let oob = _mm256_or_ps(
+            _mm256_cmp_ps::<_CMP_LT_OQ>(v, zero),
+            _mm256_cmp_ps::<_CMP_GT_OQ>(v, one),
+        );
+        let oob_bits = _mm256_movemask_ps(oob) as u32;
+        _mm256_storeu_ps(chunk, converted);
+        if oob_bits != 0 {
+            let mut orig = [0.0f32; 8];
+            _mm256_storeu_ps(&mut orig, v);
+            super::push_srgb_extended_lanes(
+                row,
+                base,
+                &orig,
+                oob_bits,
+                &mut exc_idx,
+                &mut exc_val,
+                &mut exc_count,
+                extended_slice,
+            );
+        }
+    }
+
+    let tail_start = n_chunks * 8;
+    for i in tail_start..row.len() {
+        let v = row[i];
+        if v.is_finite() && !(0.0..=1.0).contains(&v) {
+            exc_idx[exc_count] = i;
+            exc_val[exc_count] = v;
+            exc_count += 1;
+            if exc_count == super::SRGB_EXT_BATCH {
+                super::flush_srgb_extended_batch(
+                    row,
+                    &exc_idx[..],
+                    &mut exc_val[..],
+                    extended_slice,
+                );
+                exc_count = 0;
+            }
+        } else {
+            row[i] = tf_scalar(v);
+        }
+    }
+
+    if exc_count > 0 {
+        super::flush_srgb_extended_batch(
+            row,
+            &exc_idx[..exc_count],
+            &mut exc_val[..exc_count],
+            extended_slice,
+        );
     }
 }
 

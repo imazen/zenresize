@@ -32,7 +32,7 @@ fn make_norm_row(pixels: usize, channels: usize, has_alpha: bool) -> Vec<f32> {
 
 fn make_mixed_row(pixels: usize, channels: usize, has_alpha: bool) -> Vec<f32> {
     let mut v = make_norm_row(pixels, channels, has_alpha);
-    // ~5% exceptional finite color lanes (signed toe, negative power, superwhite)
+    // ~5% exceptional pixels (97/1920 pixels; 97/5760 = 1.7% color lanes on RGBA, 5.05% on Gray)
     for p in (0..pixels).step_by(20) {
         let idx = p * channels;
         v[idx] = match (p / 20) % 3 {
@@ -44,6 +44,25 @@ fn make_mixed_row(pixels: usize, channels: usize, has_alpha: bool) -> Vec<f32> {
     if pixels > 0 {
         // Also place one exceptional lane in the tail pixel
         v[(pixels - 1) * channels] = -0.001;
+    }
+    v
+}
+
+fn make_dense_mixed_row(pixels: usize, channels: usize, has_alpha: bool) -> Vec<f32> {
+    let mut v = make_norm_row(pixels, channels, has_alpha);
+    // Dense (~50% of color lanes exceptional across every SIMD chunk)
+    let color_ch = if has_alpha { channels - 1 } else { channels };
+    for p in 0..pixels {
+        for c in 0..color_ch {
+            if (p + c).is_multiple_of(2) {
+                v[p * channels + c] = match (p * 3 + c) % 4 {
+                    0 => -0.001,
+                    1 => -0.02,
+                    2 => 1.25,
+                    _ => -0.5,
+                };
+            }
+        }
     }
     v
 }
@@ -85,6 +104,8 @@ fn bench_srgb_rows(suite: &mut Suite) {
             Box::leak(make_norm_row(pixels, channels, has_alpha).into_boxed_slice());
         let mixed: &'static [f32] =
             Box::leak(make_mixed_row(pixels, channels, has_alpha).into_boxed_slice());
+        let dense: &'static [f32] =
+            Box::leak(make_dense_mixed_row(pixels, channels, has_alpha).into_boxed_slice());
         let bytes = (pixels * channels * 4) as u64;
 
         suite.group(format!("srgb_l2f_{label}"), |g| {
@@ -101,6 +122,12 @@ fn bench_srgb_rows(suite: &mut Suite) {
                     row
                 })
             });
+            g.bench("dense", move |b| {
+                b.with_input(move || dense.to_vec()).run(move |mut row| {
+                    Srgb.linear_to_f32_inplace(&mut row, channels, has_alpha, premul);
+                    row
+                })
+            });
         });
 
         suite.group(format!("srgb_f2l_{label}"), |g| {
@@ -113,6 +140,12 @@ fn bench_srgb_rows(suite: &mut Suite) {
             });
             g.bench("mixed", move |b| {
                 b.with_input(move || mixed.to_vec()).run(move |mut row| {
+                    Srgb.f32_to_linear_inplace(&mut row, channels, has_alpha, premul);
+                    row
+                })
+            });
+            g.bench("dense", move |b| {
+                b.with_input(move || dense.to_vec()).run(move |mut row| {
                     Srgb.f32_to_linear_inplace(&mut row, channels, has_alpha, premul);
                     row
                 })

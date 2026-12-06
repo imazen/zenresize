@@ -1192,15 +1192,39 @@ macro_rules! tf_wasm {
     };
 }
 
-tf_wasm!(
+macro_rules! srgb_wasm {
+    ($name:ident, $rite_fn:path, $scalar_fn:path, $ext_slice:path) => {
+        #[archmage::arcane]
+        pub(crate) fn $name(
+            _token: Wasm128Token,
+            row: &mut [f32],
+            channels: usize,
+            has_alpha: bool,
+        ) {
+            super::tf_portable::srgb_row_inplace(
+                _token,
+                row,
+                channels,
+                has_alpha,
+                |t, v: f32x4<Wasm128Token>| f32x4::from_array_t(t, $rite_fn(v.to_array())),
+                $scalar_fn,
+                $ext_slice,
+            );
+        }
+    };
+}
+
+srgb_wasm!(
     srgb_to_linear_row_wasm128,
     linear_srgb::target_features::x4::srgb_to_linear_wasm128,
-    linear_srgb::default::srgb_to_linear_f64_eval
+    linear_srgb::default::srgb_to_linear_f64_eval,
+    linear_srgb::default::srgb_to_linear_extended_slice
 );
-tf_wasm!(
+srgb_wasm!(
     srgb_from_linear_row_wasm128,
     linear_srgb::target_features::x4::linear_to_srgb_wasm128,
-    linear_srgb::default::linear_to_srgb_f64_eval
+    linear_srgb::default::linear_to_srgb_f64_eval,
+    linear_srgb::default::linear_to_srgb_extended_slice
 );
 tf_wasm!(
     bt709_to_linear_row_wasm128,
