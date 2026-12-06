@@ -499,7 +499,17 @@ impl TransferCurve for Srgb {
         has_alpha: bool,
         premul: bool,
     ) {
-        simd::srgb_to_linear_row(row, channels, has_alpha);
+        if has_exceptional_color(row, channels, has_alpha) {
+            apply_srgb_row_mixed(
+                row,
+                channels,
+                has_alpha,
+                simd::srgb_to_linear_row,
+                linear_srgb::default::srgb_to_linear_extended_slice,
+            );
+        } else {
+            simd::srgb_to_linear_row(row, channels, has_alpha);
+        }
         if premul {
             simd::premultiply_alpha_row(row);
         }
@@ -515,7 +525,170 @@ impl TransferCurve for Srgb {
         if unpremul {
             simd::unpremultiply_alpha_row(row);
         }
-        simd::srgb_from_linear_row(row, channels, has_alpha);
+        if has_exceptional_color(row, channels, has_alpha) {
+            apply_srgb_row_mixed(
+                row,
+                channels,
+                has_alpha,
+                simd::srgb_from_linear_row,
+                linear_srgb::default::linear_to_srgb_extended_slice,
+            );
+        } else {
+            simd::srgb_from_linear_row(row, channels, has_alpha);
+        }
+    }
+}
+
+#[inline(always)]
+fn is_exceptional_finite_color(v: f32) -> bool {
+    v.is_finite() && !(0.0..=1.0).contains(&v)
+}
+
+/// Check whether any color lane in `row` is finite and outside `[0.0, 1.0]`.
+///
+/// Uses a branchless out-of-range scan so LLVM autovectorizes the common
+/// all-normalized fast path; both `+0.0` and `-0.0` (and `NaN`) evaluate
+/// `(v < 0.0) | (v > 1.0) == false`. Only when an out-of-range value is found
+/// does it confirm finiteness (excluding `±inf`). Alpha lanes are ignored.
+#[inline]
+fn has_exceptional_color(row: &[f32], channels: usize, has_alpha: bool) -> bool {
+    let any_oob = if has_alpha && channels == 4 {
+        let mut oob = false;
+        for px in row.as_chunks::<4>().0 {
+            oob |= (px[0] < 0.0)
+                | (px[0] > 1.0)
+                | (px[1] < 0.0)
+                | (px[1] > 1.0)
+                | (px[2] < 0.0)
+                | (px[2] > 1.0);
+        }
+        oob
+    } else if has_alpha && channels >= 2 {
+        let color_ch = channels - 1;
+        let mut oob = false;
+        for pixel in row.chunks_exact(channels) {
+            for &v in &pixel[..color_ch] {
+                oob |= (v < 0.0) | (v > 1.0);
+            }
+        }
+        oob
+    } else {
+        let mut oob = false;
+        for &v in row {
+            oob |= (v < 0.0) | (v > 1.0);
+        }
+        oob
+    };
+
+    if !any_oob {
+        return false;
+    }
+
+    // Cold path: confirm at least one out-of-range color lane is finite (not ±inf).
+    if has_alpha && channels >= 2 {
+        let color_ch = channels - 1;
+        for pixel in row.chunks_exact(channels) {
+            for &v in &pixel[..color_ch] {
+                if is_exceptional_finite_color(v) {
+                    return true;
+                }
+            }
+        }
+        false
+    } else {
+        row.iter().any(|&v| is_exceptional_finite_color(v))
+    }
+}
+
+/// Apply `normalized_row` while routing only finite out-of-range color lanes
+/// (`v < 0.0 || v > 1.0`) through the portable `extended_slice` kernel.
+///
+/// Fixed-size stack blocks aligned to the SIMD row widths (8 floats for AVX2,
+/// 4 for NEON/WASM128/RGBA) and pixel channel stride keep every normalized
+/// neighbor at its exact original vector or tail position with no heap scratch.
+#[cold]
+#[inline(never)]
+fn apply_srgb_row_mixed(
+    row: &mut [f32],
+    channels: usize,
+    has_alpha: bool,
+    normalized_row: fn(&mut [f32], usize, bool),
+    extended_slice: fn(&mut [f32]),
+) {
+    const BLOCK: usize = 256;
+
+    if has_alpha && channels > BLOCK {
+        let color_ch = channels - 1;
+        for pixel in row.chunks_exact_mut(channels) {
+            for slot in &mut pixel[..color_ch] {
+                let v = *slot;
+                if is_exceptional_finite_color(v) {
+                    let mut one = [v];
+                    extended_slice(&mut one);
+                    *slot = one[0];
+                } else {
+                    let mut one = [v];
+                    normalized_row(&mut one, 1, false);
+                    *slot = one[0];
+                }
+            }
+        }
+        return;
+    }
+
+    let block_len = if has_alpha && channels >= 2 {
+        let stride = (BLOCK / channels) * channels;
+        if channels == 4 {
+            // Multiple of 8 floats (2 RGBA pixels) preserves AVX2 & 4-wide parity.
+            (stride / 8) * 8
+        } else {
+            stride
+        }
+    } else {
+        BLOCK
+    };
+
+    let mut exc_idx = [0u16; BLOCK];
+    let mut exc_val = [0.0f32; BLOCK];
+
+    let mut offset = 0;
+    while offset < row.len() {
+        let end = (offset + block_len).min(row.len());
+        let block = &mut row[offset..end];
+        let mut exc_count = 0usize;
+
+        if has_alpha && channels >= 2 {
+            let color_ch = channels - 1;
+            for (px_i, pixel) in block.chunks_exact(channels).enumerate() {
+                let base = px_i * channels;
+                for (c, &v) in pixel[..color_ch].iter().enumerate() {
+                    if is_exceptional_finite_color(v) {
+                        exc_idx[exc_count] = (base + c) as u16;
+                        exc_val[exc_count] = v;
+                        exc_count += 1;
+                    }
+                }
+            }
+        } else {
+            for (i, &v) in block.iter().enumerate() {
+                if is_exceptional_finite_color(v) {
+                    exc_idx[exc_count] = i as u16;
+                    exc_val[exc_count] = v;
+                    exc_count += 1;
+                }
+            }
+        }
+
+        normalized_row(block, channels, has_alpha);
+
+        if exc_count > 0 {
+            extended_slice(&mut exc_val[..exc_count]);
+            for i in 0..exc_count {
+                block[exc_idx[i] as usize] = exc_val[i];
+            }
+        }
+
+        offset = end;
     }
 }
 
@@ -794,15 +967,14 @@ impl TransferCurve for Pq {
                     .zip(dst.chunks_exact_mut(channels))
                 {
                     for i in 0..channels - 1 {
-                        dst_px[i] =
-                            (self.from_linear(src_px[i]) * 255.0 + 0.5).clamp(0.0, 255.0) as u8;
+                        dst_px[i] = linear_srgb::precise::linear_to_pq_u8(src_px[i]);
                     }
                     dst_px[channels - 1] =
                         (src_px[channels - 1] * 255.0 + 0.5).clamp(0.0, 255.0) as u8;
                 }
             } else {
                 for (s, d) in src.iter().zip(dst.iter_mut()) {
-                    *d = (self.from_linear(*s) * 255.0 + 0.5).clamp(0.0, 255.0) as u8;
+                    *d = linear_srgb::precise::linear_to_pq_u8(*s);
                 }
             }
         };
@@ -859,15 +1031,14 @@ impl TransferCurve for Pq {
                     .zip(dst.chunks_exact_mut(channels))
                 {
                     for i in 0..channels - 1 {
-                        dst_px[i] = (self.from_linear(src_px[i]) * 65535.0 + 0.5)
-                            .clamp(0.0, 65535.0) as u16;
+                        dst_px[i] = linear_srgb::precise::linear_to_pq_u16(src_px[i]);
                     }
                     dst_px[channels - 1] =
                         (src_px[channels - 1] * 65535.0 + 0.5).clamp(0.0, 65535.0) as u16;
                 }
             } else {
                 for (s, d) in src.iter().zip(dst.iter_mut()) {
-                    *d = (self.from_linear(*s) * 65535.0 + 0.5).clamp(0.0, 65535.0) as u16;
+                    *d = linear_srgb::precise::linear_to_pq_u16(*s);
                 }
             }
         };
@@ -889,7 +1060,7 @@ impl TransferCurve for Pq {
     fn linear_i12_to_u8(&self, src: &[i16], dst: &mut [u8], _luts: &()) {
         for (s, d) in src.iter().zip(dst.iter_mut()) {
             let linear = (*s).clamp(0, 4095) as f32 / 4095.0;
-            *d = (self.from_linear(linear) * 255.0 + 0.5).clamp(0.0, 255.0) as u8;
+            *d = linear_srgb::precise::linear_to_pq_u8(linear);
         }
     }
 
