@@ -29,7 +29,7 @@ archmage = { version = "0.9.33", default-features = false, features = ["macros"]
 # 0.9.30 adds the explicit saturating vector narrowing used by fused output.
 # F16Convert also supplies hardware f16<->f32 slice conversion where available.
 magetypes = { version = "0.9.33", default-features = false }
-linear-srgb = { version = "0.6.14", default-features = false, features = ["transfer"] }
+linear-srgb = { git = "https://github.com/imazen/linear-srgb", rev = "1a1c94ed925dc6634368b293929ca6c03d43dbb8", default-features = false, features = ["transfer"] }
 safe_unaligned_simd = "0.2.5"
 zenpixels = { version = ">=0.6.0, <0.7.0", default-features = false }
 imgref = "1.12"
@@ -42,7 +42,7 @@ zenblend = { version = "0.1.0", default-features = false }
 
 [dev-dependencies]
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
-linear-srgb = { version = "0.6.14" }
+linear-srgb = { git = "https://github.com/imazen/linear-srgb", rev = "1a1c94ed925dc6634368b293929ca6c03d43dbb8" }
 colorutils-rs = "0.7"
 zenblend = { version = "0.1.0" }
 rgb = "0.8"
