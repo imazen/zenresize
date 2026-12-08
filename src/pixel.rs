@@ -14,10 +14,7 @@ use zenpixels::{
 /// such as `RGBX8` / `BGRX8` (`AlphaMode::Undefined`).
 #[inline]
 pub(crate) const fn format_has_alpha(format: &PixelFormat) -> bool {
-    matches!(
-        format.color().alpha(),
-        AlphaMode::Straight | AlphaMode::Premultiplied | AlphaMode::Opaque
-    )
+    format.has_alpha() || matches!(format.alpha(), AlphaMode::Opaque)
 }
 
 /// Extract the transfer curve carried by `format`'s color space.
@@ -27,12 +24,15 @@ pub(crate) const fn format_has_alpha(format: &PixelFormat) -> bool {
 /// `Oklab`, `Perceptual`) return [`Transfer::Unknown`].
 #[inline]
 pub(crate) const fn format_transfer(format: &PixelFormat) -> Transfer {
-    match *format.color() {
-        ColorSpace::Rgb { transfer, .. } | ColorSpace::Gray { transfer, .. } => transfer,
-        ColorSpace::Xyz { .. } | ColorSpace::Cmyk { .. } | ColorSpace::Untagged { .. } => {
-            Transfer::Linear
+    if let Some(tf) = format.transfer() {
+        tf
+    } else {
+        match *format.color() {
+            ColorSpace::Xyz { .. } | ColorSpace::Cmyk { .. } | ColorSpace::Untagged { .. } => {
+                Transfer::Linear
+            }
+            _ => Transfer::Unknown,
         }
-        _ => Transfer::Unknown,
     }
 }
 
@@ -97,6 +97,9 @@ fn validate_pixel_format(format: &PixelFormat) -> Result<(), &'static str> {
     }
     match &format.color() {
         ColorSpace::Rgb {
+            transfer, range, ..
+        }
+        | ColorSpace::RgbCustom {
             transfer, range, ..
         }
         | ColorSpace::Gray {
@@ -1435,5 +1438,40 @@ mod validate_tests {
                 "expected {fmt:?} to be rejected by validate()"
             );
         }
+    }
+
+    #[test]
+    fn rgb_custom_preserves_linear_and_pq_transfers() {
+        let custom_linear = PixelFormat::new(
+            zenpixels::SampleLayout::RGBF32,
+            ColorSpace::RgbCustom {
+                primaries: zenpixels::CustomPrimaries::PROPHOTO_RGB.into(),
+                transfer: Transfer::Linear,
+                range: SignalRange::Full,
+                alpha: AlphaMode::None,
+                diffuse_white: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(format_transfer(&custom_linear), Transfer::Linear);
+        let cfg_lin = ResizeConfig::builder(4, 4, 2, 2)
+            .format(custom_linear)
+            .build();
+        assert!(cfg_lin.validate().is_ok());
+
+        let custom_pq = PixelFormat::new(
+            zenpixels::SampleLayout::RGB16,
+            ColorSpace::RgbCustom {
+                primaries: zenpixels::CustomPrimaries::ACES_CG.into(),
+                transfer: Transfer::Pq,
+                range: SignalRange::Full,
+                alpha: AlphaMode::None,
+                diffuse_white: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(format_transfer(&custom_pq), Transfer::Pq);
+        let cfg_pq = ResizeConfig::builder(4, 4, 2, 2).format(custom_pq).build();
+        assert!(cfg_pq.validate().is_ok());
     }
 }
