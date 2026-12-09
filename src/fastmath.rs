@@ -9,6 +9,6 @@ pub use linear_srgb::default::hlg_to_linear;
 pub use linear_srgb::default::linear_to_bt709 as bt709_from_linear;
 pub use linear_srgb::default::linear_to_hlg as hlg_from_linear;
 pub use linear_srgb::default::linear_to_pq as pq_from_linear;
-pub use linear_srgb::default::linear_to_srgb_f64_eval as srgb_from_linear;
 pub use linear_srgb::default::pq_to_linear;
-pub use linear_srgb::default::srgb_to_linear_f64_eval as srgb_to_linear;
+pub use linear_srgb::precise::linear_to_srgb as srgb_from_linear;
+pub use linear_srgb::precise::srgb_to_linear;

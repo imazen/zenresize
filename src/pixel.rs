@@ -1065,7 +1065,7 @@ impl ResizeConfigBuilder {
     /// `out_width`/`out_height`. See [`FitMode`](crate::FitMode) for
     /// mode semantics.
     ///
-    /// For [`FitMode::Cover`], this ALSO sets a center-anchored source
+    /// For [`FitMode::Cover`](crate::FitMode::Cover), this ALSO sets a center-anchored source
     /// region crop (via [`fit_cover_source_crop`](crate::fit_cover_source_crop))
     /// so the final output is `(max_w, max_h)` exactly — imageflow-style
     /// "fit=crop" behavior. Any previously-configured `source_region` is

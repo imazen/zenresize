@@ -2808,13 +2808,13 @@ macro_rules! srgb_row_v3 {
 srgb_row_v3!(
     srgb_to_linear_row_v3,
     srgb_to_linear_x8,
-    fastmath::srgb_to_linear,
+    linear_srgb::default::srgb_to_linear,
     linear_srgb::default::srgb_to_linear_extended_slice
 );
 srgb_row_v3!(
     srgb_from_linear_row_v3,
     srgb_from_linear_x8,
-    fastmath::srgb_from_linear,
+    linear_srgb::default::linear_to_srgb,
     linear_srgb::default::linear_to_srgb_extended_slice
 );
 tf_row_v3!(

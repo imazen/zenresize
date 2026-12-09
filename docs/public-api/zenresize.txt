@@ -6,7 +6,7 @@
 # impls omitted; re-export duplicates annotated `[also: path]`.
 # DO NOT EDIT BY HAND — commit regenerated changes with the code.
 #
-# files: zenresize.txt 309 lines (supported surface) | zenresize.features.txt 0 added (features: avx512,bench-simd-competitors,pretty-safe,std) | zenresize.internal.txt 188 lines (235 hidden + 0 excluded-feature)
+# files: zenresize.txt 305 lines (supported surface) | zenresize.features.txt 0 added (features: avx512,bench-simd-competitors,pretty-safe,std) | zenresize.internal.txt 188 lines (231 hidden + 0 excluded-feature)
 
 ## summary
 #
@@ -18,7 +18,7 @@
 #   struct fields                              27
 #   enum variants                              27
 #   re-exports                                 25
-#   trait roster entries (type × trait)       111
+#   trait roster entries (type × trait)        88
 #   auto-trait-complete types                  21
 #   auto-trait exceptions                       2
 #
@@ -310,33 +310,29 @@ pub fn resize_hfirst_streaming(&ResizeConfig, &[u8]) -> core::result::Result<all
 pub fn resize_hfirst_streaming_f32(&ResizeConfig, &[u8]) -> core::result::Result<alloc::vec::Vec<u8>, &'static str>
 pub fn unpremultiply_f32_row(&mut [f32]) [also: composite]
 
-## trait impls (27 types)
+## trait impls (23 types)
 
-Bt709: Clone, Copy, Debug, Default, Forget, TransferCurve
-ConfigError: Clone, Copy, Debug, Display, Eq, Error, Forget, PartialEq
-Hlg: Clone, Copy, Debug, Default, Forget, TransferCurve
-LobeRatio: Clone, Debug, Default, Forget, PartialEq
-NoTransfer: Clone, Copy, Debug, Default, Forget, TransferCurve
-OrientOutput: Clone, Copy, Debug, Default, Eq, Forget, From<zenpixels::orientation::Orientation>, PartialEq
-Padding: Clone, Debug, Default, Forget, PartialEq
-Pq: Clone, Copy, Debug, Default, Forget, TransferCurve
-ResizeConfig: Clone, Debug, Forget
-ResizeConfigBuilder: Forget
-Resizer<B>: Forget
-SourceRegion: Clone, Debug, Eq, Forget, PartialEq
-Srgb: Clone, Copy, Debug, Default, Forget, TransferCurve
-StreamingError: Clone, Debug, Display, Eq, Error, Forget, PartialEq
-StreamingResize<B>: Forget
-WorkingFormat: Clone, Copy, Debug, Eq, Forget, PartialEq
-composite::CompositeError: Clone, Debug, Display, Eq, Error, Forget, PartialEq
-composite::NoBackground: Clone, Copy, Forget, composite::Background
+Bt709: Clone, Copy, Debug, Default, TransferCurve
+ConfigError: Clone, Copy, Debug, Display, Eq, Error, PartialEq
+Hlg: Clone, Copy, Debug, Default, TransferCurve
+LobeRatio: Clone, Debug, Default, PartialEq
+NoTransfer: Clone, Copy, Debug, Default, TransferCurve
+OrientOutput: Clone, Copy, Debug, Default, Eq, From<zenpixels::orientation::Orientation>, PartialEq
+Padding: Clone, Debug, Default, PartialEq
+Pq: Clone, Copy, Debug, Default, TransferCurve
+ResizeConfig: Clone, Debug
+SourceRegion: Clone, Debug, Eq, PartialEq
+Srgb: Clone, Copy, Debug, Default, TransferCurve
+StreamingError: Clone, Debug, Display, Eq, Error, PartialEq
+WorkingFormat: Clone, Copy, Debug, Eq, PartialEq
+composite::CompositeError: Clone, Debug, Display, Eq, Error, PartialEq
+composite::NoBackground: Clone, Copy, composite::Background
 composite::SliceBackground<'_>: composite::Background
-composite::SliceBackground<'a>: Clone, Copy, Forget
-composite::SolidBackground: Clone, Forget, composite::Background
-composite::StreamedBackground: Forget, composite::Background
+composite::SliceBackground<'a>: Clone, Copy
+composite::SolidBackground: Clone, composite::Background
+composite::StreamedBackground: composite::Background
 f32: Element
-fit::FitMode: Clone, Copy, Debug, Default, Eq, Forget, PartialEq
-plane::PlaneResizer: Forget
+fit::FitMode: Clone, Copy, Debug, Default, Eq, PartialEq
 u16: Element
 u8: Element
 

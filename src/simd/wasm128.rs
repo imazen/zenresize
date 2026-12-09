@@ -1217,13 +1217,13 @@ macro_rules! srgb_wasm {
 srgb_wasm!(
     srgb_to_linear_row_wasm128,
     linear_srgb::target_features::x4::srgb_to_linear_wasm128,
-    linear_srgb::default::srgb_to_linear_f64_eval,
+    linear_srgb::default::srgb_to_linear,
     linear_srgb::default::srgb_to_linear_extended_slice
 );
 srgb_wasm!(
     srgb_from_linear_row_wasm128,
     linear_srgb::target_features::x4::linear_to_srgb_wasm128,
-    linear_srgb::default::linear_to_srgb_f64_eval,
+    linear_srgb::default::linear_to_srgb,
     linear_srgb::default::linear_to_srgb_extended_slice
 );
 tf_wasm!(

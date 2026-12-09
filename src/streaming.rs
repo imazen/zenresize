@@ -520,7 +520,7 @@ impl<B: Background> StreamingResize<B> {
 
     /// Set the blend mode for compositing.
     ///
-    /// Default is [`BlendMode::SrcOver`] (Porter-Duff source-over).
+    /// Default is [`BlendMode::SrcOver`](crate::BlendMode::SrcOver) (Porter-Duff source-over).
     /// Only meaningful when a background is set via [`with_background`](Self::with_background).
     ///
     /// Panics if rows have already been pushed.

@@ -997,7 +997,7 @@ fn srgb_non4_finish_mixed(
 fn srgb_to_linear_scalar_ext(v: f32) -> f32 {
     super::srgb_scalar_with_extended(
         v,
-        crate::fastmath::srgb_to_linear,
+        linear_srgb::default::srgb_to_linear,
         linear_srgb::default::srgb_to_linear_extended_slice,
     )
 }
@@ -1006,7 +1006,7 @@ fn srgb_to_linear_scalar_ext(v: f32) -> f32 {
 fn srgb_from_linear_scalar_ext(v: f32) -> f32 {
     super::srgb_scalar_with_extended(
         v,
-        crate::fastmath::srgb_from_linear,
+        linear_srgb::default::linear_to_srgb,
         linear_srgb::default::linear_to_srgb_extended_slice,
     )
 }
