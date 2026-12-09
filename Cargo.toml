@@ -43,7 +43,7 @@ zenblend = { version = "0.1.0", default-features = false }
 [dev-dependencies]
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 linear-srgb = "0.7.1"
-colorutils-rs = "0.7"
+colorutils-rs = "0.8"
 zenblend = { version = "0.1.0" }
 rgb = "0.8"
 # Reference implementation for fit/within/cover constraint-solver parity tests
@@ -53,7 +53,7 @@ zenlayout = "0.2"
 
 # Native-only: benchmark dependencies that don't compile for wasm32
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
-tango-bench = "0.7"
+tango-bench = "0.9"
 pic-scale = { version = "0.7", default-features = false, features = ["colorspaces"] }
 pic-scale-safe = "0.1"
 fast_image_resize = "6"
