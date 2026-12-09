@@ -923,13 +923,101 @@ fn tf_row_inplace_scalar(row: &mut [f32], channels: usize, has_alpha: bool, tf: 
     }
 }
 
+/// Non-4ch alpha sRGB processor with batched portable extended-slice flushes.
+pub(super) fn srgb_row_non4_alpha_batched(
+    row: &mut [f32],
+    channels: usize,
+    tf_scalar: fn(f32) -> f32,
+    extended_slice: fn(&mut [f32]),
+) {
+    let color_ch = channels - 1;
+    let n_pixels = row.len() / channels;
+    for p in 0..n_pixels {
+        let base = p * channels;
+        for c in 0..color_ch {
+            let v = row[base + c];
+            if v.is_finite() && !(0.0..=1.0).contains(&v) {
+                srgb_non4_finish_mixed(row, channels, p, c, tf_scalar, extended_slice);
+                return;
+            }
+            row[base + c] = tf_scalar(v);
+        }
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn srgb_non4_finish_mixed(
+    row: &mut [f32],
+    channels: usize,
+    first_p: usize,
+    first_c: usize,
+    tf_scalar: fn(f32) -> f32,
+    extended_slice: fn(&mut [f32]),
+) {
+    let mut exc_idx = [0usize; super::SRGB_EXT_BATCH];
+    let mut exc_val = [0.0f32; super::SRGB_EXT_BATCH];
+    let mut exc_count = 0usize;
+    let color_ch = channels - 1;
+    let n_pixels = row.len() / channels;
+    for p in first_p..n_pixels {
+        let base = p * channels;
+        let c_start = if p == first_p { first_c } else { 0 };
+        for c in c_start..color_ch {
+            let v = row[base + c];
+            if v.is_finite() && !(0.0..=1.0).contains(&v) {
+                exc_idx[exc_count] = base + c;
+                exc_val[exc_count] = v;
+                exc_count += 1;
+                if exc_count == super::SRGB_EXT_BATCH {
+                    super::flush_srgb_extended_batch(
+                        row,
+                        &exc_idx[..],
+                        &mut exc_val[..],
+                        extended_slice,
+                    );
+                    exc_count = 0;
+                }
+            } else {
+                row[base + c] = tf_scalar(v);
+            }
+        }
+    }
+    if exc_count > 0 {
+        super::flush_srgb_extended_batch(
+            row,
+            &exc_idx[..exc_count],
+            &mut exc_val[..exc_count],
+            extended_slice,
+        );
+    }
+}
+
+#[inline(always)]
+fn srgb_to_linear_scalar_ext(v: f32) -> f32 {
+    super::srgb_scalar_with_extended(
+        v,
+        linear_srgb::default::srgb_to_linear,
+        linear_srgb::default::srgb_to_linear_extended_slice,
+    )
+}
+
+#[inline(always)]
+fn srgb_from_linear_scalar_ext(v: f32) -> f32 {
+    super::srgb_scalar_with_extended(
+        v,
+        linear_srgb::default::linear_to_srgb,
+        linear_srgb::default::linear_to_srgb_extended_slice,
+    )
+}
+
 pub(crate) fn srgb_to_linear_row_scalar(
     _token: ScalarToken,
     row: &mut [f32],
     channels: usize,
     has_alpha: bool,
 ) {
-    tf_row_inplace_scalar(row, channels, has_alpha, crate::fastmath::srgb_to_linear);
+    tf_row_inplace_scalar(row, channels, has_alpha, srgb_to_linear_scalar_ext);
 }
 
 pub(crate) fn srgb_from_linear_row_scalar(
@@ -938,7 +1026,7 @@ pub(crate) fn srgb_from_linear_row_scalar(
     channels: usize,
     has_alpha: bool,
 ) {
-    tf_row_inplace_scalar(row, channels, has_alpha, crate::fastmath::srgb_from_linear);
+    tf_row_inplace_scalar(row, channels, has_alpha, srgb_from_linear_scalar_ext);
 }
 
 pub(crate) fn bt709_to_linear_row_scalar(

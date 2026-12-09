@@ -1,6 +1,6 @@
 [package]
 name = "zenresize"
-version = "0.3.1"
+version = "0.4.0"
 edition = "2024"
 rust-version = "1.93"
 license = "AGPL-3.0-only OR LicenseRef-Imazen-Commercial"
@@ -29,9 +29,9 @@ archmage = { version = "0.9.33", default-features = false, features = ["macros"]
 # 0.9.30 adds the explicit saturating vector narrowing used by fused output.
 # F16Convert also supplies hardware f16<->f32 slice conversion where available.
 magetypes = { version = "0.9.33", default-features = false }
-linear-srgb = { version = "0.6.11", default-features = false, features = ["transfer"] }
+linear-srgb = { version = "0.7.1", default-features = false, features = ["transfer"] }
 safe_unaligned_simd = "0.2.5"
-zenpixels = { version = ">=0.2.10, <0.4.0", default-features = false }
+zenpixels = { version = ">=0.6.0, <0.7.0", default-features = false }
 imgref = "1.12"
 libm = { version = "0.2", default-features = false }
 rgb = { version = "0.8", default-features = false }
@@ -42,7 +42,7 @@ zenblend = { version = "0.1.0", default-features = false }
 
 [dev-dependencies]
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
-linear-srgb = { version = "0.6.11" }
+linear-srgb = "0.7.1"
 colorutils-rs = "0.7"
 zenblend = { version = "0.1.0" }
 rgb = "0.8"
@@ -175,4 +175,8 @@ harness = false
 
 [[bench]]
 name = "alpha_output"
+harness = false
+
+[[bench]]
+name = "issue50_row_writers"
 harness = false

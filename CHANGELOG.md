@@ -1,10 +1,24 @@
 # Changelog
 
+[![commits since latest release](https://img.shields.io/github/commits-since/imazen/zenresize/latest?style=flat-square)](https://github.com/imazen/zenresize/releases)
+
 ## [Unreleased]
 
-### QUEUED BREAKING CHANGES
+## [0.4.0] - 2026-12-09
 
-None.
+### Breaking changes
+
+- **Upgraded `zenpixels` to `0.6.0`** (`>=0.6.0, <0.7.0`, replacing `0.2.x`):
+  - `ResizeConfig::{input, output}` now use `zenpixels::PixelFormat` (replacing `PixelDescriptor`). `ResizeConfigBuilder::{format, input, output}` and `resize_4ch` accept `impl Into<PixelFormat>` (so both `PixelFormat` and `Copy` `ParametricFormat` work directly).
+  - `SolidBackground::{from_srgb_u8, from_linear, transparent, white, black}` now accept `impl AsRef<PixelFormat>`.
+  - Renamed `ResizeConfig::input_channel_type()` / `output_channel_type()` to `input_sample_type()` / `output_sample_type()` returning `SampleType`, and updated `effective_input_transfer()` / `effective_output_transfer()` to return `Transfer` (`Bt601` / `Smpte240` share the BT.709 curve; `Hlg(HlgMode::Scene)` is supported; `ColorSpace::RgbCustom` handled via `PixelFormat::transfer`).
+  - Renamed `OrientOutput::is_row_local()` to `keeps_row_index()` to match `zenpixels::Orientation::keeps_row_index()`.
+  - Updated re-exports to `AlphaMode`, `ChannelOrder`, `ColorSpace`, `HlgMode`, `Orientation`, `ParametricColor`, `ParametricFormat`, `PixelFormat`, `Primaries`, `SampleLayout`, `SampleType`, `SignalRange`, `Transfer`.
+  - `ResizeConfig::validate()` now validates `PixelFormat::validate()`, full bit packing, full signal range, supported sample types/channel orders/transfers, and rejects ICC/Oklab/Perceptual/`Hlg(Display(_))` formats.
+- **Upgraded `linear-srgb` to `0.7.1`** (`features = ["transfer"]`):
+  - Migrated to supported `linear_srgb::{default, target_features, precise}` APIs (dropping removed `tokens::*`, `tf::*`, and `*_f64_eval` aliases).
+  - Portable extended signed sRGB lanes with fused single-pass exceptional mask and batched extended fallback; direct `f64`-rounded PQ `u8`/`u16` encoders.
+- `resize_hfirst_streaming` and `resize_hfirst_streaming_f32` now return `Result<Vec<u8>, &'static str>` instead of `Vec<u8>`. They previously panicked on adversarial inputs; they now validate and surface errors.
 
 ### Fixed
 
@@ -19,6 +33,8 @@ None.
 - Opt-in clean-room `MagicKernelSharp` (2013) and `MagicKernelSharp2021` filters; independent formula and image-oracle tests, with Mitchell response comparison.
 
 ### Dependency compatibility
+
+- Replace deprecated transfer and SIMD constructor calls with their supported equivalents. Scalar sRGB tails retain the existing f64-evaluated arithmetic through the pinned linear-srgb compatibility functions.
 
 - Admit archmage/magetypes 0.9.31-beta.1 in the current-main tool graph while retaining compatible stable requirements (`adb8709a`). Strict library lint and all 224 library tests pass.
 
@@ -39,12 +55,6 @@ None.
 
   Outputs change only for padded resizes with a non-identity orientation: uneven margins for FlipH, any vertical margin for the others. `tests/orientation_padding.rs` checks the eight orientations against this crate's own unoriented output turned by the EXIF definitions, on a downscale and on a same-size pass.
 - **Pushes to `main` now cancel their superseded CI runs.** `ci.yml` keyed its concurrency group on `${{ github.head_ref || github.run_id }}`. `github.head_ref` is populated only for `pull_request` events, so on a push it was empty and the group fell through to `github.run_id` — unique per run, so no two pushes ever shared a group and `cancel-in-progress` could never fire. Every push started a full matrix that ran to completion even when several commits landed seconds apart. Now keyed on `${{ github.ref }}`, which is set for both event types (`refs/heads/main` on push, `refs/pull/N/merge` on a PR), so PR cancellation is unchanged and consecutive pushes supersede each other.
-
-### QUEUED BREAKING CHANGES
-<!-- Breaking changes that will ship together in the next major (or minor for 0.x) release. -->
-- `resize_hfirst_streaming` and `resize_hfirst_streaming_f32` now return
-  `Result<Vec<u8>, &'static str>` instead of `Vec<u8>`. They previously
-  panicked on adversarial inputs; they now validate and surface errors.
 
 ### Added
 - Development tooling only, for a native Confirm of the RGB f32 H-filter candidate; the library is unchanged. `tools/resize-bench` now:

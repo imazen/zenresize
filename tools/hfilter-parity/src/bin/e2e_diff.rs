@@ -44,9 +44,9 @@ macro_rules! run_e2e {
         use $z as z;
         let c: &Case = $c;
         let fmt = match c.fmt {
-            0 | 1 => z::PixelDescriptor::RGB8_SRGB,
-            2 => z::PixelDescriptor::RGB16_SRGB,
-            _ => z::PixelDescriptor::RGBF32_LINEAR,
+            0 | 1 => z::ParametricFormat::RGB8_SRGB,
+            2 => z::ParametricFormat::RGB16_SRGB,
+            _ => z::ParametricFormat::RGBF32_LINEAR,
         };
         let in_stride = c.iw as usize * 3 + c.in_stride_extra;
         let builder = || {

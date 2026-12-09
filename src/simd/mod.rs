@@ -65,7 +65,7 @@ pub(crate) fn filter_v_row_f32(rows: &[&[f32]], output: &mut [f32], weights: &[f
 pub(crate) fn u8_to_f32_row(input: &[u8], output: &mut [f32]) {
     // aarch64: the NEON kernel is SLOWER than the scalar one here. NEON is
     // baseline on AArch64, so LLVM autovectorises the scalar body, and this
-    // kernel's per-4-pixel `i32x4::from_array([a as i32, b as i32, ...])`
+    // kernel's per-4-pixel `i32x4::from_array_t([a as i32, b as i32, ...])`
     // widening is scalar lane-assembly that the autovectoriser does better.
     // Measured on a 1920-px RGBA row (benches/kernel_tiers.rs):
     //   neon 2.00us vs scalar 1.20us  (0.60x — 1.67x slower)
@@ -363,6 +363,97 @@ tf_dispatch!(pq_to_linear_row);
 tf_dispatch!(pq_from_linear_row);
 tf_dispatch!(hlg_to_linear_row);
 tf_dispatch!(hlg_from_linear_row);
+
+/// Batch size for deferred portable `default::*_extended_slice` flushes.
+/// Multiple of 16 (AVX-512 x16), 8 (AVX2 x8), and 4 (NEON/WASM128 x4).
+pub(super) const SRGB_EXT_BATCH: usize = 128;
+
+/// Evaluate a batch of finite out-of-range color lanes via the portable
+/// `linear-srgb` extended slice and write only those active indices back.
+#[cold]
+#[inline(never)]
+pub(super) fn flush_srgb_extended_batch(
+    row: &mut [f32],
+    indices: &[usize],
+    values: &mut [f32],
+    extended_slice: fn(&mut [f32]),
+) {
+    extended_slice(values);
+    for (&idx, &val) in indices.iter().zip(values.iter()) {
+        row[idx] = f32::from_bits(val.to_bits());
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn call_srgb_extended_one(v: f32, extended_slice: fn(&mut [f32])) -> f32 {
+    let mut one = [v];
+    extended_slice(&mut one);
+    one[0]
+}
+
+/// Apply normalized scalar sRGB or (for finite out-of-range values) the
+/// portable 1-element extended slice evaluator.
+#[inline(always)]
+pub(super) fn srgb_scalar_with_extended(
+    v: f32,
+    tf_scalar: fn(f32) -> f32,
+    extended_slice: fn(&mut [f32]),
+) -> f32 {
+    if v.is_finite() && !(0.0..=1.0).contains(&v) {
+        call_srgb_extended_one(v, extended_slice)
+    } else {
+        tf_scalar(v)
+    }
+}
+
+/// Record any finite out-of-range lanes from `orig` flagged by `oob_bits`
+/// into the batch buffers, flushing through `extended_slice` when full.
+#[cfg(any(
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    target_arch = "wasm32"
+))]
+#[allow(clippy::too_many_arguments)]
+#[inline(always)]
+pub(super) fn push_srgb_extended_lanes<const N: usize>(
+    row: &mut [f32],
+    base_idx: usize,
+    orig: &[f32; N],
+    oob_bits: u32,
+    exc_idx: &mut [usize; SRGB_EXT_BATCH],
+    exc_val: &mut [f32; SRGB_EXT_BATCH],
+    exc_count: &mut usize,
+    extended_slice: fn(&mut [f32]),
+) {
+    for (i, &o) in orig.iter().enumerate() {
+        if (oob_bits & (1u32 << i)) != 0 && o.is_finite() {
+            exc_idx[*exc_count] = base_idx + i;
+            exc_val[*exc_count] = o;
+            *exc_count += 1;
+            if *exc_count == SRGB_EXT_BATCH {
+                flush_srgb_extended_batch(row, &exc_idx[..], &mut exc_val[..], extended_slice);
+                *exc_count = 0;
+            }
+        }
+    }
+}
+
+/// Test whether any lane flagged by `oob_bits` in `orig` is finite (not `±inf`).
+#[cfg(any(
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    target_arch = "wasm32"
+))]
+#[inline(always)]
+pub(super) fn any_finite_oob<const N: usize>(orig: &[f32; N], oob_bits: u32) -> bool {
+    for (i, &o) in orig.iter().enumerate() {
+        if (oob_bits & (1u32 << i)) != 0 && o.is_finite() {
+            return true;
+        }
+    }
+    false
+}
 
 /// Batch vertical filter: i16 intermediate → i16 output, all rows at once.
 /// For linear-light i12 path (values 0-4095).

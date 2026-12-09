@@ -1,7 +1,7 @@
 //! Cross-revision paired benchmark. Same file is built in each source export.
 use std::hint::black_box;
 use tango_bench::{IntoBenchmarks, benchmark_fn, tango_benchmarks, tango_main};
-use zenresize::{Filter, PixelDescriptor, ResizeConfig, Resizer};
+use zenresize::{Filter, PixelFormat, ResizeConfig, Resizer};
 
 fn cases() -> impl IntoBenchmarks {
     if std::env::var_os("ZENRESIZE_MAGIC_SCALAR").is_some() {
@@ -49,9 +49,9 @@ fn cases() -> impl IntoBenchmarks {
                         .collect();
                     let builder = ResizeConfig::builder(w, w, ow, ow).filter(filter).format(
                         if alpha.contains("rgbx") {
-                            PixelDescriptor::RGBX8_SRGB
+                            PixelFormat::RGBX8_SRGB
                         } else {
-                            PixelDescriptor::RGBA8_SRGB
+                            PixelFormat::RGBA8_SRGB
                         },
                     );
                     let config = if alpha == "linear_rgbx" {
