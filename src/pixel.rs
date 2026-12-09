@@ -1444,13 +1444,13 @@ mod validate_tests {
     fn rgb_custom_preserves_linear_and_pq_transfers() {
         let custom_linear = PixelFormat::new(
             zenpixels::SampleLayout::RGBF32,
-            ColorSpace::RgbCustom {
-                primaries: zenpixels::CustomPrimaries::PROPHOTO_RGB.into(),
-                transfer: Transfer::Linear,
-                range: SignalRange::Full,
-                alpha: AlphaMode::None,
-                diffuse_white: None,
-            },
+            ColorSpace::rgb_custom_arc(
+                zenpixels::CustomPrimaries::PROPHOTO_RGB.into(),
+                Transfer::Linear,
+                SignalRange::Full,
+                AlphaMode::None,
+                None,
+            ),
         )
         .unwrap();
         assert_eq!(format_transfer(&custom_linear), Transfer::Linear);
@@ -1461,13 +1461,13 @@ mod validate_tests {
 
         let custom_pq = PixelFormat::new(
             zenpixels::SampleLayout::RGB16,
-            ColorSpace::RgbCustom {
-                primaries: zenpixels::CustomPrimaries::ACES_CG.into(),
-                transfer: Transfer::Pq,
-                range: SignalRange::Full,
-                alpha: AlphaMode::None,
-                diffuse_white: None,
-            },
+            ColorSpace::rgb_custom_arc(
+                zenpixels::CustomPrimaries::ACES_CG.into(),
+                Transfer::Pq,
+                SignalRange::Full,
+                AlphaMode::None,
+                None,
+            ),
         )
         .unwrap();
         assert_eq!(format_transfer(&custom_pq), Transfer::Pq);

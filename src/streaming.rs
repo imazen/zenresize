@@ -196,7 +196,6 @@ impl From<zenpixels::Orientation> for OrientOutput {
             zenpixels::Orientation::Rotate90 => Self::Rotate90,
             zenpixels::Orientation::Transverse => Self::Transverse,
             zenpixels::Orientation::Rotate270 => Self::Rotate270,
-            _ => Self::Identity,
         }
     }
 }
