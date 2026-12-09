@@ -14,10 +14,7 @@ use zenpixels::{
 /// such as `RGBX8` / `BGRX8` (`AlphaMode::Undefined`).
 #[inline]
 pub(crate) const fn format_has_alpha(format: &PixelFormat) -> bool {
-    matches!(
-        format.color().alpha(),
-        AlphaMode::Straight | AlphaMode::Premultiplied | AlphaMode::Opaque
-    )
+    format.has_alpha() || matches!(format.alpha(), AlphaMode::Opaque)
 }
 
 /// Extract the transfer curve carried by `format`'s color space.
@@ -27,12 +24,15 @@ pub(crate) const fn format_has_alpha(format: &PixelFormat) -> bool {
 /// `Oklab`, `Perceptual`) return [`Transfer::Unknown`].
 #[inline]
 pub(crate) const fn format_transfer(format: &PixelFormat) -> Transfer {
-    match *format.color() {
-        ColorSpace::Rgb { transfer, .. } | ColorSpace::Gray { transfer, .. } => transfer,
-        ColorSpace::Xyz { .. } | ColorSpace::Cmyk { .. } | ColorSpace::Untagged { .. } => {
-            Transfer::Linear
+    if let Some(tf) = format.transfer() {
+        tf
+    } else {
+        match *format.color() {
+            ColorSpace::Xyz { .. } | ColorSpace::Cmyk { .. } | ColorSpace::Untagged { .. } => {
+                Transfer::Linear
+            }
+            _ => Transfer::Unknown,
         }
-        _ => Transfer::Unknown,
     }
 }
 
@@ -97,6 +97,9 @@ fn validate_pixel_format(format: &PixelFormat) -> Result<(), &'static str> {
     }
     match &format.color() {
         ColorSpace::Rgb {
+            transfer, range, ..
+        }
+        | ColorSpace::RgbCustom {
             transfer, range, ..
         }
         | ColorSpace::Gray {
@@ -1062,7 +1065,7 @@ impl ResizeConfigBuilder {
     /// `out_width`/`out_height`. See [`FitMode`](crate::FitMode) for
     /// mode semantics.
     ///
-    /// For [`FitMode::Cover`], this ALSO sets a center-anchored source
+    /// For [`FitMode::Cover`](crate::FitMode::Cover), this ALSO sets a center-anchored source
     /// region crop (via [`fit_cover_source_crop`](crate::fit_cover_source_crop))
     /// so the final output is `(max_w, max_h)` exactly — imageflow-style
     /// "fit=crop" behavior. Any previously-configured `source_region` is
@@ -1435,5 +1438,40 @@ mod validate_tests {
                 "expected {fmt:?} to be rejected by validate()"
             );
         }
+    }
+
+    #[test]
+    fn rgb_custom_preserves_linear_and_pq_transfers() {
+        let custom_linear = PixelFormat::new(
+            zenpixels::SampleLayout::RGBF32,
+            ColorSpace::rgb_custom_arc(
+                zenpixels::CustomPrimaries::PROPHOTO_RGB.into(),
+                Transfer::Linear,
+                SignalRange::Full,
+                AlphaMode::None,
+                None,
+            ),
+        )
+        .unwrap();
+        assert_eq!(format_transfer(&custom_linear), Transfer::Linear);
+        let cfg_lin = ResizeConfig::builder(4, 4, 2, 2)
+            .format(custom_linear)
+            .build();
+        assert!(cfg_lin.validate().is_ok());
+
+        let custom_pq = PixelFormat::new(
+            zenpixels::SampleLayout::RGB16,
+            ColorSpace::rgb_custom_arc(
+                zenpixels::CustomPrimaries::ACES_CG.into(),
+                Transfer::Pq,
+                SignalRange::Full,
+                AlphaMode::None,
+                None,
+            ),
+        )
+        .unwrap();
+        assert_eq!(format_transfer(&custom_pq), Transfer::Pq);
+        let cfg_pq = ResizeConfig::builder(4, 4, 2, 2).format(custom_pq).build();
+        assert!(cfg_pq.validate().is_ok());
     }
 }

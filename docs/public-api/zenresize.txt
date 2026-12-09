@@ -6,7 +6,7 @@
 # impls omitted; re-export duplicates annotated `[also: path]`.
 # DO NOT EDIT BY HAND — commit regenerated changes with the code.
 #
-# files: zenresize.txt 307 lines (supported surface) | zenresize.features.txt 0 added (features: avx512,bench-simd-competitors,pretty-safe,std) | zenresize.internal.txt 188 lines (231 hidden + 0 excluded-feature)
+# files: zenresize.txt 305 lines (supported surface) | zenresize.features.txt 0 added (features: avx512,bench-simd-competitors,pretty-safe,std) | zenresize.internal.txt 188 lines (231 hidden + 0 excluded-feature)
 
 ## summary
 #
@@ -17,18 +17,18 @@
 #   inherent methods                          154
 #   struct fields                              27
 #   enum variants                              27
-#   re-exports                                 27
+#   re-exports                                 25
 #   trait roster entries (type × trait)        88
 #   auto-trait-complete types                  21
 #   auto-trait exceptions                       2
 #
 # per-module pub lines:
-#   (root)                          241
+#   (root)                          239
 #   composite                        34
 #   fit                               7
 #   plane                            13
 
-## items (281 lines)
+## items (279 lines)
 
 pub mod zenresize
 pub use AlphaMode
@@ -44,8 +44,6 @@ pub use MaskSource
 pub use MaskSpan
 pub use MaskSpans
 pub use Orientation
-pub use ParametricColor
-pub use ParametricFormat
 pub use PixelFormat
 pub use Primaries
 pub use RadialGradientMask

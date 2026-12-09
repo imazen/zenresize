@@ -453,10 +453,6 @@ impl TransferCurve for Srgb {
         has_alpha: bool,
         unpremul: bool,
     ) {
-        // Encode uses the rational polynomial (not the LUT) for perfect roundtrip
-        // accuracy with the LUT decode path. The polynomial is 10× slower than the
-        // LUT but encode is rarely the bottleneck — decode dominates in pipelines
-        // that read u16 images (camera RAW, TIFF, PNG16).
         let encode = |src: &[f32], dst: &mut [u16]| {
             if has_alpha && channels >= 2 {
                 for (src_px, dst_px) in src
@@ -464,7 +460,8 @@ impl TransferCurve for Srgb {
                     .zip(dst.chunks_exact_mut(channels))
                 {
                     for i in 0..channels - 1 {
-                        dst_px[i] = (self.from_linear(src_px[i]) * 65535.0 + 0.5)
+                        dst_px[i] = (linear_srgb::default::linear_to_srgb(src_px[i]) * 65535.0
+                            + 0.5)
                             .clamp(0.0, 65535.0) as u16;
                     }
                     dst_px[channels - 1] =
@@ -472,7 +469,8 @@ impl TransferCurve for Srgb {
                 }
             } else {
                 for (s, d) in src.iter().zip(dst.iter_mut()) {
-                    *d = (self.from_linear(*s) * 65535.0 + 0.5).clamp(0.0, 65535.0) as u16;
+                    *d = (linear_srgb::default::linear_to_srgb(*s) * 65535.0 + 0.5)
+                        .clamp(0.0, 65535.0) as u16;
                 }
             }
         };
@@ -794,15 +792,14 @@ impl TransferCurve for Pq {
                     .zip(dst.chunks_exact_mut(channels))
                 {
                     for i in 0..channels - 1 {
-                        dst_px[i] =
-                            (self.from_linear(src_px[i]) * 255.0 + 0.5).clamp(0.0, 255.0) as u8;
+                        dst_px[i] = linear_srgb::precise::linear_to_pq_u8(src_px[i]);
                     }
                     dst_px[channels - 1] =
                         (src_px[channels - 1] * 255.0 + 0.5).clamp(0.0, 255.0) as u8;
                 }
             } else {
                 for (s, d) in src.iter().zip(dst.iter_mut()) {
-                    *d = (self.from_linear(*s) * 255.0 + 0.5).clamp(0.0, 255.0) as u8;
+                    *d = linear_srgb::precise::linear_to_pq_u8(*s);
                 }
             }
         };
@@ -859,15 +856,14 @@ impl TransferCurve for Pq {
                     .zip(dst.chunks_exact_mut(channels))
                 {
                     for i in 0..channels - 1 {
-                        dst_px[i] = (self.from_linear(src_px[i]) * 65535.0 + 0.5)
-                            .clamp(0.0, 65535.0) as u16;
+                        dst_px[i] = linear_srgb::precise::linear_to_pq_u16(src_px[i]);
                     }
                     dst_px[channels - 1] =
                         (src_px[channels - 1] * 65535.0 + 0.5).clamp(0.0, 65535.0) as u16;
                 }
             } else {
                 for (s, d) in src.iter().zip(dst.iter_mut()) {
-                    *d = (self.from_linear(*s) * 65535.0 + 0.5).clamp(0.0, 65535.0) as u16;
+                    *d = linear_srgb::precise::linear_to_pq_u16(*s);
                 }
             }
         };
@@ -889,7 +885,7 @@ impl TransferCurve for Pq {
     fn linear_i12_to_u8(&self, src: &[i16], dst: &mut [u8], _luts: &()) {
         for (s, d) in src.iter().zip(dst.iter_mut()) {
             let linear = (*s).clamp(0, 4095) as f32 / 4095.0;
-            *d = (self.from_linear(linear) * 255.0 + 0.5).clamp(0.0, 255.0) as u8;
+            *d = linear_srgb::precise::linear_to_pq_u8(linear);
         }
     }
 
