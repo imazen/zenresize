@@ -2534,6 +2534,37 @@ pub(crate) fn filter_v_row_f16_v3(
     filter_v_row_f16_inner::<true>(_token, rows, output, weights);
 }
 
+#[cfg(feature = "avx512")]
+#[archmage::attune(_v4_t)]
+pub(super) fn filter_v_row_f16_exact(
+    token: Token,
+    rows: &[&[u16]],
+    output: &mut [f32],
+    weights: &[f32],
+) {
+    use magetypes::{numerics::HalfConvert, simd::generic::f32x16};
+
+    const HALF: u32 = HalfConvert::new().all_floats().normalize().bits();
+
+    debug_assert_eq!(rows.len(), weights.len());
+    let (blocks, tail) = output.as_chunks_mut::<64>();
+    debug_assert!(tail.is_empty());
+    for (i, block) in blocks.iter_mut().enumerate() {
+        let base = i * 64;
+        let mut acc = [f32x16::zero_t(token); 4];
+        for (row, &weight) in rows.iter().zip(weights) {
+            let w = f32x16::splat_t(token, weight);
+            let src = row[base..base + 64].as_chunks::<16>().0;
+            for (acc, bits) in acc.iter_mut().zip(src) {
+                *acc += f32x16::from_f16_with_t::<HALF>(token, bits) * w;
+            }
+        }
+        for (dst, acc) in block.as_chunks_mut::<16>().0.iter_mut().zip(acc) {
+            acc.store(dst);
+        }
+    }
+}
+
 #[archmage::attune(wrap)]
 pub(super) fn filter_v_row_f16_exact_v3_t(
     token: X64V3Token,
@@ -2554,7 +2585,7 @@ fn filter_v_row_f16_inner<const FUSED: bool>(
     let width = output.len();
     debug_assert_eq!(rows.len(), weights.len());
 
-    if (32..=512).contains(&width) || (!FUSED && width >= 32) {
+    if width >= 32 && (!FUSED || width <= 512) {
         filter_v_f16_short::<FUSED>(token, rows, output, weights);
         return;
     }
@@ -3707,9 +3738,8 @@ pub(crate) fn filter_v_row_i16_v4(
     }
 }
 
-// Short rows fit a small register block. Keep each component's tap/FMA order
-// while avoiding a load/store of every accumulator after every tap. Wider rows
-// retain the row-major body, which broadcasts each weight once for the row.
+// Keep each component's tap order in a small register block. RGB8 uses this
+// across row widths to avoid loading and storing accumulators after each tap.
 #[archmage::rite]
 fn filter_v_f16_short<const FUSED: bool>(
     _token: X64V3Token,
@@ -3762,6 +3792,32 @@ mod short_float_vertical_tests {
     #[cfg(not(feature = "std"))]
     use alloc::{vec, vec::Vec};
     use archmage::SimdToken;
+    #[test]
+    fn exact_f16_vertical_preserves_scalar_rounding_in_wide_blocks() {
+        let data = [
+            (0..3072).map(|i| (i % 1024) as u16).collect::<Vec<_>>(),
+            (0..3072).map(|i| (i % 1024) as u16 | 0x8000).collect(),
+            (0..3072).map(|i| ((i * 67) % 0x7c00) as u16).collect(),
+        ];
+        let weights = [0.25, -0.187_512_5, 0.031_77];
+        let rows = data.each_ref().map(Vec::as_slice);
+        for width in [1023, 1024, 1025, 3072] {
+            let mut actual = vec![0.0; width];
+            crate::simd::filter_v_row_f16_exact(&rows, &mut actual, &weights);
+            for (col, value) in actual.into_iter().enumerate() {
+                let mut expected = 0.0f32;
+                for (row, weight) in rows.iter().zip(weights) {
+                    expected += super::super::scalar::f16_to_f32_soft(row[col]) * weight;
+                }
+                assert_eq!(
+                    value.to_bits(),
+                    expected.to_bits(),
+                    "width={width} col={col}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn short_f16_vertical_preserves_fma_order() {
         let fma = X64V3Token::summon().is_some();
