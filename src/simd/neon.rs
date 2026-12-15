@@ -1,42 +1,40 @@
 //! AArch64 NEON convolution kernels via portable magetypes SIMD.
 //!
-//! All implementations delegate to `wide_kernels` which uses magetypes generic
-//! types that compile to NEON instructions on AArch64. The `#[magetypes(neon, wasm128)]`
-//! macro generates `_neon` suffixed variants that these wrappers call.
+//! Most kernels share their implementation with WASM128.
 
 use crate::weights::{F32WeightTable, I16WeightTable};
 use archmage::NeonToken;
 use archmage::prelude::*;
 
-#[archmage::arcane]
-pub(crate) fn filter_h_row_f32_neon(
+#[archmage::attune(wrap)]
+pub(crate) fn filter_h_row_f32_neon_t(
     _token: NeonToken,
     input: &[f32],
     output: &mut [f32],
     weights: &F32WeightTable,
     channels: usize,
 ) {
-    super::wide_kernels::filter_h_row_f32_impl_neon(_token, input, output, weights, channels)
+    super::wide_kernels::filter_h_row_f32_impl_neon_t(_token, input, output, weights, channels)
 }
 
-#[archmage::arcane]
-pub(crate) fn filter_v_row_f32_neon(
+#[archmage::attune(wrap)]
+pub(crate) fn filter_v_row_f32_neon_t(
     _token: NeonToken,
     rows: &[&[f32]],
     output: &mut [f32],
     weights: &[f32],
 ) {
-    super::wide_kernels::filter_v_row_f32_impl_neon(_token, rows, output, weights)
+    super::wide_kernels::filter_v_row_f32_impl_neon_t(_token, rows, output, weights)
 }
 
-#[archmage::arcane]
-pub(crate) fn u8_to_f32_row_neon(_token: NeonToken, input: &[u8], output: &mut [f32]) {
-    super::wide_kernels::u8_to_f32_row_impl_neon(_token, input, output)
+#[archmage::attune(wrap)]
+pub(crate) fn u8_to_f32_row_neon_t(_token: NeonToken, input: &[u8], output: &mut [f32]) {
+    super::wide_kernels::u8_to_f32_row_impl_neon_t(_token, input, output)
 }
 
-#[archmage::arcane]
-pub(crate) fn f32_to_u8_row_neon(_token: NeonToken, input: &[f32], output: &mut [u8]) {
-    super::wide_kernels::f32_to_u8_row_impl_neon(_token, input, output)
+#[archmage::attune(wrap)]
+pub(crate) fn f32_to_u8_row_neon_t(_token: NeonToken, input: &[f32], output: &mut [u8]) {
+    super::wide_kernels::f32_to_u8_row_impl_neon_t(_token, input, output)
 }
 
 /// CORRECTION 2026-08-01 (same day, after more samples): the commit that
@@ -81,10 +79,10 @@ pub(crate) fn f32_to_u8_row_neon(_token: NeonToken, input: &[f32], output: &mut 
 /// 0..3 and leaves alpha alone; this issues the same single `vmulq_f32` per
 /// channel against the same alpha lane, and copies alpha through untouched.
 /// There is no threshold, divide, or reassociation involved — unlike
-/// `unpremultiply_alpha_row_neon` below, which needs a select to preserve NaN
+/// `unpremultiply_alpha_row_neon_t` below, which needs a select to preserve NaN
 /// payloads. Gated by `premultiply_neon_matches_scalar_bitexact`.
-#[archmage::arcane]
-pub(crate) fn premultiply_alpha_row_neon(token: NeonToken, row: &mut [f32]) {
+#[archmage::attune(wrap)]
+pub(crate) fn premultiply_alpha_row_neon_t(token: NeonToken, row: &mut [f32]) {
     const PX: usize = 4;
     let full = row.len() / (PX * 4) * (PX * 4);
     let (body, tail) = row.split_at_mut(full);
@@ -101,13 +99,13 @@ pub(crate) fn premultiply_alpha_row_neon(token: NeonToken, row: &mut [f32]) {
         );
     }
     if !tail.is_empty() {
-        super::wide_kernels::premultiply_alpha_row_impl_neon(token, tail);
+        super::wide_kernels::premultiply_alpha_row_impl_neon_t(token, tail);
     }
 }
 
 /// Hand-written NEON unpremultiply: 4 f32 pixels per `vld4q_f32`.
 ///
-/// Same shape as [`premultiply_alpha_row_neon`] — the portable body is scalar
+/// Same shape as [`premultiply_alpha_row_neon_t`] — the portable body is scalar
 /// in every tier (measured 1.00x, 5.41 GiB/s).
 ///
 /// Bit-exact: the scalar body computes `inv_a = 1.0 / a` and then `c * inv_a`,
@@ -115,8 +113,8 @@ pub(crate) fn premultiply_alpha_row_neon(token: NeonToken, row: &mut [f32]) {
 /// rounded IEEE divide, matching `1.0 / a`, and `vmulq_f32` matches the
 /// multiply. The `a > 1/1024` guard becomes a select, leaving the pixel
 /// untouched below the threshold exactly as the branch did.
-#[archmage::arcane]
-pub(crate) fn unpremultiply_alpha_row_neon(token: NeonToken, row: &mut [f32]) {
+#[archmage::attune(wrap)]
+pub(crate) fn unpremultiply_alpha_row_neon_t(token: NeonToken, row: &mut [f32]) {
     const PX: usize = 4;
     let full = row.len() / (PX * 4) * (PX * 4);
     let (body, tail) = row.split_at_mut(full);
@@ -141,34 +139,34 @@ pub(crate) fn unpremultiply_alpha_row_neon(token: NeonToken, row: &mut [f32]) {
         );
     }
     if !tail.is_empty() {
-        super::wide_kernels::unpremultiply_alpha_row_impl_neon(token, tail);
+        super::wide_kernels::unpremultiply_alpha_row_impl_neon_t(token, tail);
     }
 }
 
-#[archmage::arcane]
-pub(crate) fn filter_h_u8_i16_neon(
+#[archmage::attune(wrap)]
+pub(crate) fn filter_h_u8_i16_neon_t(
     _token: NeonToken,
     input: &[u8],
     output: &mut [u8],
     weights: &I16WeightTable,
     channels: usize,
 ) {
-    super::wide_kernels::filter_h_u8_i16_impl_neon(_token, input, output, weights, channels)
+    super::wide_kernels::filter_h_u8_i16_impl_neon_t(_token, input, output, weights, channels)
 }
 
-#[archmage::arcane]
-pub(crate) fn filter_h_u8_to_i16_neon(
+#[archmage::attune(wrap)]
+pub(crate) fn filter_h_u8_to_i16_neon_t(
     _token: NeonToken,
     input: &[u8],
     output: &mut [i16],
     weights: &I16WeightTable,
     channels: usize,
 ) {
-    super::wide_kernels::filter_h_u8_to_i16_impl_neon(_token, input, output, weights, channels)
+    super::wide_kernels::filter_h_u8_to_i16_impl_neon_t(_token, input, output, weights, channels)
 }
 
-#[archmage::arcane]
-pub(crate) fn filter_h_u8_to_i16_4rows_neon(
+#[archmage::attune(wrap)]
+pub(crate) fn filter_h_u8_to_i16_4rows_neon_t(
     _token: NeonToken,
     in0: &[u8],
     in1: &[u8],
@@ -180,13 +178,13 @@ pub(crate) fn filter_h_u8_to_i16_4rows_neon(
     out3: &mut [i16],
     weights: &I16WeightTable,
 ) {
-    super::wide_kernels::filter_h_u8_to_i16_4rows_impl_neon(
+    super::wide_kernels::filter_h_u8_to_i16_4rows_impl_neon_t(
         _token, in0, in1, in2, in3, out0, out1, out2, out3, weights,
     )
 }
 
-#[archmage::arcane]
-pub(crate) fn filter_h_u8_i16_4rows_neon(
+#[archmage::attune(wrap)]
+pub(crate) fn filter_h_u8_i16_4rows_neon_t(
     _token: NeonToken,
     in0: &[u8],
     in1: &[u8],
@@ -198,13 +196,13 @@ pub(crate) fn filter_h_u8_i16_4rows_neon(
     out3: &mut [u8],
     weights: &I16WeightTable,
 ) {
-    super::wide_kernels::filter_h_u8_i16_4rows_impl_neon(
+    super::wide_kernels::filter_h_u8_i16_4rows_impl_neon_t(
         _token, in0, in1, in2, in3, out0, out1, out2, out3, weights,
     )
 }
 
-#[archmage::arcane]
-pub(crate) fn filter_v_all_u8_i16_neon(
+#[archmage::attune(wrap)]
+pub(crate) fn filter_v_all_u8_i16_neon_t(
     _token: NeonToken,
     intermediate: &[u8],
     output: &mut [u8],
@@ -213,7 +211,7 @@ pub(crate) fn filter_v_all_u8_i16_neon(
     out_h: usize,
     weights: &crate::weights::I16WeightTable,
 ) {
-    super::wide_kernels::filter_v_all_u8_i16_impl_neon(
+    super::wide_kernels::filter_v_all_u8_i16_impl_neon_t(
         _token,
         intermediate,
         output,
@@ -224,8 +222,8 @@ pub(crate) fn filter_v_all_u8_i16_neon(
     )
 }
 
-#[archmage::arcane]
-pub(crate) fn filter_v_all_u8_i16_tiled_neon(
+#[archmage::attune(wrap)]
+pub(crate) fn filter_v_all_u8_i16_tiled_neon_t(
     _token: NeonToken,
     intermediate: &[u8],
     output: &mut [u8],
@@ -235,7 +233,7 @@ pub(crate) fn filter_v_all_u8_i16_tiled_neon(
     weights: &crate::weights::I16WeightTable,
     tile_chunks: usize,
 ) {
-    super::wide_kernels::filter_v_all_u8_i16_tiled_impl_neon(
+    super::wide_kernels::filter_v_all_u8_i16_tiled_impl_neon_t(
         _token,
         intermediate,
         output,
@@ -247,13 +245,13 @@ pub(crate) fn filter_v_all_u8_i16_tiled_neon(
     )
 }
 
-#[archmage::arcane]
-pub(crate) fn premultiply_u8_row_neon(_token: NeonToken, input: &[u8], output: &mut [u8]) {
-    super::wide_kernels::premultiply_u8_row_impl_neon(_token, input, output)
+#[archmage::attune(wrap)]
+pub(crate) fn premultiply_u8_row_neon_t(_token: NeonToken, input: &[u8], output: &mut [u8]) {
+    super::wide_kernels::premultiply_u8_row_impl_neon_t(_token, input, output)
 }
 
 /// Widen a `u8x16` into four `u32x4` groups (lossless).
-#[archmage::rite]
+#[archmage::attune(neon)]
 fn widen_u8x16(_t: NeonToken, v: uint8x16_t) -> [uint32x4_t; 4] {
     let lo16 = vmovl_u8(vget_low_u8(v));
     let hi16 = vmovl_u8(vget_high_u8(v));
@@ -266,7 +264,7 @@ fn widen_u8x16(_t: NeonToken, v: uint8x16_t) -> [uint32x4_t; 4] {
 }
 
 /// Narrow four `u32x4` groups (all values <= 255) back into a `u8x16`.
-#[archmage::rite]
+#[archmage::attune(neon)]
 fn narrow_u32x4x4(_t: NeonToken, g: [uint32x4_t; 4]) -> uint8x16_t {
     let n0 = vcombine_u16(vmovn_u32(g[0]), vmovn_u32(g[1]));
     let n1 = vcombine_u16(vmovn_u32(g[2]), vmovn_u32(g[3]));
@@ -283,7 +281,7 @@ fn narrow_u32x4x4(_t: NeonToken, g: [uint32x4_t; 4]) -> uint8x16_t {
 ///
 /// `a == 255` needs no special case: `(c*255 + 127) / 255 == c` exactly.
 /// `a == 0` divides by zero, giving inf or NaN, so it is selected away.
-#[archmage::rite]
+#[archmage::attune(neon)]
 fn unpremul_group(_t: NeonToken, c: uint32x4_t, a: uint32x4_t) -> uint32x4_t {
     let num = vaddq_u32(vmulq_u32(c, vdupq_n_u32(255)), vshrq_n_u32::<1>(a));
     let q = vdivq_f32(vcvtq_f32_u32(num), vcvtq_f32_u32(a));
@@ -302,8 +300,8 @@ fn unpremul_group(_t: NeonToken, c: uint32x4_t, a: uint32x4_t) -> uint32x4_t {
 /// `vld4q_u8` is what makes it work — it deinterleaves RGBA into four planes
 /// in one instruction, so the alpha for a whole group is already a vector and
 /// no per-pixel shuffling is needed.
-#[archmage::arcane]
-pub(crate) fn unpremultiply_u8_row_neon(token: NeonToken, row: &mut [u8]) {
+#[archmage::attune(wrap)]
+pub(crate) fn unpremultiply_u8_row_neon_t(token: NeonToken, row: &mut [u8]) {
     const PX: usize = 16;
     let full = row.len() / (PX * 4) * (PX * 4);
     let (body, tail) = row.split_at_mut(full);
@@ -329,23 +327,23 @@ pub(crate) fn unpremultiply_u8_row_neon(token: NeonToken, row: &mut [u8]) {
     }
 
     if !tail.is_empty() {
-        super::wide_kernels::unpremultiply_u8_row_impl_neon(token, tail);
+        super::wide_kernels::unpremultiply_u8_row_impl_neon_t(token, tail);
     }
 }
 
-#[archmage::arcane]
-pub(crate) fn filter_h_i16_i16_neon(
+#[archmage::attune(wrap)]
+pub(crate) fn filter_h_i16_i16_neon_t(
     _token: NeonToken,
     input: &[i16],
     output: &mut [i16],
     weights: &I16WeightTable,
     channels: usize,
 ) {
-    super::wide_kernels::filter_h_i16_i16_impl_neon(_token, input, output, weights, channels)
+    super::wide_kernels::filter_h_i16_i16_impl_neon_t(_token, input, output, weights, channels)
 }
 
-#[archmage::arcane]
-pub(crate) fn filter_v_all_i16_i16_neon(
+#[archmage::attune(wrap)]
+pub(crate) fn filter_v_all_i16_i16_neon_t(
     _token: NeonToken,
     intermediate: &[i16],
     output: &mut [i16],
@@ -354,7 +352,7 @@ pub(crate) fn filter_v_all_i16_i16_neon(
     out_h: usize,
     weights: &crate::weights::I16WeightTable,
 ) {
-    super::wide_kernels::filter_v_all_i16_i16_impl_neon(
+    super::wide_kernels::filter_v_all_i16_i16_impl_neon_t(
         _token,
         intermediate,
         output,
@@ -365,18 +363,18 @@ pub(crate) fn filter_v_all_i16_i16_neon(
     )
 }
 
-#[archmage::arcane]
-pub(crate) fn filter_v_row_u8_i16_neon(
+#[archmage::attune(wrap)]
+pub(crate) fn filter_v_row_u8_i16_neon_t(
     _token: NeonToken,
     rows: &[&[u8]],
     output: &mut [u8],
     weights: &[i16],
 ) {
-    super::wide_kernels::filter_v_row_u8_i16_impl_neon(_token, rows, output, weights)
+    super::wide_kernels::filter_v_row_u8_i16_impl_neon_t(_token, rows, output, weights)
 }
 
-#[archmage::arcane]
-pub(crate) fn filter_v_row_i16_neon(
+#[archmage::attune(wrap)]
+pub(crate) fn filter_v_row_i16_neon_t(
     _token: NeonToken,
     rows: &[&[i16]],
     output: &mut [i16],
@@ -385,44 +383,46 @@ pub(crate) fn filter_v_row_i16_neon(
     // The fixed eight-lane portable loop lowers to widening NEON multiply-adds
     // on aarch64 (NEON is baseline), avoiding four-lane scalar marshalling.
     // Its tap order is unchanged and checked against the independent i64 oracle.
-    super::scalar::filter_v_row_i16_scalar(archmage::ScalarToken, rows, output, weights)
+    super::scalar::filter_v_row_i16_scalar_t(archmage::ScalarToken, rows, output, weights)
 }
 
 // f16 kernels — delegate to wide_kernels
 
-#[archmage::arcane]
-pub(crate) fn f32_to_f16_row_neon(_token: NeonToken, input: &[f32], output: &mut [u16]) {
-    super::wide_kernels::f32_to_f16_row_impl_neon(_token, input, output)
+#[archmage::attune(wrap)]
+pub(crate) fn f32_to_f16_row_neon_t(_token: NeonToken, input: &[f32], output: &mut [u16]) {
+    super::wide_kernels::f32_to_f16_row_impl_neon_t(_token, input, output)
 }
 
-#[archmage::arcane]
-pub(crate) fn f16_to_f32_row_neon(_token: NeonToken, input: &[u16], output: &mut [f32]) {
-    super::wide_kernels::f16_to_f32_row_impl_neon(_token, input, output)
+#[archmage::attune(wrap)]
+pub(crate) fn f16_to_f32_row_neon_t(_token: NeonToken, input: &[u16], output: &mut [f32]) {
+    super::wide_kernels::f16_to_f32_row_impl_neon_t(_token, input, output)
 }
 
-#[archmage::arcane]
-pub(crate) fn filter_h_row_f32_to_f16_neon(
+#[archmage::attune(wrap)]
+pub(crate) fn filter_h_row_f32_to_f16_neon_t(
     _token: NeonToken,
     input: &[f32],
     output: &mut [u16],
     weights: &F32WeightTable,
     channels: usize,
 ) {
-    super::wide_kernels::filter_h_row_f32_to_f16_impl_neon(_token, input, output, weights, channels)
+    super::wide_kernels::filter_h_row_f32_to_f16_impl_neon_t(
+        _token, input, output, weights, channels,
+    )
 }
 
-#[archmage::arcane]
-pub(crate) fn filter_v_row_f16_neon(
+#[archmage::attune(wrap)]
+pub(crate) fn filter_v_row_f16_neon_t(
     _token: NeonToken,
     rows: &[&[u16]],
     output: &mut [f32],
     weights: &[f32],
 ) {
-    super::wide_kernels::filter_v_row_f16_impl_neon(_token, rows, output, weights)
+    super::wide_kernels::filter_v_row_f16_impl_neon_t(_token, rows, output, weights)
 }
 
-#[archmage::arcane]
-pub(crate) fn filter_v_all_f16_neon(
+#[archmage::attune(wrap)]
+pub(crate) fn filter_v_all_f16_neon_t(
     _token: NeonToken,
     intermediate: &[u16],
     output: &mut [f32],
@@ -431,7 +431,7 @@ pub(crate) fn filter_v_all_f16_neon(
     out_h: usize,
     weights: &F32WeightTable,
 ) {
-    super::wide_kernels::filter_v_all_f16_impl_neon(
+    super::wide_kernels::filter_v_all_f16_impl_neon_t(
         _token,
         intermediate,
         output,
@@ -448,7 +448,7 @@ use magetypes::simd::generic::f32x4;
 
 macro_rules! tf_neon {
     ($name_neon:ident, $rite_fn:path, $scalar_fn:path) => {
-        #[archmage::arcane]
+        #[archmage::attune(wrap)]
         pub(crate) fn $name_neon(
             _token: NeonToken,
             row: &mut [f32],
@@ -469,7 +469,7 @@ macro_rules! tf_neon {
 
 macro_rules! srgb_neon {
     ($name:ident, $rite_fn:path, $scalar_fn:path, $ext_slice:path) => {
-        #[archmage::arcane]
+        #[archmage::attune(wrap)]
         pub(crate) fn $name(_token: NeonToken, row: &mut [f32], channels: usize, has_alpha: bool) {
             super::tf_portable::srgb_row_inplace(
                 _token,
@@ -485,50 +485,50 @@ macro_rules! srgb_neon {
 }
 
 srgb_neon!(
-    srgb_to_linear_row_neon,
+    srgb_to_linear_row_neon_t,
     linear_srgb::target_features::x4::srgb_to_linear_neon,
     linear_srgb::default::srgb_to_linear,
     linear_srgb::default::srgb_to_linear_extended_slice
 );
 srgb_neon!(
-    srgb_from_linear_row_neon,
+    srgb_from_linear_row_neon_t,
     linear_srgb::target_features::x4::linear_to_srgb_neon,
     linear_srgb::default::linear_to_srgb,
     linear_srgb::default::linear_to_srgb_extended_slice
 );
 tf_neon!(
-    bt709_to_linear_row_neon,
+    bt709_to_linear_row_neon_t,
     linear_srgb::target_features::x4::bt709_to_linear_neon,
     linear_srgb::default::bt709_to_linear
 );
 tf_neon!(
-    bt709_from_linear_row_neon,
+    bt709_from_linear_row_neon_t,
     linear_srgb::target_features::x4::linear_to_bt709_neon,
     linear_srgb::default::linear_to_bt709
 );
 tf_neon!(
-    pq_to_linear_row_neon,
+    pq_to_linear_row_neon_t,
     linear_srgb::target_features::x4::pq_to_linear_neon,
     linear_srgb::default::pq_to_linear
 );
 tf_neon!(
-    pq_from_linear_row_neon,
+    pq_from_linear_row_neon_t,
     linear_srgb::target_features::x4::linear_to_pq_neon,
     linear_srgb::default::linear_to_pq
 );
 tf_neon!(
-    hlg_to_linear_row_neon,
+    hlg_to_linear_row_neon_t,
     linear_srgb::target_features::x4::hlg_to_linear_neon,
     linear_srgb::default::hlg_to_linear
 );
 tf_neon!(
-    hlg_from_linear_row_neon,
+    hlg_from_linear_row_neon_t,
     linear_srgb::target_features::x4::linear_to_hlg_neon,
     linear_srgb::default::linear_to_hlg
 );
 
-#[archmage::arcane]
-pub(crate) fn srgb_u8_to_linear_f32_neon(
+#[archmage::attune(wrap)]
+pub(crate) fn srgb_u8_to_linear_f32_neon_t(
     _token: NeonToken,
     input: &[u8],
     output: &mut [f32],
@@ -538,8 +538,8 @@ pub(crate) fn srgb_u8_to_linear_f32_neon(
     crate::color::srgb_u8_to_linear_f32_impl(input, output, channels, has_alpha);
 }
 
-#[archmage::arcane]
-pub(crate) fn linear_f32_to_srgb_u8_neon(
+#[archmage::attune(wrap)]
+pub(crate) fn linear_f32_to_srgb_u8_neon_t(
     _token: NeonToken,
     input: &[f32],
     output: &mut [u8],
@@ -601,7 +601,7 @@ mod premultiply_neon_gate {
             }
             let mut got = row.clone();
             let mut want = row.clone();
-            premultiply_alpha_row_neon(token, &mut got);
+            premultiply_alpha_row_neon_t(token, &mut got);
             for pixel in want.as_chunks_mut::<4>().0 {
                 let a = pixel[3];
                 pixel[0] *= a;
@@ -631,7 +631,7 @@ mod premultiply_neon_gate {
 /// exactly representable), the `* (1.0/255.0)` is one rounding, and the RGB
 /// `* a` is the second — the same order the sequence performs. Alpha is
 /// scaled but not multiplied, matching the scalar body.
-#[archmage::arcane]
+#[archmage::attune(wrap)]
 pub(crate) fn u8_to_f32_premultiply_row_neon(token: NeonToken, input: &[u8], output: &mut [f32]) {
     debug_assert_eq!(input.len(), output.len());
     // 16 RGBA pixels per iteration: `vld4q_u8` is the widest deinterleaving
@@ -681,8 +681,8 @@ pub(crate) fn u8_to_f32_premultiply_row_neon(token: NeonToken, input: &[u8], out
     }
 
     if !in_tail.is_empty() {
-        super::wide_kernels::u8_to_f32_row_impl_neon(token, in_tail, out_tail);
-        premultiply_alpha_row_neon(token, out_tail);
+        super::wide_kernels::u8_to_f32_row_impl_neon_t(token, in_tail, out_tail);
+        premultiply_alpha_row_neon_t(token, out_tail);
     }
 }
 

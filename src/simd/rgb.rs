@@ -99,14 +99,14 @@ mod tests {
                     let len = out_width as usize * 3;
                     let mut expected = vec![42.0; len + 3];
                     let mut expected_half = vec![42; len + 3];
-                    scalar::filter_h_row_f32_scalar(
+                    scalar::filter_h_row_f32_scalar_t(
                         ScalarToken,
                         &src[..src_len],
                         &mut expected,
                         &weights,
                         3,
                     );
-                    scalar::filter_h_row_f32_to_f16_scalar(
+                    scalar::filter_h_row_f32_to_f16_scalar_t(
                         ScalarToken,
                         &src[..src_len],
                         &mut expected_half,
