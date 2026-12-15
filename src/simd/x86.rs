@@ -2554,7 +2554,7 @@ fn filter_v_row_f16_inner<const FUSED: bool>(
     let width = output.len();
     debug_assert_eq!(rows.len(), weights.len());
 
-    if (32..=512).contains(&width) {
+    if (32..=512).contains(&width) || (!FUSED && width >= 32) {
         filter_v_f16_short::<FUSED>(token, rows, output, weights);
         return;
     }
