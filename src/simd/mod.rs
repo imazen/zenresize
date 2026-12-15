@@ -10,6 +10,7 @@
 mod output;
 mod rgb;
 pub(crate) use output::encode_i16_output;
+pub(crate) use rgb::u8_to_f16 as rgb8_to_f16_row;
 
 mod scalar;
 #[allow(unused_imports)]
@@ -344,6 +345,13 @@ pub(crate) fn filter_v_row_f16_exact(rows: &[&[u16]], output: &mut [f32], weight
     #[cfg(target_arch = "x86_64")]
     {
         use archmage::SimdToken;
+        #[cfg(feature = "avx512")]
+        if output.len() >= 64
+            && output.len().is_multiple_of(64)
+            && let Some(token) = archmage::X64V4Token::summon()
+        {
+            return x86::filter_v_row_f16_exact_v4_t(token, rows, output, weights);
+        }
         if let Some(token) = archmage::X64V3Token::summon() {
             return x86::filter_v_row_f16_exact_v3_t(token, rows, output, weights);
         }

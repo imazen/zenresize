@@ -5,6 +5,9 @@ fn bench_rgb(suite: &mut Suite) {
     for (in_w, in_h, out_w, out_h) in [
         (320, 240, 160, 120),
         (1920, 1080, 960, 540),
+        (3840, 2160, 1024, 576),
+        (3840, 2160, 960, 540),
+        (3840, 2160, 1920, 1080),
         (960, 540, 1920, 1080),
     ] {
         suite.group(format!("{in_w}x{in_h}_to_{out_w}x{out_h}"), |group| {
