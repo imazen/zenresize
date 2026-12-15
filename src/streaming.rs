@@ -2332,12 +2332,12 @@ impl<B: Background> StreamingResize<B> {
     ) {
         match tf {
             Transfer::Srgb => color::linear_f32_to_srgb_u8(src, dst, channels, alpha_is_last),
-            Transfer::Linear => simd::f32_to_u8_row(src, dst),
             t if t.is_bt709_curve() => {
                 Bt709.linear_f32_to_u8(src, dst, &(), channels, alpha_is_last, false)
             }
             Transfer::Pq => Pq.linear_f32_to_u8(src, dst, &(), channels, alpha_is_last, false),
             Transfer::Hlg(_) => Hlg.linear_f32_to_u8(src, dst, &(), channels, alpha_is_last, false),
+            _ if channels == 3 => simd::f32_to_rgb8_row(src, dst),
             _ => simd::f32_to_u8_row(src, dst),
         }
     }
@@ -2417,7 +2417,8 @@ impl<B: Background> StreamingResize<B> {
         let in_row_len = self.config.resize_in_width() as usize * self.channels;
         let out_row_len = self.config.out_width as usize * self.channels;
 
-        // Step 1: V-filter from f16 v_cache into temp_v_output (f32, in_width-wide)
+        // Step 1: V-filter from f16 v_cache into temp_v_output (f32, in_width-wide).
+        let rgb8 = self.channels == 3 && self.config.output.layout().sample() == SampleType::U8;
         with_v_rows(
             &self.v_cache,
             self.cache_size,
@@ -2425,7 +2426,14 @@ impl<B: Background> StreamingResize<B> {
             tap_count,
             resize_in_h,
             in_row_len,
-            |rows| simd::filter_v_row_f16(rows, &mut self.temp_v_output[..in_row_len], weights),
+            |rows| {
+                let dst = &mut self.temp_v_output[..in_row_len];
+                if rgb8 {
+                    simd::filter_v_row_f16_exact(rows, dst, weights);
+                } else {
+                    simd::filter_v_row_f16(rows, dst, weights);
+                }
+            },
         );
 
         // Step 2: H-filter from temp_v_output into temp_output_f32 (out_width-wide)
