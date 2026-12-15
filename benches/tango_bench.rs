@@ -15,7 +15,7 @@
 //!   cargo bench --bench tango_bench --features bench-simd-competitors -- compare target/benchmarks/tango_bench
 
 use std::hint::black_box;
-use tango_bench::{IntoBenchmarks, benchmark_fn, tango_benchmarks, tango_main};
+use tango_bench::{IntoBenchmarks, benchmark_fn, tango_benchmarks};
 
 // ---------------------------------------------------------------------------
 // Test image
@@ -180,4 +180,3 @@ fn competitor_benchmarks() -> impl IntoBenchmarks {
 }
 
 tango_benchmarks!(zen_benchmarks(), competitor_benchmarks());
-tango_main!();
