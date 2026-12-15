@@ -4,6 +4,7 @@ use zenresize::{Filter, PixelFormat, ResizeConfig, Resizer, StreamingResize};
 fn bench_rgb(suite: &mut Suite) {
     for (in_w, in_h, out_w, out_h) in [
         (320, 240, 160, 120),
+        (321, 241, 161, 121),
         (1920, 1080, 960, 540),
         (960, 540, 1920, 1080),
     ] {

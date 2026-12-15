@@ -48,6 +48,9 @@ use crate::weights::{F32WeightTable, I16WeightTable};
 use whereat::{At, ResultAtExt, at};
 use zenpixels::{AlphaMode, SampleType, Transfer};
 
+// Sixteen half-float samples cover the widest enabled bulk converter.
+const RGB_F16_ROW_ALIGN: usize = 16;
+
 /// Estimate the maximum filter tap count for a given dimension and filter.
 ///
 /// Used to decide whether the i16 integer pipeline would accumulate
@@ -827,7 +830,7 @@ impl<B: Background> StreamingResize<B> {
             StreamingPath::F32 => {
                 let h_weights = F32WeightTable::new(resize_in_w, config.out_width, &filter);
                 let h_padding = h_weights.max_taps * channels;
-                let v_cache_row_len = in_row_len + h_padding;
+                let v_cache_row_len = (in_row_len + h_padding).next_multiple_of(RGB_F16_ROW_ALIGN);
 
                 let v_cache = (0..cache_size)
                     .map(|_| vec![0u16; v_cache_row_len])
@@ -2418,16 +2421,17 @@ impl<B: Background> StreamingResize<B> {
         let out_row_len = self.config.out_width as usize * self.channels;
 
         // Step 1: V-filter from f16 v_cache into temp_v_output (f32, in_width-wide).
-        let rgb8 = self.channels == 3 && self.config.output.layout().sample() == SampleType::U8;
+        let rgb8 = self.uses_exact_rgb8_vertical();
+        let v_row_len = self.f16_active_len(in_row_len);
         with_v_rows(
             &self.v_cache,
             self.cache_size,
             left,
             tap_count,
             resize_in_h,
-            in_row_len,
+            v_row_len,
             |rows| {
-                let dst = &mut self.temp_v_output[..in_row_len];
+                let dst = &mut self.temp_v_output[..v_row_len];
                 if rgb8 {
                     simd::filter_v_row_f16_exact(rows, dst, weights);
                 } else {
@@ -2671,6 +2675,20 @@ impl<B: Background> StreamingResize<B> {
         Ok(())
     }
 
+    fn uses_exact_rgb8_vertical(&self) -> bool {
+        self.channels == 3 && self.config.output.layout().sample() == SampleType::U8
+    }
+
+    // RGB8 uses identical arithmetic in its vector lanes and scalar remainder.
+    // The existing f32 input buffer keeps zeroed spare lanes after conversion.
+    fn f16_active_len(&self, logical_len: usize) -> usize {
+        if self.uses_exact_rgb8_vertical() {
+            logical_len.next_multiple_of(RGB_F16_ROW_ALIGN)
+        } else {
+            logical_len
+        }
+    }
+
     /// Internal: convert f32 → f16 and cache the row into the f16 ring buffer.
     #[track_caller]
     fn push_row_internal(&mut self) -> Result<(), At<StreamingError>> {
@@ -2678,9 +2696,10 @@ impl<B: Background> StreamingResize<B> {
 
         let cache_slot = self.cache_write_idx % self.cache_size;
         let pixel_len = self.config.resize_in_width() as usize * self.channels;
+        let store_len = self.f16_active_len(pixel_len);
         simd::f32_to_f16_row(
-            &self.temp_input_f32[..pixel_len],
-            &mut self.v_cache[cache_slot][..pixel_len],
+            &self.temp_input_f32[..store_len],
+            &mut self.v_cache[cache_slot][..store_len],
         );
 
         self.cache_write_idx += 1;
