@@ -68,6 +68,30 @@ pub(super) fn filter_f16(input: &[f32], output: &mut [u16], weights: &F32WeightT
     );
 }
 
+/// Normalize directly into the half-precision streaming cache.
+pub(crate) fn u8_to_f16(input: &[u8], output: &mut [u16]) {
+    attuned!(
+        normalize_u8_to_f16(input, output),
+        [_v4(cfg(avx512)), _v3, _neon, _wasm128, _scalar]
+    );
+}
+
+#[attune(_*_t, +v4(cfg(avx512)))]
+fn normalize_u8_to_f16(token: Token, input: &[u8], output: &mut [u16]) {
+    use magetypes::simd::generic::f32x8;
+    const HALF: u32 = HalfConvert::new().all_floats().normalize().bits();
+    const SCALE: f32 = 1.0 / 255.0;
+    let (input, input_tail) = input.as_chunks::<8>();
+    let (output, output_tail) = output.as_chunks_mut::<8>();
+    let scale = f32x8::splat_t(token, SCALE);
+    for (input, output) in input.iter().zip(output) {
+        *output = (f32x8::from_u8_t(token, input) * scale).to_f16_bits_with::<HALF>();
+    }
+    for (&sample, output) in input_tail.iter().zip(output_tail) {
+        *output = super::scalar::f32_to_f16_soft(sample as f32 * SCALE);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -75,6 +99,18 @@ mod tests {
     use crate::simd::scalar;
     #[cfg(not(feature = "std"))]
     use alloc::{vec, vec::Vec};
+
+    #[test]
+    fn rgb8_normalizes_directly_to_the_same_half_values() {
+        let bytes: Vec<u8> = (0..263u16).map(|i| i as u8).collect();
+        let mut expected = [0; 263];
+        let mut float = [0.0; 263];
+        let mut actual = [0; 263];
+        scalar::u8_to_f32_row_scalar_t(ScalarToken, &bytes, &mut float);
+        scalar::f32_to_f16_row_scalar_t(ScalarToken, &float, &mut expected);
+        u8_to_f16(&bytes, &mut actual);
+        assert_eq!(actual, expected);
+    }
 
     #[test]
     fn rgb_horizontal_matches_the_original_scalar_kernels() {
