@@ -756,6 +756,70 @@ mod imgref_impl {
     use rgb::ComponentSlice;
     use zenpixels::PixelFormat;
 
+    /// Resize strided sRGB RGBA8 pixels to exact dimensions with Lanczos in linear light.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConfigError`](crate::ConfigError) if the dimensions exceed the
+    /// supported bounds or the default output pixel limit.
+    ///
+    /// ```
+    /// use imgref::ImgRef;
+    /// use rgb::RGBA8;
+    /// use zenresize::resize_rgba8;
+    ///
+    /// let pixels = [RGBA8::default(); 12];
+    /// let output = resize_rgba8(ImgRef::new(&pixels, 4, 3), 2, 2)?;
+    /// assert_eq!((output.width(), output.height()), (2, 2));
+    /// # Ok::<(), zenresize::At<zenresize::ConfigError>>(())
+    /// ```
+    pub fn resize_rgba8(
+        image: ImgRef<rgb::RGBA8>,
+        width: u32,
+        height: u32,
+    ) -> Result<ImgVec<rgb::RGBA8>, whereat::At<crate::ConfigError>> {
+        resize_rgba8_with_fit(image, width, height, crate::FitMode::Stretch)
+    }
+
+    /// Resize RGBA8 to fit within a box while preserving aspect ratio.
+    ///
+    /// Retains the original dimensions if the source fits. Uses the same
+    /// filtering and validation as [`resize_rgba8`].
+    pub fn resize_rgba8_to_fit(
+        image: ImgRef<rgb::RGBA8>,
+        max_width: u32,
+        max_height: u32,
+    ) -> Result<ImgVec<rgb::RGBA8>, whereat::At<crate::ConfigError>> {
+        resize_rgba8_with_fit(image, max_width, max_height, crate::FitMode::Within)
+    }
+
+    fn resize_rgba8_with_fit(
+        image: ImgRef<rgb::RGBA8>,
+        width: u32,
+        height: u32,
+        fit: crate::FitMode,
+    ) -> Result<ImgVec<rgb::RGBA8>, whereat::At<crate::ConfigError>> {
+        let in_width = u32::try_from(image.width())
+            .map_err(|_| whereat::at!(crate::ConfigError("input width exceeds u32")))?;
+        let in_height = u32::try_from(image.height())
+            .map_err(|_| whereat::at!(crate::ConfigError("input height exceeds u32")))?;
+        let (width, height) = crate::fit_dims(in_width, in_height, width, height, fit);
+        let config = ResizeConfig::builder(in_width, in_height, width, height)
+            .format(PixelFormat::RGBA8_SRGB)
+            .filter(crate::Filter::Lanczos)
+            .build();
+        config
+            .validate()
+            .map_err(|message| whereat::at!(crate::ConfigError(message)))?;
+        Ok(resize_4ch(
+            image,
+            width,
+            height,
+            PixelFormat::RGBA8_SRGB,
+            &config,
+        ))
+    }
+
     /// Resize a 4-channel u8 image. Works with any pixel type that implements
     /// `ComponentSlice` (RGBA, BGRA, ARGB, ABGR from the `rgb` crate).
     ///
@@ -914,7 +978,7 @@ mod imgref_impl {
     }
 }
 
-pub use imgref_impl::{resize_3ch, resize_4ch, resize_gray8};
+pub use imgref_impl::{resize_3ch, resize_4ch, resize_gray8, resize_rgba8, resize_rgba8_to_fit};
 
 // =============================================================================
 // H-first streaming resize (experimental)

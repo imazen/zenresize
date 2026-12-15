@@ -13,7 +13,7 @@
 #   pub types (struct/enum/trait/alias)         5
 #   pub consts/statics                          2
 #   free functions                             31
-#   inherent methods                           40
+#   inherent methods                           46
 #   struct fields                              16
 #   enum variants                              66
 #   re-exports                                  8
@@ -21,41 +21,49 @@
 #   auto-trait-complete types                   4
 #
 # per-module pub lines:
-#   (root)                           46
+#   (root)                           49
+#   composite                         1
 #   fastmath                          8
-#   filter                           62
+#   filter                           63
+#   fit                               1
 #   plane                             1
 #   simd                             32
 #   weights                          24
 
-## items (172 lines)
+## items (178 lines)
 
 #[non_exhaustive] #[repr(u8)] pub enum Filter [also: filter]
 pub const weights::I16_PRECISION: i32
 pub const weights::WEIGHT_THRESHOLD: f64
 pub fn ConfigError::assert_fields_are_eq(&self)
+pub fn OrientOutput::assert_fields_are_eq(&self)
 pub fn ResizeConfigBuilder::filter(self, filter::Filter) -> Self
 pub fn ResizeConfigBuilder::sharpen(self, f32) -> Self
 pub fn ResizeConfigBuilder::sharpen_percent(self, f32) -> Self
 pub fn ResizeConfigBuilder::up_filter(self, filter::Filter) -> Self
 pub fn SourceRegion::assert_fields_are_eq(&self)
+pub fn StreamingError::assert_fields_are_eq(&self)
+pub fn WorkingFormat::assert_fields_are_eq(&self)
+pub fn composite::CompositeError::assert_fields_are_eq(&self)
 pub fn filter::Filter::all() -> &'static [filter::Filter]
-pub fn filter::Filter::clone(&self) -> Self
-pub fn filter::Filter::cmp(&self, &Self) -> core::cmp::Ordering
-pub fn filter::Filter::default() -> Self
-pub fn filter::Filter::eq(&self, &Self) -> bool
+pub fn filter::Filter::assert_fields_are_eq(&self)
+pub fn filter::Filter::clone(&self) -> filter::Filter
+pub fn filter::Filter::cmp(&self, &filter::Filter) -> core::cmp::Ordering
+pub fn filter::Filter::default() -> filter::Filter
+pub fn filter::Filter::eq(&self, &filter::Filter) -> bool
 pub fn filter::Filter::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub fn filter::Filter::hash<__H: core::hash::Hasher>(&self, &mut __H)
 pub fn filter::Filter::name(&self) -> &'static str
-pub fn filter::Filter::partial_cmp(&self, &Self) -> core::option::Option<core::cmp::Ordering>
+pub fn filter::Filter::partial_cmp(&self, &filter::Filter) -> core::option::Option<core::cmp::Ordering>
 pub fn filter::InterpolationDetails::calculate_percent_negative_weight(&self) -> f64
-pub fn filter::InterpolationDetails::clone(&self) -> Self
+pub fn filter::InterpolationDetails::clone(&self) -> filter::InterpolationDetails
 pub fn filter::InterpolationDetails::create(filter::Filter) -> Self
 pub fn filter::InterpolationDetails::default() -> Self
 pub fn filter::InterpolationDetails::filter(&self, f64) -> f64
 pub fn filter::InterpolationDetails::with_blur(self, f64) -> Self
 pub fn filter::InterpolationDetails::with_lobe_ratio(self, f32) -> Self
 pub fn filter::InterpolationDetails::with_sharpen_percent(self, f32) -> Self
+pub fn fit::FitMode::assert_fields_are_eq(&self)
 pub fn plane::PlaneResizer::new(filter::Filter, u32, u32, u32, u32) -> Self
 pub fn simd::__bench_kernels::f16_to_f32_row(&[u16], &mut [f32])
 pub fn simd::__bench_kernels::f32_to_f16_row(&[f32], &mut [u16])
@@ -88,14 +96,14 @@ pub fn simd::__bench_kernels::unpremultiply_alpha_row(&mut [f32])
 pub fn simd::__bench_kernels::unpremultiply_u8_row(&mut [u8])
 pub fn simd::filter_v_all_u8_i16(&[u8], &mut [u8], usize, usize, usize, &weights::I16WeightTable)
 pub fn simd::filter_v_all_u8_i16_tiled(&[u8], &mut [u8], usize, usize, usize, &weights::I16WeightTable, usize)
-pub fn weights::F32WeightTable::clone(&self) -> Self
+pub fn weights::F32WeightTable::clone(&self) -> weights::F32WeightTable
 pub fn weights::F32WeightTable::is_empty(&self) -> bool
 pub fn weights::F32WeightTable::len(&self) -> usize
 pub fn weights::F32WeightTable::new(u32, u32, &filter::InterpolationDetails) -> Self
 pub fn weights::F32WeightTable::tap_count(&self, usize) -> usize
 pub fn weights::F32WeightTable::weights(&self, usize) -> &[f32]
 pub fn weights::F32WeightTable::weights_padded(&self, usize) -> &[f32]
-pub fn weights::I16WeightTable::clone(&self) -> Self
+pub fn weights::I16WeightTable::clone(&self) -> weights::I16WeightTable
 pub fn weights::I16WeightTable::expanded_4ch_all(&self) -> &[i16]
 pub fn weights::I16WeightTable::is_empty(&self) -> bool
 pub fn weights::I16WeightTable::len(&self) -> usize
