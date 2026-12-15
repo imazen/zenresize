@@ -491,6 +491,9 @@ impl<B: Background> StreamingResize<B> {
     ///
     /// For FlipH, each output row is reversed in-place — no extra buffering.
     ///
+    /// Drain oriented rows with [`next_output_row`](Self::next_output_row) or
+    /// [`next_output_row_into`](Self::next_output_row_into).
+    ///
     /// Must be called before pushing any rows.
     ///
     /// # Panics
@@ -1902,8 +1905,19 @@ impl<B: Background> StreamingResize<B> {
     /// Returns `true` if a row was produced, `false` if more input is needed.
     ///
     /// `dst` must be at least `output_row_len()` elements long.
-    /// Skips the internal `output_buf_u8` — writes directly to the caller's buffer.
+    /// For identity orientation, writes directly to the caller's buffer.
+    /// Other orientations copy the same row returned by
+    /// [`next_output_row`](Self::next_output_row), with the same availability.
     pub fn next_output_row_into(&mut self, dst: &mut [u8]) -> bool {
+        if !self.orient.is_identity() {
+            let dst = &mut dst[..self.output_row_len()];
+            let Some(row) = self.next_output_row() else {
+                return false;
+            };
+            dst.copy_from_slice(row);
+            return true;
+        }
+
         if !self.has_padding {
             return self.next_content_row_u8_into(dst);
         }
@@ -1968,7 +1982,12 @@ impl<B: Background> StreamingResize<B> {
     ///
     /// When padding is set, includes padding pixels in the returned slice.
     /// The returned slice borrows from the resizer's internal buffer.
+    /// Returns `None` without consuming output when
+    /// [`with_orientation`](Self::with_orientation) selects a non-identity transform.
     pub fn next_output_row_f32(&mut self) -> Option<&[f32]> {
+        if !self.orient.is_identity() {
+            return None;
+        }
         debug_assert_eq!(
             self.path,
             StreamingPath::F32,
@@ -2017,7 +2036,12 @@ impl<B: Background> StreamingResize<B> {
     /// Pull the next output row as u16. Returns `None` if more input is needed.
     ///
     /// Uses the configured transfer function to convert from linear f32 to encoded u16.
+    /// Returns `None` without consuming output when
+    /// [`with_orientation`](Self::with_orientation) selects a non-identity transform.
     pub fn next_output_row_u16(&mut self) -> Option<&[u16]> {
+        if !self.orient.is_identity() {
+            return None;
+        }
         debug_assert_eq!(
             self.path,
             StreamingPath::F32,
@@ -2079,7 +2103,12 @@ impl<B: Background> StreamingResize<B> {
     /// Returns `true` if a row was produced, `false` if more input is needed.
     ///
     /// `dst` must be at least `output_row_len()` elements long.
+    /// Returns `false` without consuming output when
+    /// [`with_orientation`](Self::with_orientation) selects a non-identity transform.
     pub fn next_output_row_u16_into(&mut self, dst: &mut [u16]) -> bool {
+        if !self.orient.is_identity() {
+            return false;
+        }
         debug_assert_eq!(
             self.path,
             StreamingPath::F32,
@@ -2176,7 +2205,12 @@ impl<B: Background> StreamingResize<B> {
     /// unpremultiply_f32_row(&mut composited);
     /// // encode composited to u8...
     /// ```
+    /// Returns `None` without consuming output when
+    /// [`with_orientation`](Self::with_orientation) selects a non-identity transform.
     pub fn next_output_row_premul_linear_f32(&mut self) -> Option<&[f32]> {
+        if !self.orient.is_identity() {
+            return None;
+        }
         assert_eq!(
             self.path,
             StreamingPath::F32,
@@ -2204,7 +2238,12 @@ impl<B: Background> StreamingResize<B> {
     /// foreground first.
     ///
     /// Requires the f32 path.
+    /// Returns `None` without consuming output when
+    /// [`with_orientation`](Self::with_orientation) selects a non-identity transform.
     pub fn next_output_row_over(&mut self, bg_premul_linear: &[f32]) -> Option<&[u8]> {
+        if !self.orient.is_identity() {
+            return None;
+        }
         assert_eq!(
             self.path,
             StreamingPath::F32,
