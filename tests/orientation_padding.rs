@@ -4,7 +4,7 @@
 //! cancels out and only placement is judged; the turn is written out here from
 //! the EXIF definitions rather than taken from the crate.
 
-use zenresize::{Filter, OrientOutput, PixelDescriptor, ResizeConfig, StreamingResize};
+use zenresize::{Filter, OrientOutput, PixelFormat, ResizeConfig, StreamingResize};
 
 const ORIENTATIONS: [OrientOutput; 8] = [
     OrientOutput::Identity,
@@ -54,7 +54,7 @@ fn input(w: u32, h: u32) -> Vec<Vec<u8>> {
 fn padded_config(in_w: u32, in_h: u32, out_w: u32, out_h: u32) -> ResizeConfig {
     ResizeConfig::builder(in_w, in_h, out_w, out_h)
         .filter(Filter::Robidoux)
-        .format(PixelDescriptor::RGBA8_SRGB)
+        .format(PixelFormat::RGBA8_SRGB)
         .padding(1, 5, 3, 2)
         .padding_color([0.2, 0.4, 0.6, 1.0])
         .build()

@@ -1,5 +1,5 @@
 //! Positive coverage changes opacity, not the straight color of an opaque pixel.
-use zenresize::{Filter, MaskFill, MaskSource, PixelDescriptor, ResizeConfig, StreamingResize};
+use zenresize::{Filter, MaskFill, MaskSource, PixelFormat, ResizeConfig, StreamingResize};
 
 struct Coverage(f32);
 
@@ -15,7 +15,7 @@ fn low_mask_coverage_preserves_straight_rgb() {
     for (width, output_height) in [(1, 1), (17, 2), (33, 4)] {
         for coverage in [1.0f32, 0.5, 1.0 / 255.0, 2.0 / 255.0] {
             let config = ResizeConfig::builder(width, 1, width, output_height)
-                .format(PixelDescriptor::RGBA8_SRGB)
+                .format(PixelFormat::RGBA8_SRGB)
                 .filter(Filter::Box)
                 .srgb()
                 .build();

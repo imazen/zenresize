@@ -1,11 +1,11 @@
-use zenresize::{Filter, PixelDescriptor, ResizeConfig, Resizer, StreamingResize, WorkingFormat};
+use zenresize::{Filter, PixelFormat, ResizeConfig, Resizer, StreamingResize, WorkingFormat};
 
 #[test]
 fn integer_sharpen_changes_pixels_in_both_pipelines() {
     for linear in [false, true] {
         let make = |percent| {
             let builder = ResizeConfig::builder(33, 3, 65, 5)
-                .format(PixelDescriptor::RGBX8_SRGB)
+                .format(PixelFormat::RGBX8_SRGB)
                 .filter(Filter::Mitchell)
                 .resize_sharpen(percent);
             if linear {

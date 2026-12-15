@@ -3,18 +3,21 @@
 //! Tests cover: streaming vs full-frame parity, all filter types,
 //! edge cases, stride handling, and format combinations.
 
-use zenresize::{AlphaMode, Filter, PixelDescriptor, ResizeConfig, Resizer, StreamingResize};
+use zenresize::{
+    AlphaMode, ChannelOrder, ColorSpace, Filter, PixelFormat, ResizeConfig, Resizer, SampleLayout,
+    SampleType, StreamingResize,
+};
 
 fn config_srgb(in_w: u32, in_h: u32, out_w: u32, out_h: u32) -> ResizeConfig {
     ResizeConfig::builder(in_w, in_h, out_w, out_h)
-        .format(PixelDescriptor::RGBA8_SRGB)
+        .format(PixelFormat::RGBA8_SRGB)
         .srgb()
         .build()
 }
 
 fn config_linear(in_w: u32, in_h: u32, out_w: u32, out_h: u32) -> ResizeConfig {
     ResizeConfig::builder(in_w, in_h, out_w, out_h)
-        .format(PixelDescriptor::RGBA8_SRGB)
+        .format(PixelFormat::RGBA8_SRGB)
         .linear()
         .build()
 }
@@ -51,7 +54,7 @@ fn gradient_image_3ch(w: u32, h: u32) -> Vec<u8> {
 fn streaming_collect(config: &ResizeConfig, input: &[u8]) -> Vec<u8> {
     let in_w = config.in_width as usize;
     let in_h = config.in_height as usize;
-    let channels = config.input.channels();
+    let channels = config.channels();
     let row_len = in_w * channels;
 
     let mut resizer = StreamingResize::new(config);
@@ -149,7 +152,7 @@ fn streaming_matches_fullframe_linear() {
 fn streaming_matches_fullframe_srgb_1024() {
     let config = ResizeConfig::builder(1024, 1024, 512, 512)
         .filter(Filter::Lanczos)
-        .format(PixelDescriptor::RGBA8_SRGB)
+        .format(PixelFormat::RGBA8_SRGB)
         .srgb()
         .build();
     let input = gradient_image(1024, 1024);
@@ -168,7 +171,7 @@ fn streaming_matches_fullframe_srgb_1024() {
 fn streaming_matches_fullframe_linear_1024() {
     let config = ResizeConfig::builder(1024, 1024, 512, 512)
         .filter(Filter::Lanczos)
-        .format(PixelDescriptor::RGBX8_SRGB)
+        .format(PixelFormat::RGBX8_SRGB)
         .linear()
         .build();
     let input = gradient_image(1024, 1024);
@@ -187,7 +190,7 @@ fn streaming_matches_fullframe_linear_1024() {
 fn streaming_matches_fullframe_srgb_upscale() {
     let config = ResizeConfig::builder(512, 512, 1024, 1024)
         .filter(Filter::Lanczos)
-        .format(PixelDescriptor::RGBA8_SRGB)
+        .format(PixelFormat::RGBA8_SRGB)
         .srgb()
         .build();
     let input = gradient_image(512, 512);
@@ -206,7 +209,7 @@ fn streaming_matches_fullframe_srgb_upscale() {
 fn streaming_matches_fullframe_linear_upscale() {
     let config = ResizeConfig::builder(512, 512, 1024, 1024)
         .filter(Filter::Lanczos)
-        .format(PixelDescriptor::RGBX8_SRGB)
+        .format(PixelFormat::RGBX8_SRGB)
         .linear()
         .build();
     let input = gradient_image(512, 512);
@@ -225,7 +228,7 @@ fn streaming_matches_fullframe_linear_upscale() {
 fn streaming_matches_fullframe_srgb_10x() {
     let config = ResizeConfig::builder(2000, 1500, 200, 150)
         .filter(Filter::Lanczos)
-        .format(PixelDescriptor::RGBA8_SRGB)
+        .format(PixelFormat::RGBA8_SRGB)
         .srgb()
         .build();
     let input = gradient_image(2000, 1500);
@@ -244,7 +247,7 @@ fn streaming_matches_fullframe_srgb_10x() {
 fn streaming_matches_fullframe_linear_10x() {
     let config = ResizeConfig::builder(2000, 1500, 200, 150)
         .filter(Filter::Lanczos)
-        .format(PixelDescriptor::RGBX8_SRGB)
+        .format(PixelFormat::RGBX8_SRGB)
         .linear()
         .build();
     let input = gradient_image(2000, 1500);
@@ -263,7 +266,7 @@ fn streaming_matches_fullframe_linear_10x() {
 fn streaming_matches_fullframe_f32_1024() {
     let config = ResizeConfig::builder(1024, 1024, 512, 512)
         .filter(Filter::Lanczos)
-        .format(PixelDescriptor::RGB8_SRGB)
+        .format(PixelFormat::RGB8_SRGB)
         .linear()
         .build();
     let input = gradient_image_3ch(1024, 1024);
@@ -322,7 +325,7 @@ fn all_filters_produce_valid_output() {
     for filter in &filters {
         let config = ResizeConfig::builder(32, 32, 16, 16)
             .filter(*filter)
-            .format(PixelDescriptor::RGBA8_SRGB)
+            .format(PixelFormat::RGBA8_SRGB)
             .srgb()
             .build();
 
@@ -439,7 +442,7 @@ fn resize_large_upscale() {
 #[test]
 fn resize_rgb_3ch() {
     let config = ResizeConfig::builder(20, 20, 10, 10)
-        .format(PixelDescriptor::RGB8_SRGB)
+        .format(PixelFormat::RGB8_SRGB)
         .srgb()
         .build();
 
@@ -451,7 +454,7 @@ fn resize_rgb_3ch() {
 #[test]
 fn resize_gray_1ch() {
     let config = ResizeConfig::builder(20, 20, 10, 10)
-        .format(PixelDescriptor::GRAY8_SRGB)
+        .format(PixelFormat::GRAY8_SRGB)
         .srgb()
         .build();
 
@@ -464,7 +467,7 @@ fn resize_gray_1ch() {
 fn resize_rgbx_no_premul() {
     // RGBX: 4 channels, no alpha premultiply/unpremultiply
     let config = ResizeConfig::builder(20, 20, 10, 10)
-        .format(PixelDescriptor::RGBX8_SRGB)
+        .format(PixelFormat::RGBX8_SRGB)
         .srgb()
         .build();
 
@@ -483,7 +486,11 @@ fn resize_rgbx_no_premul() {
 fn resize_premultiplied_alpha() {
     // RgbaPremul: 4 channels, already premultiplied — skip premul/unpremul
     let config = ResizeConfig::builder(20, 20, 10, 10)
-        .format(PixelDescriptor::RGBA8_SRGB.with_alpha(Some(AlphaMode::Premultiplied)))
+        .format(
+            PixelFormat::RGBA8_SRGB
+                .with_alpha(AlphaMode::Premultiplied)
+                .unwrap(),
+        )
         .srgb()
         .build();
 
@@ -511,7 +518,7 @@ fn resize_premultiplied_alpha() {
 #[test]
 fn resize_f32_constant() {
     let config = ResizeConfig::builder(20, 20, 10, 10)
-        .format(PixelDescriptor::RGBAF32_LINEAR)
+        .format(PixelFormat::RGBAF32_LINEAR)
         .linear()
         .build();
 
@@ -526,8 +533,13 @@ fn resize_f32_constant() {
 
 #[test]
 fn resize_f32_gradient() {
+    let rgbx_f32 = PixelFormat::new(
+        SampleLayout::new(SampleType::F32, ChannelOrder::Rgbx),
+        ColorSpace::LINEAR_SRGB.with_alpha(AlphaMode::Undefined),
+    )
+    .unwrap();
     let config = ResizeConfig::builder(30, 30, 15, 15)
-        .format(PixelDescriptor::RGBAF32_LINEAR.with_alpha(Some(AlphaMode::Undefined)))
+        .format(rgbx_f32)
         .linear()
         .build();
 
@@ -598,7 +610,7 @@ fn strided_input_matches_tight() {
     }
 
     let config_strided = ResizeConfig::builder(w, h, 10, 10)
-        .format(PixelDescriptor::RGBA8_SRGB)
+        .format(PixelFormat::RGBA8_SRGB)
         .srgb()
         .in_stride(padded_stride)
         .build();
@@ -648,7 +660,7 @@ fn interleaved_push_drain_produces_correct_output() {
 fn linear_i16_matches_f32_downscale() {
     let config = ResizeConfig::builder(64, 64, 32, 32)
         .filter(Filter::Lanczos)
-        .format(PixelDescriptor::RGBX8_SRGB)
+        .format(PixelFormat::RGBX8_SRGB)
         .linear()
         .build();
 
@@ -678,7 +690,7 @@ fn linear_i16_matches_f32_downscale() {
 fn linear_i16_matches_f32_upscale() {
     let config = ResizeConfig::builder(16, 16, 48, 48)
         .filter(Filter::Lanczos)
-        .format(PixelDescriptor::RGBX8_SRGB)
+        .format(PixelFormat::RGBX8_SRGB)
         .linear()
         .build();
 
@@ -718,23 +730,23 @@ fn no_catastrophic_errors_across_all_combinations() {
     ];
 
     // Path configs: (format, color_space_fn, label)
-    let path_configs: Vec<(PixelDescriptor, bool, &str)> = vec![
-        (PixelDescriptor::RGBX8_SRGB, false, "srgb-noalpha"),
-        (PixelDescriptor::RGBA8_SRGB, false, "srgb-alpha"),
-        (PixelDescriptor::RGBX8_SRGB, true, "linear-noalpha"),
-        (PixelDescriptor::RGBA8_SRGB, true, "linear-alpha"),
+    let path_configs: Vec<(PixelFormat, bool, &str)> = vec![
+        (PixelFormat::RGBX8_SRGB, false, "srgb-noalpha"),
+        (PixelFormat::RGBA8_SRGB, false, "srgb-alpha"),
+        (PixelFormat::RGBX8_SRGB, true, "linear-noalpha"),
+        (PixelFormat::RGBA8_SRGB, true, "linear-alpha"),
     ];
 
     let mut failures: Vec<String> = Vec::new();
 
     for &filter in Filter::all() {
         for &(in_size, out_size, scale_name) in scales {
-            for &(format, linearize, path_name) in &path_configs {
+            for (format, linearize, path_name) in &path_configs {
                 let config = {
                     let mut b = ResizeConfig::builder(in_size, in_size, out_size, out_size)
                         .filter(filter)
-                        .format(format);
-                    if linearize {
+                        .format(format.clone());
+                    if *linearize {
                         b = b.linear();
                     } else {
                         b = b.srgb();
@@ -808,7 +820,7 @@ fn bgra_preserves_channel_order() {
 
     // Same config as RGBA8_SRGB — pipeline doesn't care about channel names
     let config = ResizeConfig::builder(w, h, 10, 10)
-        .format(PixelDescriptor::RGBA8_SRGB)
+        .format(PixelFormat::RGBA8_SRGB)
         .srgb()
         .build();
 
@@ -839,7 +851,7 @@ fn bgrx_as_4ch_no_alpha() {
     }
 
     let config = ResizeConfig::builder(w, h, 10, 10)
-        .format(PixelDescriptor::RGBX8_SRGB)
+        .format(PixelFormat::RGBX8_SRGB)
         .srgb()
         .build();
 
@@ -871,7 +883,7 @@ fn bgra_linear_preserves_order() {
     }
 
     let config = ResizeConfig::builder(w, h, 10, 10)
-        .format(PixelDescriptor::RGBA8_SRGB)
+        .format(PixelFormat::RGBA8_SRGB)
         .linear() // linear-light processing
         .build();
 
@@ -896,7 +908,7 @@ fn identity_resize_no_blur_is_bit_identical() {
     let input = gradient_image(w, h);
 
     let config = ResizeConfig::builder(w, h, w, h)
-        .format(PixelDescriptor::RGBA8_SRGB)
+        .format(PixelFormat::RGBA8_SRGB)
         .srgb()
         .build();
 
@@ -911,7 +923,7 @@ fn identity_resize_linear_no_blur_max_diff_1() {
     let input = gradient_image(w, h);
 
     let config = ResizeConfig::builder(w, h, w, h)
-        .format(PixelDescriptor::RGBA8_SRGB)
+        .format(PixelFormat::RGBA8_SRGB)
         .linear()
         .build();
 
@@ -947,7 +959,7 @@ fn blur_reduces_high_frequency_content() {
     }
 
     let config = ResizeConfig::builder(w, h, w, h)
-        .format(PixelDescriptor::RGBA8_SRGB)
+        .format(PixelFormat::RGBA8_SRGB)
         .srgb()
         .post_blur(1.5)
         .build();
@@ -978,7 +990,7 @@ fn blur_uniform_image_stays_uniform() {
     let input = vec![128u8; w as usize * h as usize * 4];
 
     let config = ResizeConfig::builder(w, h, w, h)
-        .format(PixelDescriptor::RGBA8_SRGB)
+        .format(PixelFormat::RGBA8_SRGB)
         .srgb()
         .post_blur(2.0)
         .build();
@@ -1017,7 +1029,7 @@ fn blur_f32_reduces_variance() {
     }
 
     let config = ResizeConfig::builder(w, h, w, h)
-        .format(PixelDescriptor::RGBAF32_LINEAR)
+        .format(PixelFormat::RGBAF32_LINEAR)
         .post_blur(1.0)
         .build();
 

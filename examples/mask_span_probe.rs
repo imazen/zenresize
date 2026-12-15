@@ -1,6 +1,6 @@
 //! Compare optimized rounded-rectangle spans with the full-row mask contract.
 use zenresize::{
-    Filter, MaskFill, MaskSource, PixelDescriptor, ResizeConfig, RoundedRectMask, StreamingResize,
+    Filter, MaskFill, MaskSource, PixelFormat, ResizeConfig, RoundedRectMask, StreamingResize,
 };
 
 struct FullRow(RoundedRectMask);
@@ -13,7 +13,7 @@ impl MaskSource for FullRow {
 
 fn render(mask: impl MaskSource + Send + 'static, width: u32, height: u32) -> Vec<u8> {
     let config = ResizeConfig::builder(width, height, width, height)
-        .format(PixelDescriptor::RGBA8_SRGB)
+        .format(PixelFormat::RGBA8_SRGB)
         .filter(Filter::Box)
         .srgb()
         .build();

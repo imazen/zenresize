@@ -132,11 +132,11 @@ macro_rules! resize_ops {
                 pad: usize,
             ) -> z::ResizeConfig {
                 let desc = match format {
-                    Format::Rgb8Linear | Format::Rgb8Srgb => z::PixelDescriptor::RGB8_SRGB,
-                    Format::Rgb16Linear => z::PixelDescriptor::RGB16_SRGB,
-                    Format::RgbF32Linear => z::PixelDescriptor::RGBF32_LINEAR,
-                    Format::Rgba8Srgb | Format::Rgba8Linear => z::PixelDescriptor::RGBA8_SRGB,
-                    Format::Rgbx8Linear => z::PixelDescriptor::RGBX8_SRGB,
+                    Format::Rgb8Linear | Format::Rgb8Srgb => z::PixelFormat::RGB8_SRGB,
+                    Format::Rgb16Linear => z::PixelFormat::RGB16_SRGB,
+                    Format::RgbF32Linear => z::PixelFormat::RGBF32_LINEAR,
+                    Format::Rgba8Srgb | Format::Rgba8Linear => z::PixelFormat::RGBA8_SRGB,
+                    Format::Rgbx8Linear => z::PixelFormat::RGBX8_SRGB,
                 };
                 let mut b = z::ResizeConfig::builder(in_w, in_h, out_w, out_h)
                     .filter(z::Filter::Lanczos)
@@ -160,9 +160,9 @@ macro_rules! resize_ops {
                 out_h: u32,
             ) -> z::ResizeConfig {
                 let desc = if channels == 4 {
-                    z::PixelDescriptor::RGBAF32_LINEAR
+                    z::PixelFormat::RGBAF32_LINEAR
                 } else {
-                    z::PixelDescriptor::RGBF32_LINEAR
+                    z::PixelFormat::RGBF32_LINEAR
                 };
                 z::ResizeConfig::builder(in_w, in_h, out_w, out_h)
                     .filter(z::Filter::Lanczos)

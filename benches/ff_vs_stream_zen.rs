@@ -28,7 +28,7 @@ fn fullframe_resize(config: &zenresize::ResizeConfig, input: &[u8]) -> Vec<u8> {
 
 fn streaming_resize(config: &zenresize::ResizeConfig, input: &[u8]) -> Vec<u8> {
     let in_w = config.in_width as usize;
-    let channels = config.input.channels();
+    let channels = config.channels();
     let row_len = in_w * channels;
     let in_h = config.in_height as usize;
     let mut resizer = zenresize::StreamingResize::new(config);
@@ -50,7 +50,7 @@ fn streaming_resize(config: &zenresize::ResizeConfig, input: &[u8]) -> Vec<u8> {
 }
 
 fn hfirst_resize(config: &zenresize::ResizeConfig, input: &[u8]) -> Vec<u8> {
-    let ch = config.input.channels();
+    let ch = config.channels();
     if ch == 4 {
         zenresize::resize_hfirst_streaming(config, input).expect("hfirst streaming failed")
     } else {
@@ -79,7 +79,7 @@ fn scenarios() -> Vec<Scenario> {
                    out_h,
                    build: fn(u32, u32, u32, u32) -> zenresize::ResizeConfig| {
         let config = build(in_w, in_h, out_w, out_h);
-        let channels = config.input.channels();
+        let channels = config.channels();
         let input = make_gradient(in_w, in_h, channels);
         out.push(Scenario {
             label,
@@ -95,28 +95,28 @@ fn scenarios() -> Vec<Scenario> {
     fn srgb4(iw: u32, ih: u32, ow: u32, oh: u32) -> zenresize::ResizeConfig {
         zenresize::ResizeConfig::builder(iw, ih, ow, oh)
             .filter(zenresize::Filter::Lanczos)
-            .format(zenresize::PixelDescriptor::RGBA8_SRGB)
+            .format(zenresize::PixelFormat::RGBA8_SRGB)
             .srgb()
             .build()
     }
     fn linear4(iw: u32, ih: u32, ow: u32, oh: u32) -> zenresize::ResizeConfig {
         zenresize::ResizeConfig::builder(iw, ih, ow, oh)
             .filter(zenresize::Filter::Lanczos)
-            .format(zenresize::PixelDescriptor::RGBX8_SRGB)
+            .format(zenresize::PixelFormat::RGBX8_SRGB)
             .linear()
             .build()
     }
     fn f32_3ch(iw: u32, ih: u32, ow: u32, oh: u32) -> zenresize::ResizeConfig {
         zenresize::ResizeConfig::builder(iw, ih, ow, oh)
             .filter(zenresize::Filter::Lanczos)
-            .format(zenresize::PixelDescriptor::RGB8_SRGB)
+            .format(zenresize::PixelFormat::RGB8_SRGB)
             .linear()
             .build()
     }
     fn alpha4(iw: u32, ih: u32, ow: u32, oh: u32) -> zenresize::ResizeConfig {
         zenresize::ResizeConfig::builder(iw, ih, ow, oh)
             .filter(zenresize::Filter::Lanczos)
-            .format(zenresize::PixelDescriptor::RGBA8_SRGB)
+            .format(zenresize::PixelFormat::RGBA8_SRGB)
             .linear()
             .build()
     }

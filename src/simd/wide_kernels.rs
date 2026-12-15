@@ -62,9 +62,9 @@ fn filter_h_4ch<T: magetypes::simd::backends::F32x4Backend>(
     for (out_x, out_px) in out_pixels[..weights.len()].iter_mut().enumerate() {
         let left = weights.left[out_x] as usize;
         let w = weights.weights(out_x);
-        let mut acc = f32x4::zero(token);
+        let mut acc = f32x4::zero_t(token);
         for (t, &weight) in w.iter().enumerate() {
-            acc += f32x4::from_array(token, in_pixels[left + t]) * f32x4::splat(token, weight);
+            acc += f32x4::from_array_t(token, in_pixels[left + t]) * f32x4::splat_t(token, weight);
         }
         *out_px = acc.to_array();
     }
@@ -136,27 +136,27 @@ pub(super) fn filter_v_row_f32_impl(
 
     for (ci, out_chunk) in out_chunks32.iter_mut().enumerate() {
         let base = ci * 32;
-        let mut acc0 = f32x4::zero(token);
-        let mut acc1 = f32x4::zero(token);
-        let mut acc2 = f32x4::zero(token);
-        let mut acc3 = f32x4::zero(token);
-        let mut acc4 = f32x4::zero(token);
-        let mut acc5 = f32x4::zero(token);
-        let mut acc6 = f32x4::zero(token);
-        let mut acc7 = f32x4::zero(token);
+        let mut acc0 = f32x4::zero_t(token);
+        let mut acc1 = f32x4::zero_t(token);
+        let mut acc2 = f32x4::zero_t(token);
+        let mut acc3 = f32x4::zero_t(token);
+        let mut acc4 = f32x4::zero_t(token);
+        let mut acc5 = f32x4::zero_t(token);
+        let mut acc6 = f32x4::zero_t(token);
+        let mut acc7 = f32x4::zero_t(token);
 
         for (row, &weight) in rows.iter().zip(weights.iter()) {
-            let wv = f32x4::splat(token, weight);
+            let wv = f32x4::splat_t(token, weight);
             let (row_chunks, _) = row.as_chunks::<4>();
             let ri = base / 4;
-            acc0 += f32x4::from_array(token, row_chunks[ri]) * wv;
-            acc1 += f32x4::from_array(token, row_chunks[ri + 1]) * wv;
-            acc2 += f32x4::from_array(token, row_chunks[ri + 2]) * wv;
-            acc3 += f32x4::from_array(token, row_chunks[ri + 3]) * wv;
-            acc4 += f32x4::from_array(token, row_chunks[ri + 4]) * wv;
-            acc5 += f32x4::from_array(token, row_chunks[ri + 5]) * wv;
-            acc6 += f32x4::from_array(token, row_chunks[ri + 6]) * wv;
-            acc7 += f32x4::from_array(token, row_chunks[ri + 7]) * wv;
+            acc0 += f32x4::from_array_t(token, row_chunks[ri]) * wv;
+            acc1 += f32x4::from_array_t(token, row_chunks[ri + 1]) * wv;
+            acc2 += f32x4::from_array_t(token, row_chunks[ri + 2]) * wv;
+            acc3 += f32x4::from_array_t(token, row_chunks[ri + 3]) * wv;
+            acc4 += f32x4::from_array_t(token, row_chunks[ri + 4]) * wv;
+            acc5 += f32x4::from_array_t(token, row_chunks[ri + 5]) * wv;
+            acc6 += f32x4::from_array_t(token, row_chunks[ri + 6]) * wv;
+            acc7 += f32x4::from_array_t(token, row_chunks[ri + 7]) * wv;
         }
 
         out_chunk[0..4].copy_from_slice(&acc0.to_array());
@@ -175,10 +175,10 @@ pub(super) fn filter_v_row_f32_impl(
 
     for (ci, out_chunk) in rem_chunks4.iter_mut().enumerate() {
         let ri = (base32 / 4) + ci;
-        let mut acc = f32x4::zero(token);
+        let mut acc = f32x4::zero_t(token);
         for (row, &weight) in rows.iter().zip(weights.iter()) {
             let (row_chunks, _) = row.as_chunks::<4>();
-            acc += f32x4::from_array(token, row_chunks[ri]) * f32x4::splat(token, weight);
+            acc += f32x4::from_array_t(token, row_chunks[ri]) * f32x4::splat_t(token, weight);
         }
         *out_chunk = acc.to_array();
     }
@@ -204,16 +204,16 @@ pub(super) fn u8_to_f32_row_impl(token: Token, input: &[u8], output: &mut [f32])
     type i32x4<U> = GenericI32x4<U>;
 
     debug_assert_eq!(input.len(), output.len());
-    let scale = f32x4::splat(token, 1.0 / 255.0);
+    let scale = f32x4::splat_t(token, 1.0 / 255.0);
     let (in_chunks, in_tail) = input.as_chunks::<4>();
     let (out_chunks, out_tail) = output.as_chunks_mut::<4>();
 
     for (inp, out) in in_chunks.iter().zip(out_chunks.iter_mut()) {
-        let iv = i32x4::from_array(
+        let iv = i32x4::from_array_t(
             token,
             [inp[0] as i32, inp[1] as i32, inp[2] as i32, inp[3] as i32],
         );
-        let fv = f32x4::from_i32(token, iv) * scale;
+        let fv = f32x4::from_i32_t(token, iv) * scale;
         *out = fv.to_array();
     }
 
@@ -230,15 +230,15 @@ pub(super) fn f32_to_u8_row_impl(token: Token, input: &[f32], output: &mut [u8])
     type f32x4<U> = GenericF32x4<U>;
 
     debug_assert_eq!(input.len(), output.len());
-    let scale = f32x4::splat(token, 255.0);
-    let half = f32x4::splat(token, 0.5);
-    let zero = f32x4::zero(token);
-    let max = f32x4::splat(token, 255.0);
+    let scale = f32x4::splat_t(token, 255.0);
+    let half = f32x4::splat_t(token, 0.5);
+    let zero = f32x4::zero_t(token);
+    let max = f32x4::splat_t(token, 255.0);
     let (in_chunks, in_tail) = input.as_chunks::<4>();
     let (out_chunks, out_tail) = output.as_chunks_mut::<4>();
 
     for (inp, out) in in_chunks.iter().zip(out_chunks.iter_mut()) {
-        let fv = f32x4::from_array(token, *inp);
+        let fv = f32x4::from_array_t(token, *inp);
         // Match scalar: (v * 255.0 + 0.5).clamp(0.0, 255.0) as u8
         let scaled = fv * scale + half;
         let clamped = scaled.max(zero).min(max);
@@ -302,7 +302,7 @@ fn load_u8x4_as_i32x4<T: magetypes::simd::backends::I32x4Backend>(
         slice[offset + 3],
     ];
     let word = u32::from_le_bytes(bytes);
-    GenericI32x4::from_array(
+    GenericI32x4::from_array_t(
         token,
         [
             (word & 0xFF) as i32,
@@ -323,7 +323,7 @@ fn load_i16x4_as_i32x4<T: magetypes::simd::backends::I32x4Backend>(
     slice: &[i16],
     offset: usize,
 ) -> GenericI32x4<T> {
-    GenericI32x4::from_array(
+    GenericI32x4::from_array_t(
         token,
         [
             slice[offset] as i32,
@@ -385,14 +385,14 @@ fn filter_h_u8_i16_4ch<T: magetypes::simd::backends::I32x4Backend>(
         return;
     }
 
-    let half = i32x4::splat(token, 1 << (I16_PRECISION - 1));
-    let zero = i32x4::splat(token, 0);
-    let max = i32x4::splat(token, 255);
+    let half = i32x4::splat_t(token, 1 << (I16_PRECISION - 1));
+    let zero = i32x4::splat_t(token, 0);
+    let max = i32x4::splat_t(token, 255);
 
     for out_x in 0..weights.len() {
         let left = weights.left[out_x] as usize;
         let w = weights.weights_padded(out_x);
-        let mut acc = i32x4::zero(token);
+        let mut acc = i32x4::zero_t(token);
 
         for (t, &wt) in w[..max_taps].iter().enumerate() {
             let off = (left + t) * 4;
@@ -484,12 +484,12 @@ fn filter_h_u8_to_i16_4ch<T: magetypes::simd::backends::I32x4Backend>(
         return;
     }
 
-    let half = i32x4::splat(token, 1 << (I16_PRECISION - 1));
+    let half = i32x4::splat_t(token, 1 << (I16_PRECISION - 1));
 
     for out_x in 0..weights.len() {
         let left = weights.left[out_x] as usize;
         let w = weights.weights_padded(out_x);
-        let mut acc = i32x4::zero(token);
+        let mut acc = i32x4::zero_t(token);
 
         for (t, &wt) in w[..max_taps].iter().enumerate() {
             let off = (left + t) * 4;
@@ -615,9 +615,9 @@ fn pack_i32x4_to_u8_16<T: magetypes::simd::backends::I32x4Backend>(
     acc: &[GenericI32x4<T>; 4],
     out: &mut [u8],
 ) {
-    let half = GenericI32x4::splat(token, 1 << (I16_PRECISION - 1));
-    let zero = GenericI32x4::splat(token, 0);
-    let max = GenericI32x4::splat(token, 255);
+    let half = GenericI32x4::splat_t(token, 1 << (I16_PRECISION - 1));
+    let zero = GenericI32x4::splat_t(token, 0);
+    let max = GenericI32x4::splat_t(token, 255);
 
     for (i, a) in acc.iter().enumerate() {
         let rounded = (*a + half).shr_arithmetic_const::<{ I16_PRECISION }>();
@@ -665,16 +665,16 @@ pub(super) fn filter_v_all_u8_i16_impl(
             for chunk_idx in 0..chunks16 {
                 let x = chunk_idx * 16;
                 let mut acc_a = [
-                    GenericI32x4::zero(token),
-                    GenericI32x4::zero(token),
-                    GenericI32x4::zero(token),
-                    GenericI32x4::zero(token),
+                    GenericI32x4::zero_t(token),
+                    GenericI32x4::zero_t(token),
+                    GenericI32x4::zero_t(token),
+                    GenericI32x4::zero_t(token),
                 ];
                 let mut acc_b = [
-                    GenericI32x4::zero(token),
-                    GenericI32x4::zero(token),
-                    GenericI32x4::zero(token),
-                    GenericI32x4::zero(token),
+                    GenericI32x4::zero_t(token),
+                    GenericI32x4::zero_t(token),
+                    GenericI32x4::zero_t(token),
+                    GenericI32x4::zero_t(token),
                 ];
 
                 v_filter_chunk_16(
@@ -733,10 +733,10 @@ pub(super) fn filter_v_all_u8_i16_impl(
             for chunk_idx in 0..chunks16 {
                 let x = chunk_idx * 16;
                 let mut acc = [
-                    GenericI32x4::zero(token),
-                    GenericI32x4::zero(token),
-                    GenericI32x4::zero(token),
-                    GenericI32x4::zero(token),
+                    GenericI32x4::zero_t(token),
+                    GenericI32x4::zero_t(token),
+                    GenericI32x4::zero_t(token),
+                    GenericI32x4::zero_t(token),
                 ];
 
                 v_filter_chunk_16(
@@ -811,16 +811,16 @@ pub(super) fn filter_v_all_u8_i16_tiled_impl(
                 for chunk_idx in tile_ci..tile_ci_end {
                     let x = chunk_idx * 16;
                     let mut acc_a = [
-                        GenericI32x4::zero(token),
-                        GenericI32x4::zero(token),
-                        GenericI32x4::zero(token),
-                        GenericI32x4::zero(token),
+                        GenericI32x4::zero_t(token),
+                        GenericI32x4::zero_t(token),
+                        GenericI32x4::zero_t(token),
+                        GenericI32x4::zero_t(token),
                     ];
                     let mut acc_b = [
-                        GenericI32x4::zero(token),
-                        GenericI32x4::zero(token),
-                        GenericI32x4::zero(token),
-                        GenericI32x4::zero(token),
+                        GenericI32x4::zero_t(token),
+                        GenericI32x4::zero_t(token),
+                        GenericI32x4::zero_t(token),
+                        GenericI32x4::zero_t(token),
                     ];
 
                     v_filter_chunk_16(
@@ -864,10 +864,10 @@ pub(super) fn filter_v_all_u8_i16_tiled_impl(
                 for chunk_idx in tile_ci..tile_ci_end {
                     let x = chunk_idx * 16;
                     let mut acc = [
-                        GenericI32x4::zero(token),
-                        GenericI32x4::zero(token),
-                        GenericI32x4::zero(token),
-                        GenericI32x4::zero(token),
+                        GenericI32x4::zero_t(token),
+                        GenericI32x4::zero_t(token),
+                        GenericI32x4::zero_t(token),
+                        GenericI32x4::zero_t(token),
                     ];
 
                     v_filter_chunk_16(
@@ -977,17 +977,17 @@ fn filter_h_i16_i16_4ch<T: magetypes::simd::backends::I32x4Backend>(
     #[allow(non_camel_case_types)]
     type i32x4<U> = GenericI32x4<U>;
 
-    let half = i32x4::splat(token, 1 << (I16_PRECISION - 1));
+    let half = i32x4::splat_t(token, 1 << (I16_PRECISION - 1));
     let max_taps = weights.max_taps;
 
     for out_x in 0..weights.len() {
         let left = weights.left[out_x] as usize;
         let w = weights.weights_padded(out_x);
-        let mut acc = i32x4::zero(token);
+        let mut acc = i32x4::zero_t(token);
 
         for (t, &wt) in w[..max_taps].iter().enumerate() {
             let off = (left + t) * 4;
-            let pixel = i32x4::from_array(
+            let pixel = i32x4::from_array_t(
                 token,
                 [
                     input[off] as i32,
@@ -1070,8 +1070,8 @@ pub(super) fn filter_v_all_i16_i16_impl(
 
             for chunk_idx in 0..chunks4 {
                 let x = chunk_idx * 4;
-                let mut acc_a = i32x4::zero(token);
-                let mut acc_b = i32x4::zero(token);
+                let mut acc_a = i32x4::zero_t(token);
+                let mut acc_b = i32x4::zero_t(token);
 
                 for t in 0..tap_count {
                     let in_y_idx = (left + t as i32).clamp(0, in_h_i32) as usize;
@@ -1081,7 +1081,7 @@ pub(super) fn filter_v_all_i16_i16_impl(
                     acc_b += src * w_b[t] as i32;
                 }
 
-                let half = i32x4::splat(token, 1 << (I16_PRECISION - 1));
+                let half = i32x4::splat_t(token, 1 << (I16_PRECISION - 1));
 
                 let ca = ((acc_a + half).shr_arithmetic_const::<{ I16_PRECISION }>()).to_array();
                 output[out_start_a + x] = ca[0] as i16;
@@ -1116,7 +1116,7 @@ pub(super) fn filter_v_all_i16_i16_impl(
 
             for chunk_idx in 0..chunks4 {
                 let x = chunk_idx * 4;
-                let mut acc = i32x4::zero(token);
+                let mut acc = i32x4::zero_t(token);
 
                 for (t, &weight) in w_a[..tap_count].iter().enumerate() {
                     let in_y_idx = (left + t as i32).clamp(0, in_h_i32) as usize;
@@ -1125,7 +1125,7 @@ pub(super) fn filter_v_all_i16_i16_impl(
                     acc += src * weight as i32;
                 }
 
-                let half = i32x4::splat(token, 1 << (I16_PRECISION - 1));
+                let half = i32x4::splat_t(token, 1 << (I16_PRECISION - 1));
                 let shifted = (acc + half).shr_arithmetic_const::<{ I16_PRECISION }>();
                 let arr = shifted.to_array();
                 output[out_start + x] = arr[0] as i16;
@@ -1211,9 +1211,9 @@ pub(super) fn filter_v_row_u8_i16_impl(
     let width = output.len();
     debug_assert_eq!(rows.len(), weights.len());
 
-    let half = i32x4::splat(token, 1 << (I16_PRECISION - 1));
-    let zero = i32x4::splat(token, 0);
-    let max = i32x4::splat(token, 255);
+    let half = i32x4::splat_t(token, 1 << (I16_PRECISION - 1));
+    let zero = i32x4::splat_t(token, 0);
+    let max = i32x4::splat_t(token, 255);
 
     // Process 4 bytes at a time via i32x4
     let chunks4 = width / 4;
@@ -1221,7 +1221,7 @@ pub(super) fn filter_v_row_u8_i16_impl(
 
     for chunk_idx in 0..chunks4 {
         let x = chunk_idx * 4;
-        let mut acc = i32x4::zero(token);
+        let mut acc = i32x4::zero_t(token);
 
         for (row, &weight) in rows.iter().zip(weights.iter()) {
             let pixel = load_u8x4_as_i32x4(token, row, x);
@@ -1325,9 +1325,10 @@ pub(super) fn filter_h_row_f32_to_f16_impl(
         for (out_x, out_px) in out_pixels[..out_width].iter_mut().enumerate() {
             let left = weights.left[out_x] as usize;
             let w = weights.weights(out_x);
-            let mut acc = f32x4::zero(token);
+            let mut acc = f32x4::zero_t(token);
             for (t, &weight) in w.iter().enumerate() {
-                acc += f32x4::from_array(token, in_pixels[left + t]) * f32x4::splat(token, weight);
+                acc +=
+                    f32x4::from_array_t(token, in_pixels[left + t]) * f32x4::splat_t(token, weight);
             }
             let packed = acc.to_f16().to_array();
             *out_px = [
@@ -1343,7 +1344,7 @@ pub(super) fn filter_h_row_f32_to_f16_impl(
     let chunks = total / 4;
     for ch in 0..chunks {
         let i = ch * 4;
-        let accs = GenericF32x4::from_array(
+        let accs = GenericF32x4::from_array_t(
             token,
             [acc_at(i), acc_at(i + 1), acc_at(i + 2), acc_at(i + 3)],
         );
@@ -1386,11 +1387,11 @@ pub(super) fn filter_v_row_f16_impl(
     let chunks = width / 4;
     for (row, &weight) in rows.iter().zip(weights.iter()) {
         debug_assert!(row.len() >= width);
-        let wv = GenericF32x4::splat(token, weight);
+        let wv = GenericF32x4::splat_t(token, weight);
         for c in 0..chunks {
             let x = c * 4;
             // Load 4 f16 bit patterns zero-extended into i32 lanes, decode.
-            let bits = GenericI32x4::from_array(
+            let bits = GenericI32x4::from_array_t(
                 token,
                 [
                     row[x] as i32,
@@ -1400,7 +1401,7 @@ pub(super) fn filter_v_row_f16_impl(
                 ],
             );
             let vals = bits.f16_to_f32();
-            let acc = GenericF32x4::from_slice(token, &output[x..x + 4]);
+            let acc = GenericF32x4::from_slice_t(token, &output[x..x + 4]);
             // Non-fused: (v * weight) then add, matching `output[x] += v * w`.
             let out = acc + (vals * wv);
             let mut tmp = [0.0f32; 4];
@@ -1440,11 +1441,11 @@ pub(super) fn filter_v_all_f16_impl(
 
         for c in 0..chunks {
             let x = c * 4;
-            let mut acc = GenericF32x4::zero(token);
+            let mut acc = GenericF32x4::zero_t(token);
             for (t, &weight) in w[..tap_count].iter().enumerate() {
                 let in_y = (left + t as i32).clamp(0, in_h as i32 - 1) as usize;
                 let base = in_y * h_row_len + x;
-                let bits = GenericI32x4::from_array(
+                let bits = GenericI32x4::from_array_t(
                     token,
                     [
                         intermediate[base] as i32,
@@ -1454,7 +1455,7 @@ pub(super) fn filter_v_all_f16_impl(
                     ],
                 );
                 let vals = bits.f16_to_f32();
-                let wv = GenericF32x4::splat(token, weight);
+                let wv = GenericF32x4::splat_t(token, weight);
                 // Non-fused multiply then add, matching the scalar `acc += v*w`
                 // (magetypes' `AddAssign` is `*self = *self + rhs`, same op).
                 acc += vals * wv;
@@ -1491,7 +1492,7 @@ pub(super) fn filter_v_row_i16_impl(
     let width = output.len();
     debug_assert_eq!(rows.len(), weights.len());
 
-    let half = i32x4::splat(token, 1 << (I16_PRECISION - 1));
+    let half = i32x4::splat_t(token, 1 << (I16_PRECISION - 1));
 
     // Process 4 i16 values at a time via i32x4
     let chunks4 = width / 4;
@@ -1499,7 +1500,7 @@ pub(super) fn filter_v_row_i16_impl(
 
     for chunk_idx in 0..chunks4 {
         let x = chunk_idx * 4;
-        let mut acc = i32x4::zero(token);
+        let mut acc = i32x4::zero_t(token);
 
         for (row, &weight) in rows.iter().zip(weights.iter()) {
             let src = load_i16x4_as_i32x4(token, row, x);

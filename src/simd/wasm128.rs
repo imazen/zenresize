@@ -1185,52 +1185,76 @@ macro_rules! tf_wasm {
                 row,
                 channels,
                 has_alpha,
-                |t, v: f32x4<Wasm128Token>| f32x4::from_array(t, $rite_fn(t, v.to_array())),
+                |t, v: f32x4<Wasm128Token>| f32x4::from_array_t(t, $rite_fn(v.to_array())),
                 $scalar_fn,
             );
         }
     };
 }
 
-tf_wasm!(
+macro_rules! srgb_wasm {
+    ($name:ident, $rite_fn:path, $scalar_fn:path, $ext_slice:path) => {
+        #[archmage::arcane]
+        pub(crate) fn $name(
+            _token: Wasm128Token,
+            row: &mut [f32],
+            channels: usize,
+            has_alpha: bool,
+        ) {
+            super::tf_portable::srgb_row_inplace(
+                _token,
+                row,
+                channels,
+                has_alpha,
+                |t, v: f32x4<Wasm128Token>| f32x4::from_array_t(t, $rite_fn(v.to_array())),
+                $scalar_fn,
+                $ext_slice,
+            );
+        }
+    };
+}
+
+srgb_wasm!(
     srgb_to_linear_row_wasm128,
-    linear_srgb::tokens::x4::tf_srgb_to_linear_wasm128,
-    linear_srgb::tf::srgb_to_linear
+    linear_srgb::target_features::x4::srgb_to_linear_wasm128,
+    linear_srgb::default::srgb_to_linear,
+    linear_srgb::default::srgb_to_linear_extended_slice
 );
-tf_wasm!(
+srgb_wasm!(
     srgb_from_linear_row_wasm128,
-    linear_srgb::tokens::x4::tf_linear_to_srgb_wasm128,
-    linear_srgb::tf::linear_to_srgb
+    linear_srgb::target_features::x4::linear_to_srgb_wasm128,
+    linear_srgb::default::linear_to_srgb,
+    linear_srgb::default::linear_to_srgb_extended_slice
 );
 tf_wasm!(
     bt709_to_linear_row_wasm128,
-    linear_srgb::tokens::x4::bt709_to_linear_wasm128,
-    linear_srgb::tf::bt709_to_linear
+    linear_srgb::target_features::x4::bt709_to_linear_wasm128,
+    linear_srgb::default::bt709_to_linear
 );
 tf_wasm!(
     bt709_from_linear_row_wasm128,
-    linear_srgb::tokens::x4::linear_to_bt709_wasm128,
-    linear_srgb::tf::linear_to_bt709
+    linear_srgb::target_features::x4::linear_to_bt709_wasm128,
+    linear_srgb::default::linear_to_bt709
 );
 tf_wasm!(
     pq_to_linear_row_wasm128,
-    linear_srgb::tokens::x4::pq_to_linear_wasm128,
-    linear_srgb::tf::pq_to_linear
+    linear_srgb::target_features::x4::pq_to_linear_wasm128,
+    linear_srgb::default::pq_to_linear
 );
 tf_wasm!(
     pq_from_linear_row_wasm128,
-    linear_srgb::tokens::x4::linear_to_pq_wasm128,
-    linear_srgb::tf::linear_to_pq
+    linear_srgb::target_features::x4::linear_to_pq_wasm128,
+    linear_srgb::default::linear_to_pq
 );
 tf_wasm!(
     hlg_to_linear_row_wasm128,
-    linear_srgb::tokens::x4::hlg_to_linear_wasm128,
-    linear_srgb::tf::hlg_to_linear
+    linear_srgb::target_features::x4::hlg_to_linear_wasm128,
+    linear_srgb::default::hlg_to_linear
 );
 tf_wasm!(
     hlg_from_linear_row_wasm128,
-    linear_srgb::tokens::x4::linear_to_hlg_wasm128,
-    linear_srgb::tf::linear_to_hlg
+    linear_srgb::target_features::x4::linear_to_hlg_wasm128,
+    linear_srgb::default::linear_to_hlg
 );
 
 #[archmage::arcane]

@@ -28,8 +28,9 @@ fn main() {
     let config_f32 = zenresize::ResizeConfig::builder(w, h, out_w, out_h)
         .filter(zenresize::Filter::Lanczos)
         .format(
-            zenresize::PixelDescriptor::RGBAF32_LINEAR
-                .with_alpha(Some(zenresize::AlphaMode::Undefined)),
+            zenresize::PixelFormat::RGBAF32_LINEAR
+                .with_alpha(zenresize::AlphaMode::Opaque)
+                .unwrap(),
         )
         .build();
     let zen_f32 = zenresize::Resizer::new(&config_f32).resize_f32(&f32_rgba);
@@ -37,7 +38,7 @@ fn main() {
     // === zenresize linear u8→u8 ===
     let config_linear = zenresize::ResizeConfig::builder(w, h, out_w, out_h)
         .filter(zenresize::Filter::Lanczos)
-        .format(zenresize::PixelDescriptor::RGBX8_SRGB)
+        .format(zenresize::PixelFormat::RGBX8_SRGB)
         .linear()
         .build();
     let zen_linear_u8 = zenresize::Resizer::new(&config_linear).resize(&rgba);
@@ -45,7 +46,7 @@ fn main() {
     // === zenresize sRGB u8→u8 ===
     let config_srgb = zenresize::ResizeConfig::builder(w, h, out_w, out_h)
         .filter(zenresize::Filter::Lanczos)
-        .format(zenresize::PixelDescriptor::RGBX8_SRGB)
+        .format(zenresize::PixelFormat::RGBX8_SRGB)
         .srgb()
         .build();
     let zen_srgb_u8 = zenresize::Resizer::new(&config_srgb).resize(&rgba);

@@ -21,7 +21,7 @@
 //! other targets the counters compile to nothing and the same resize loop
 //! still runs.
 
-use zenresize::{Filter, PixelDescriptor, ResizeConfig, Resizer, StreamingResize};
+use zenresize::{Filter, PixelFormat, ResizeConfig, Resizer, StreamingResize};
 
 /// `coz::progress!` on Linux; a no-op where the coz dev-dependency is absent.
 #[cfg(target_os = "linux")]
@@ -105,25 +105,25 @@ fn main() {
     // I16Srgb: 4ch sRGB, identity transfer, 5x downscale (tap guard < 50).
     let cfg_srgb = ResizeConfig::builder(4000, 3000, 800, 600)
         .filter(Filter::Lanczos)
-        .format(PixelDescriptor::RGBA8_SRGB)
+        .format(PixelFormat::RGBA8_SRGB)
         .srgb()
         .build();
     // I16Linear: 4ch Rgbx, sRGB->linear, 2x downscale (tap guard <= 14).
     let cfg_linear = ResizeConfig::builder(2000, 1500, 1000, 750)
         .filter(Filter::Lanczos)
-        .format(PixelDescriptor::RGBX8_SRGB)
+        .format(PixelFormat::RGBX8_SRGB)
         .linear()
         .build();
     // F32: 3ch forces the f32 path.
     let cfg_f32 = ResizeConfig::builder(2000, 1500, 1000, 750)
         .filter(Filter::Lanczos)
-        .format(PixelDescriptor::RGB8_SRGB)
+        .format(PixelFormat::RGB8_SRGB)
         .linear()
         .build();
     // Fullframe for the H-first pipeline.
     let cfg_ff = ResizeConfig::builder(2000, 1500, 1000, 750)
         .filter(Filter::Lanczos)
-        .format(PixelDescriptor::RGBA8_SRGB)
+        .format(PixelFormat::RGBA8_SRGB)
         .srgb()
         .build();
 

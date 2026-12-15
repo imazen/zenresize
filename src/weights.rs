@@ -603,7 +603,7 @@ mod tests {
     use super::*;
     use crate::filter::{Filter, InterpolationDetails};
     #[cfg(not(feature = "std"))]
-    use alloc::{format, string::String, vec, vec::Vec};
+    use alloc::{format, string::String, vec::Vec};
 
     #[test]
     #[should_panic(expected = "adjusted weight exceeds signed Q14")]
@@ -1293,6 +1293,7 @@ mod tests {
     }
 
     /// Blur/sharpen parameter variation for weight parity tests.
+    #[cfg(feature = "std")]
     #[derive(Clone, Copy)]
     enum ParamVariation {
         Default,
@@ -1300,6 +1301,7 @@ mod tests {
         Sharpen(f32),
     }
 
+    #[cfg(feature = "std")]
     impl core::fmt::Display for ParamVariation {
         fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
             match self {
@@ -1312,6 +1314,7 @@ mod tests {
 
     /// Generate weight output for blur/sharpen parameter combinations,
     /// matching imageflow's `weights_params.rs` format exactly.
+    #[cfg(feature = "std")]
     fn generate_param_weights() -> String {
         let filters = [
             Filter::Robidoux,
