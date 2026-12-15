@@ -180,3 +180,7 @@ harness = false
 [[bench]]
 name = "issue50_row_writers"
 harness = false
+
+[[bench]]
+name = "rgb8"
+harness = false
