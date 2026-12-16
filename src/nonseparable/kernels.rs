@@ -704,7 +704,7 @@ mod tests {
 
     #[test]
     fn nohalo_limit_preserves_unordered_slopes_after_overflow() {
-        let token = ScalarToken::new();
+        let token = ScalarToken::from_context();
         let zero = f32x4::zero_t(token);
         let infinity = f32x4::splat_t(token, f32::INFINITY);
         let [_, dx, dy, _] = lbb_corner(token, [[zero; 3], [infinity, zero, infinity], [zero; 3]]);
