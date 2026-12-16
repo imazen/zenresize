@@ -38,6 +38,12 @@ pub(super) fn render(
             [_v4(cfg(avx512)), _v3, _neon, _wasm128, _scalar]
         );
     }
+    if sampling.filter == NonSeparableFilter::LoHalo {
+        return attuned!(
+            render_lohalo(sampling, sources, y, output, caches.phases, stop),
+            [_v4(cfg(avx512)), _v3, _neon, _wasm128, _scalar]
+        );
+    }
     attuned!(
         render_row(sampling, sources, y, output, caches.phases, stop),
         [_v4(cfg(avx512)), _v3, _neon, _wasm128, _scalar]
@@ -68,18 +74,7 @@ fn render_row(
     stop: &dyn Stop,
 ) -> Result<(), At<ConvertResizeError>> {
     let src = sources.linear;
-    let ellipse_row = sampling.ewa.and_then(|ewa| EwaRow::new(&ewa, &src, y));
-    if sampling.filter == NonSeparableFilter::LoHalo {
-        return render_lohalo(
-            token,
-            sampling,
-            sources,
-            y,
-            output,
-            (phases, ellipse_row),
-            stop,
-        );
-    }
+    let mut ellipse = RenderEllipse::new(sampling.ewa, phases, src, y);
     let mut nohalo = FineWindow::new(token);
     let reuse_fine = sampling.scale_x < 2.0;
     for (tile, dest) in output.chunks_mut(32).enumerate() {
@@ -95,53 +90,30 @@ fn render_row(
                 sampling.bounded_srgb,
                 reuse_fine.then_some(&mut nohalo),
             );
-            *out = if let Some(ewa) = sampling.ewa {
-                let avg = if let Some(row) = ellipse_row.as_ref().filter(|_| x >= 0.0) {
-                    phases.average(token, &ewa, row, x)
-                } else {
-                    ewa.average(token, &src, x, y, stop)?
-                };
-                core::array::from_fn(|c| ewa.theta * up[c] + (1.0 - ewa.theta) * avg[c])
-            } else {
-                up
-            };
+            *out = ellipse.mix(token, x, up, stop)?;
         }
     }
     Ok(())
 }
 
-#[cfg_attr(not(target_arch = "wasm32"), inline(always))]
-fn render_lohalo<T: F32x8Backend + F32x8FromHalves + F64x4Backend>(
-    token: T,
+#[attune(_*_t, +v4(cfg(avx512)))]
+fn render_lohalo(
+    token: Token,
     sampling: &Sampling,
     sources: RowSources<'_>,
     y: f64,
     output: &mut [[f32; 4]],
-    ewa_state: (&mut EwaPhases, Option<EwaRow<'_>>),
+    phases: &mut EwaPhases,
     stop: &dyn Stop,
 ) -> Result<(), At<ConvertResizeError>> {
-    let (phases, ellipse_row) = ewa_state;
     let RowSources {
         linear: src,
         sigmoid,
     } = sources;
+    let mut ellipse = RenderEllipse::new(sampling.ewa, phases, src, y);
     let mut mitchell = MitchellRow::new(&sigmoid, y as f32);
     let exact_double = sampling.scale_x == 0.5 && output.len() <= 1 << 23;
     let doubled_weights = exact_double.then(|| mitchell.double_weights(token));
-    let mut finish = |x, up: [f32; 4]| -> Result<[f32; 4], At<ConvertResizeError>> {
-        if let Some(ewa) = sampling.ewa {
-            let avg = if let Some(row) = ellipse_row.as_ref().filter(|_| x >= 0.0) {
-                phases.average(token, &ewa, row, x)
-            } else {
-                ewa.average(token, &src, x, y, stop)?
-            };
-            Ok(core::array::from_fn(|c| {
-                ewa.theta * up[c] + (1.0 - ewa.theta) * avg[c]
-            }))
-        } else {
-            Ok(up)
-        }
-    };
     for (tile, dest) in output.chunks_mut(32).enumerate() {
         check_stop(stop)?;
         let x_at = |i| ((tile * 32 + i) as f64 + 0.5) * sampling.scale_x - 0.5;
@@ -155,16 +127,18 @@ fn render_lohalo<T: F32x8Backend + F32x8FromHalves + F64x4Backend>(
                 mitchell.sample_pair(token, x.map(|v| v as f32))
             };
             let [left, right] = sampling.sigmoid.forward_pair(token, pixels);
-            pair[0] = finish(x[0], left)?;
-            pair[1] = finish(x[1], right)?;
+            pair[0] = ellipse.mix(token, x[0], left, stop)?;
+            pair[1] = ellipse.mix(token, x[1], right, stop)?;
         }
         if let Some(pixel) = tail.first_mut() {
             let x = x_at(width);
-            *pixel = finish(
+            *pixel = ellipse.mix(
+                token,
                 x,
                 sampling
                     .sigmoid
                     .forward_rgba(token, mitchell.sample(token, x as f32)),
+                stop,
             )?;
         }
     }
@@ -370,39 +344,45 @@ fn subdivide_row<T: F32x4Backend>(
 /// eight are enforced. They never cross: `|dx|, |dy| ≤ (M - m) / 2` for
 /// centred differences inside the block, and `≤ 3·min(z - m, M - z)` after
 /// the clamp.
-#[inline(always)]
-fn lbb_corner<T: F32x4Backend>(token: T, n: [[f32x4<T>; 3]; 3]) -> [f32x4<T>; 4] {
-    let z = n[1][1];
-    let mut m = z;
-    let mut big_m = z;
-    for row in n {
-        for v in row {
-            m = m.min(v);
-            big_m = big_m.max(v);
+macro_rules! lbb_corner {
+    ($name:ident, $vec:ident, $backend:ident) => {
+        #[inline(always)]
+        fn $name<T: $backend>(token: T, n: [[$vec<T>; 3]; 3]) -> [$vec<T>; 4] {
+            let z = n[1][1];
+            let mut m = z;
+            let mut big_m = z;
+            for row in n {
+                for v in row {
+                    m = m.min(v);
+                    big_m = big_m.max(v);
+                }
+            }
+            let half = $vec::splat_t(token, 0.5);
+            let quarter = $vec::splat_t(token, 0.25);
+            let three = $vec::splat_t(token, 3.0);
+            let nine = $vec::splat_t(token, 9.0);
+            let lo = z - m;
+            let hi = big_m - z;
+            let d3 = three * lo.min(hi);
+            let neg = -d3;
+            let limit = |slope: $vec<T>| {
+                // Match f32::clamp, including unordered slopes after overflow.
+                let slope = $vec::blend(slope.simd_lt(neg), neg, slope);
+                $vec::blend(slope.simd_gt(d3), d3, slope)
+            };
+            let dx = limit(half * (n[1][2] - n[1][0]));
+            let dy = limit(half * (n[2][1] - n[0][1]));
+            let dxy = quarter * (n[2][2] - n[0][2] - n[2][0] + n[0][0]);
+            let sum = three * (dx + dy).abs();
+            let diff = three * (dx - dy).abs();
+            let lower = (sum - nine * lo).max(diff - nine * hi);
+            let upper = (nine * lo - diff).min(nine * hi - sum);
+            [z, dx, dy, dxy.max(lower).min(upper)]
         }
-    }
-    let half = f32x4::splat_t(token, 0.5);
-    let quarter = f32x4::splat_t(token, 0.25);
-    let three = f32x4::splat_t(token, 3.0);
-    let nine = f32x4::splat_t(token, 9.0);
-    let lo = z - m;
-    let hi = big_m - z;
-    let d3 = three * lo.min(hi);
-    let neg = -d3;
-    let limit = |slope: f32x4<T>| {
-        // Match f32::clamp, including unordered slopes after overflow.
-        let slope = f32x4::blend(slope.simd_lt(neg), neg, slope);
-        f32x4::blend(slope.simd_gt(d3), d3, slope)
     };
-    let dx = limit(half * (n[1][2] - n[1][0]));
-    let dy = limit(half * (n[2][1] - n[0][1]));
-    let dxy = quarter * (n[2][2] - n[0][2] - n[2][0] + n[0][0]);
-    let sum = three * (dx + dy).abs();
-    let diff = three * (dx - dy).abs();
-    let lower = (sum - nine * lo).max(diff - nine * hi);
-    let upper = (nine * lo - diff).min(nine * hi - sum);
-    [z, dx, dy, dxy.max(lower).min(upper)]
 }
+lbb_corner!(lbb_corner, f32x4, F32x4Backend);
+lbb_corner!(lbb_corner_pair, f32x8, F32x8Backend);
 
 /// Cubic Hermite basis at t: (value at 0, slope at 0, value at 1, slope at 1).
 #[inline]
@@ -489,7 +469,7 @@ impl NoHaloGrid {
     }
 
     #[cfg_attr(not(target_arch = "wasm32"), inline(always))]
-    fn render<T: F32x4Backend>(
+    fn render<T: F32x8Backend + F32x8FromHalves>(
         &mut self,
         token: T,
         src: &Rows<'_>,
@@ -540,17 +520,45 @@ impl NoHaloGrid {
             for (tile, block) in line.chunks_mut(32).enumerate() {
                 check_stop(stop)?;
                 let x = tile * 32;
-                for (i, corner) in block.iter_mut().enumerate() {
-                    let stencil = rows.map(|p| {
-                        let three = p[x + i..][..3].as_chunks::<3>().0[0];
-                        three.map(|pixel| f32x4::from_array_t(token, pixel))
-                    });
-                    let corner_values = lbb_corner(token, stencil);
-                    *corner = if preweighted {
-                        half_phase_corners(token, corner_values).map(f32x4::to_array)
-                    } else {
-                        corner_values.map(f32x4::to_array)
-                    };
+                if preweighted {
+                    let rows = rows.map(bytemuck::cast_slice::<[f32; 4], f32>);
+                    let (pairs, tail) = block.as_chunks_mut::<2>();
+                    let width = pairs.len() * 2;
+                    for (i, pair) in pairs.iter_mut().enumerate() {
+                        let start = (x + 2 * i) * 4;
+                        let stencil = rows.map(|row| {
+                            core::array::from_fn(|c| {
+                                f32x8::load_t(
+                                    token,
+                                    row[start + c * 4..].first_chunk::<8>().unwrap(),
+                                )
+                            })
+                        });
+                        let corners = half_phase_pair(token, lbb_corner_pair(token, stencil));
+                        pair[0] = corners.map(|c| c.low().to_array());
+                        pair[1] = corners.map(|c| c.high().to_array());
+                    }
+                    if let Some(corner) = tail.first_mut() {
+                        let start = (x + width) * 4;
+                        let stencil = rows.map(|row| {
+                            core::array::from_fn(|c| {
+                                f32x4::load_t(
+                                    token,
+                                    row[start + c * 4..].first_chunk::<4>().unwrap(),
+                                )
+                            })
+                        });
+                        *corner = half_phase_corners(token, lbb_corner(token, stencil))
+                            .map(f32x4::to_array);
+                    }
+                } else {
+                    for (i, corner) in block.iter_mut().enumerate() {
+                        let stencil = rows.map(|p| {
+                            let three = p[x + i..][..3].as_chunks::<3>().0[0];
+                            three.map(|pixel| f32x4::from_array_t(token, pixel))
+                        });
+                        *corner = lbb_corner(token, stencil).map(f32x4::to_array);
+                    }
                 }
             }
             self.corner_tags[slot] = Some(row);
@@ -612,21 +620,27 @@ impl NoHaloGrid {
 
 /// At (1/2, 1/2) the two value weights agree, and derivative weights
 /// differ only in sign. Reuse those products without reassociating sums.
-#[inline(always)]
-fn half_phase_corners<T: F32x4Backend>(token: T, [z, dx, dy, dxy]: [f32x4<T>; 4]) -> [f32x4<T>; 4] {
-    let half = f32x4::splat_t(token, 0.5);
-    let eighth = f32x4::splat_t(token, 0.125);
-    let z = z * half * half;
-    let dx = dx * eighth * half;
-    let dy = dy * half * eighth;
-    let dxy = dxy * eighth * eighth;
-    [
-        (z + dx) + dy + dxy,
-        (z - dx) + dy - dxy,
-        (z + dx) - dy - dxy,
-        (z - dx) - dy + dxy,
-    ]
+macro_rules! half_phase_corners {
+    ($name:ident, $vec:ident, $backend:ident) => {
+        #[inline(always)]
+        fn $name<T: $backend>(token: T, [z, dx, dy, dxy]: [$vec<T>; 4]) -> [$vec<T>; 4] {
+            let half = $vec::splat_t(token, 0.5);
+            let eighth = $vec::splat_t(token, 0.125);
+            let z = z * half * half;
+            let dx = dx * eighth * half;
+            let dy = dy * half * eighth;
+            let dxy = dxy * eighth * eighth;
+            [
+                (z + dx) + dy + dxy,
+                (z - dx) + dy - dxy,
+                (z + dx) - dy - dxy,
+                (z - dx) - dy + dxy,
+            ]
+        }
+    };
 }
+half_phase_corners!(half_phase_corners, f32x4, F32x4Backend);
+half_phase_corners!(half_phase_pair, f32x8, F32x8Backend);
 
 #[inline(always)]
 fn evaluate_hermite<T: F32x4Backend>(
@@ -995,6 +1009,49 @@ pub(super) struct Ewa {
 
 const CACHED_TAPS: usize = 256;
 const CACHED_ROWS: usize = 16;
+
+struct RenderEllipse<'a, 'b> {
+    filter: Option<Ewa>,
+    cache: Option<EwaRow<'a>>,
+    source: Rows<'a>,
+    y: f64,
+    phases: &'b mut EwaPhases,
+}
+
+impl<'a, 'b> RenderEllipse<'a, 'b> {
+    #[inline]
+    fn new(filter: Option<Ewa>, phases: &'b mut EwaPhases, source: Rows<'a>, y: f64) -> Self {
+        let cache = filter.and_then(|ewa| EwaRow::new(&ewa, &source, y));
+        Self {
+            filter,
+            cache,
+            source,
+            y,
+            phases,
+        }
+    }
+
+    #[cfg_attr(not(target_arch = "wasm32"), inline(always))]
+    fn mix<T: F64x4Backend>(
+        &mut self,
+        token: T,
+        x: f64,
+        up: [f32; 4],
+        stop: &dyn Stop,
+    ) -> Result<[f32; 4], At<ConvertResizeError>> {
+        let Some(ewa) = self.filter else {
+            return Ok(up);
+        };
+        let avg = if let Some(row) = self.cache.as_ref().filter(|_| x >= 0.0) {
+            self.phases.average(token, &ewa, row, x)
+        } else {
+            ewa.average(token, &self.source, x, self.y, stop)?
+        };
+        Ok(core::array::from_fn(|c| {
+            ewa.theta * up[c] + (1.0 - ewa.theta) * avg[c]
+        }))
+    }
+}
 
 /// Fixed y coordinates, row addresses and phase for an output scanline.
 struct EwaRow<'a> {
