@@ -71,6 +71,7 @@ fn render_row(
         linear: src,
         sigmoid,
     } = sources;
+    let ellipse_row = sampling.ewa.and_then(|ewa| EwaRow::new(&ewa, &src, y));
     let mut mitchell = matches!(sampling.filter, NonSeparableFilter::LoHalo)
         .then(|| MitchellRow::new(&sigmoid, y as f32));
     let mut nohalo = FineWindow::new(token);
@@ -95,7 +96,11 @@ fn render_row(
                 }
             };
             *out = if let Some(ewa) = sampling.ewa {
-                let avg = phases.average(token, &ewa, &src, x, y, stop)?;
+                let avg = if let Some(row) = ellipse_row.as_ref().filter(|_| x >= 0.0) {
+                    phases.average(token, &ewa, row, x)
+                } else {
+                    ewa.average(token, &src, x, y, stop)?
+                };
                 core::array::from_fn(|c| ewa.theta * up[c] + (1.0 - ewa.theta) * avg[c])
             } else {
                 up
@@ -103,6 +108,27 @@ fn render_row(
         }
     }
     Ok(())
+}
+
+/// Sample coordinates are finite, lie within the validated image dimensions
+/// and may be slightly negative before the first input pixel.
+#[inline(always)]
+fn floor_index(x: f32) -> isize {
+    let truncated = x as isize;
+    truncated - isize::from(x < truncated as f32)
+}
+
+#[inline(always)]
+fn ellipse_axis(center: f64, radius: f64, base: isize) -> [i8; 2] {
+    let low = center - radius;
+    let truncated = low as isize;
+    let ceil = truncated + isize::from(low > truncated as f64);
+    // Cacheable footprint centres are nonnegative, so its upper bound
+    // rounds down by truncation.
+    [
+        (ceil - base) as i8,
+        ((center + radius) as isize - base) as i8,
+    ]
 }
 
 /// Edge-clamped pixel read.
@@ -373,9 +399,8 @@ pub(super) struct NoHaloGrid {
 
 impl NoHaloGrid {
     pub(super) fn span(scale_x: f64, out_width: u32) -> (isize, usize) {
-        let first = libm::floorf(2.0 * ((0.5 * scale_x - 0.5) as f32)) as isize;
-        let last =
-            libm::floorf(2.0 * (((f64::from(out_width) - 0.5) * scale_x - 0.5) as f32)) as isize;
+        let first = floor_index(2.0 * ((0.5 * scale_x - 0.5) as f32));
+        let last = floor_index(2.0 * (((f64::from(out_width) - 0.5) * scale_x - 0.5) as f32));
         (first, (last - first + 2) as usize)
     }
 
@@ -414,7 +439,7 @@ impl NoHaloGrid {
     ) -> Result<(), At<ConvertResizeError>> {
         let preweighted = sampling.doubled_xy && sampling.bounded_srgb;
         let fy = 2.0 * y;
-        let y0 = libm::floorf(fy);
+        let y0 = floor_index(fy) as f32;
         let u = fy - y0;
         let y0 = y0 as isize;
         // Exact quarter-pixel coordinates give a fine row starting at -2
@@ -505,7 +530,7 @@ impl NoHaloGrid {
                 }
                 let x = (ox as f64 + 0.5) * sampling.scale_x - 0.5;
                 let fx = 2.0 * x as f32;
-                let x0 = libm::floorf(fx);
+                let x0 = floor_index(fx) as f32;
                 let t = fx - x0;
                 let col = (x0 as isize - self.first) as usize;
                 if sampling.bounded_srgb && t == 0.0 && u == 0.0 {
@@ -573,8 +598,8 @@ fn nohalo_lbb<T: F32x4Backend>(
     // Fine grid coordinates: original pixel i is fine index 2i.
     let fx = 2.0 * x;
     let fy = 2.0 * y;
-    let x0 = libm::floorf(fx);
-    let y0 = libm::floorf(fy);
+    let x0 = floor_index(fx) as f32;
+    let y0 = floor_index(fy) as f32;
     let (t, u) = (fx - x0, fy - y0);
     let (x0, y0) = (x0 as isize, y0 as isize);
 
@@ -726,7 +751,7 @@ impl<'a> MitchellRow<'a> {
     }
 
     fn new(src: &Rows<'a>, y: f32) -> Self {
-        let y0 = libm::floorf(y);
+        let y0 = floor_index(y) as f32;
         let vertical = Self::weights((y - y0) as f64);
         let rows = core::array::from_fn(|i| clamped_row(src, y0 as isize - 1 + i as isize));
         Self {
@@ -740,7 +765,7 @@ impl<'a> MitchellRow<'a> {
     #[cfg_attr(not(target_arch = "wasm32"), inline(always))]
     #[cfg_attr(target_arch = "wasm32", inline)]
     fn sample<T: F32x4Backend>(&mut self, token: T, x: f32) -> [f32; 4] {
-        let x0 = libm::floorf(x);
+        let x0 = floor_index(x) as f32;
         let fraction = x - x0;
         let key = fraction.to_bits();
         let xy = if let Some((_, weights)) = self.coefficients.iter().flatten().find(|p| p.0 == key)
@@ -794,6 +819,35 @@ pub(super) struct Ewa {
 const CACHED_TAPS: usize = 256;
 const CACHED_ROWS: usize = 16;
 
+/// Fixed y coordinates, row addresses and phase for an output scanline.
+struct EwaRow<'a> {
+    center: f64,
+    base: isize,
+    bounds: [i8; 2],
+    rows: [&'a [[f32; 4]]; CACHED_ROWS],
+}
+
+impl<'a> EwaRow<'a> {
+    #[inline]
+    fn new(ewa: &Ewa, src: &Rows<'a>, y: f64) -> Option<Self> {
+        let rx = ewa.radius * ewa.sx;
+        let ry = ewa.radius * ewa.sy;
+        // Deep footprints and centres outside the image retain the scan.
+        if y < 0.0 || rx > 7.5 || ry > 7.5 {
+            return None;
+        }
+        let base = y as isize;
+        let bounds = ellipse_axis(y, ry, base);
+        let top = base + isize::from(bounds[0]);
+        Some(Self {
+            center: y,
+            base,
+            bounds,
+            rows: core::array::from_fn(|i| clamped_row(src, top + i as isize)),
+        })
+    }
+}
+
 /// A small cache keyed by the fractions and integer bounds of the ellipse.
 /// At common rational scales, only a handful of phases occur in each row.
 pub(super) struct EwaPhases {
@@ -836,40 +890,27 @@ impl EwaPhases {
         &mut self,
         token: T,
         ewa: &Ewa,
-        src: &Rows<'_>,
+        row: &EwaRow<'_>,
         x: f64,
-        y: f64,
-        stop: &dyn Stop,
-    ) -> Result<[f32; 4], At<ConvertResizeError>> {
-        let rx = ewa.radius * ewa.sx;
-        let ry = ewa.radius * ewa.sy;
-        // The original scan handles deep footprints and samples centred
-        // outside the image. A cached stencil visits at most 256 taps.
-        if x < 0.0 || y < 0.0 || rx > 7.5 || ry > 7.5 {
-            return ewa.average(token, src, x, y, stop);
-        }
+    ) -> [f32; 4] {
         let cx = x as isize;
-        let cy = y as isize;
         let key = PhaseKey {
-            fraction: [(x - cx as f64).to_bits(), (y - cy as f64).to_bits()],
-            x: [
-                (libm::ceil(x - rx) as isize - cx) as i8,
-                (libm::floor(x + rx) as isize - cx) as i8,
+            fraction: [
+                (x - cx as f64).to_bits(),
+                (row.center - row.base as f64).to_bits(),
             ],
-            y: [
-                (libm::ceil(y - ry) as isize - cy) as i8,
-                (libm::floor(y + ry) as isize - cy) as i8,
-            ],
+            x: ellipse_axis(x, ewa.radius * ewa.sx, cx),
+            y: row.bounds,
         };
         let index = if let Some(hit) = self.entries.iter().position(|p| p.key == Some(key)) {
             hit
         } else {
             let index = self.next;
             self.next = (self.next + 1) % self.entries.len();
-            self.entries[index].prepare(ewa, key, cx, cy, x, y);
+            self.entries[index].prepare(ewa, key, cx, row.base, x, row.center);
             index
         };
-        Ok(self.entries[index].sample(token, src, cx, cy))
+        self.entries[index].sample(token, row, cx)
     }
 }
 
@@ -906,11 +947,11 @@ impl EwaPhase {
 
     #[cfg_attr(not(target_arch = "wasm32"), inline(always))]
     #[cfg_attr(target_arch = "wasm32", inline)]
-    fn sample<T: F64x4Backend>(&self, token: T, src: &Rows<'_>, cx: isize, cy: isize) -> [f32; 4] {
+    fn sample<T: F64x4Backend>(&self, token: T, scan: &EwaRow<'_>, cx: isize) -> [f32; 4] {
         let mut acc = f64x4::zero_t(token);
         let mut tap = 0;
         for &(oy, first, count) in &self.rows[..self.row_count] {
-            let row = clamped_row(src, cy + isize::from(oy));
+            let row = scan.rows[(oy - scan.bounds[0]) as usize];
             let start_x = cx + isize::from(first);
             let count = usize::from(count);
             let weights = &self.weights[tap..tap + count];
@@ -921,7 +962,7 @@ impl EwaPhase {
                 }
             } else {
                 for (i, &w) in weights.iter().enumerate() {
-                    let x = (start_x + i as isize).clamp(0, src.width as isize - 1) as usize;
+                    let x = (start_x + i as isize).clamp(0, row.len() as isize - 1) as usize;
                     acc += f64x4::from_array_t(token, row[x].map(f64::from))
                         * f64x4::splat_t(token, w);
                 }
