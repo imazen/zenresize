@@ -2540,26 +2540,41 @@ pub(super) fn filter_v_row_f16_exact(
     output: &mut [f32],
     weights: &[f32],
 ) {
+    debug_assert_eq!(rows.len(), weights.len());
+    let (blocks, tail) = output.as_chunks_mut::<128>();
+    for (i, block) in blocks.iter_mut().enumerate() {
+        filter_v4_f16_block(token, rows, weights, i * 128, block);
+    }
+    let base = blocks.len() * 128;
+    let (blocks, tail) = tail.as_chunks_mut::<64>();
+    debug_assert!(tail.is_empty());
+    for (i, block) in blocks.iter_mut().enumerate() {
+        filter_v4_f16_block(token, rows, weights, base + i * 64, block);
+    }
+}
+
+#[cfg(feature = "avx512")]
+#[inline(always)]
+fn filter_v4_f16_block<const N: usize>(
+    token: X64V4Token,
+    rows: &[&[u16]],
+    weights: &[f32],
+    base: usize,
+    block: &mut [f32; N],
+) {
     use magetypes::{numerics::HalfConvert, simd::generic::f32x16};
 
     const HALF: u32 = HalfConvert::new().all_floats().normalize().bits();
-
-    debug_assert_eq!(rows.len(), weights.len());
-    let (blocks, tail) = output.as_chunks_mut::<64>();
-    debug_assert!(tail.is_empty());
-    for (i, block) in blocks.iter_mut().enumerate() {
-        let base = i * 64;
-        let mut acc = [f32x16::zero_t(token); 4];
-        for (row, &weight) in rows.iter().zip(weights) {
-            let w = f32x16::splat_t(token, weight);
-            let src = row[base..base + 64].as_chunks::<16>().0;
-            for (acc, bits) in acc.iter_mut().zip(src) {
-                *acc += f32x16::from_f16_with_t::<HALF>(token, bits) * w;
-            }
+    let mut acc = [f32x16::zero_t(token); 8];
+    for (row, &weight) in rows.iter().zip(weights) {
+        let w = f32x16::splat_t(token, weight);
+        let src = row[base..base + N].as_chunks::<16>().0;
+        for (acc, bits) in acc.iter_mut().zip(src) {
+            *acc += f32x16::from_f16_with_t::<HALF>(token, bits) * w;
         }
-        for (dst, acc) in block.as_chunks_mut::<16>().0.iter_mut().zip(acc) {
-            acc.store(dst);
-        }
+    }
+    for (dst, acc) in block.as_chunks_mut::<16>().0.iter_mut().zip(acc) {
+        acc.store(dst);
     }
 }
 

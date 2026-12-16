@@ -5,16 +5,22 @@ use archmage::prelude::*;
 use magetypes::numerics::HalfConvert;
 use magetypes::simd::{backends::F32x4Backend, generic::f32x4};
 
+#[cfg(all(target_arch = "x86_64", feature = "avx512"))]
+mod v4_downscale;
+#[cfg(all(target_arch = "x86_64", feature = "avx512"))]
+pub(crate) use v4_downscale::RgbDownscale;
+
 #[inline(always)]
 fn filter<T: F32x4Backend, O>(
     token: T,
     input: &[f32],
     output: &mut [O],
     weights: &F32WeightTable,
+    first: usize,
     finish: impl Fn(f32x4<T>) -> [O; 3],
 ) {
-    let pixels = output[..weights.len() * 3].as_chunks_mut::<3>().0;
-    for (x, dst) in pixels.iter_mut().enumerate() {
+    let pixels = output.as_chunks_mut::<3>().0;
+    for (x, dst) in (first..).zip(pixels) {
         let start = weights.left[x] as usize * 3;
         let taps = weights.weights(x);
         let source = &input[start..];
@@ -39,19 +45,33 @@ fn filter<T: F32x4Backend, O>(
 
 #[attune(_*_t, +v4(cfg(avx512)))]
 fn rgb_f32(token: Token, input: &[f32], output: &mut [f32], weights: &F32WeightTable) {
-    filter(token, input, output, weights, |sum| {
-        let [r, g, b, _] = sum.to_array();
-        [r, g, b]
-    });
+    filter(
+        token,
+        input,
+        &mut output[..weights.len() * 3],
+        weights,
+        0,
+        |sum| {
+            let [r, g, b, _] = sum.to_array();
+            [r, g, b]
+        },
+    );
 }
 
 #[attune(_*_t, +v4(cfg(avx512)))]
 fn rgb_f16(token: Token, input: &[f32], output: &mut [u16], weights: &F32WeightTable) {
-    filter(token, input, output, weights, |sum| {
-        let [r, g, b, _] =
-            sum.to_f16_bits_with::<{ HalfConvert::new().all_floats().normalize().bits() }>();
-        [r, g, b]
-    });
+    filter(
+        token,
+        input,
+        &mut output[..weights.len() * 3],
+        weights,
+        0,
+        |sum| {
+            let [r, g, b, _] =
+                sum.to_f16_bits_with::<{ HalfConvert::new().all_floats().normalize().bits() }>();
+            [r, g, b]
+        },
+    );
 }
 
 pub(super) fn filter_f32(input: &[f32], output: &mut [f32], weights: &F32WeightTable) {
@@ -76,7 +96,21 @@ pub(crate) fn u8_to_f16(input: &[u8], output: &mut [u16]) {
     );
 }
 
-#[attune(_*_t, +v4(cfg(avx512)))]
+#[attune(_v4_t(cfg(avx512)))]
+fn normalize_u8_to_f16(token: Token, input: &[u8], output: &mut [u16]) {
+    use magetypes::simd::generic::f32x16;
+    const HALF: u32 = HalfConvert::new().all_floats().normalize().bits();
+    const SCALE: f32 = 1.0 / 255.0;
+    let (input, input_tail) = input.as_chunks::<16>();
+    let (output, output_tail) = output.as_chunks_mut::<16>();
+    let scale = f32x16::splat_t(token, SCALE);
+    for (input, output) in input.iter().zip(output) {
+        *output = (f32x16::from_u8_t(token, input) * scale).to_f16_bits_with::<HALF>();
+    }
+    normalize_u8_to_f16_v3_t(token.v3(), input_tail, output_tail);
+}
+
+#[attune(_*_t)]
 fn normalize_u8_to_f16(token: Token, input: &[u8], output: &mut [u16]) {
     use magetypes::simd::generic::f32x8;
     const HALF: u32 = HalfConvert::new().all_floats().normalize().bits();

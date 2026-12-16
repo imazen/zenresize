@@ -12,6 +12,8 @@ pub(crate) use opaque::rgba8 as rgba8_is_opaque;
 mod output;
 mod rgb;
 pub(crate) use output::encode_i16_output;
+#[cfg(all(target_arch = "x86_64", feature = "avx512"))]
+pub(crate) use rgb::RgbDownscale;
 pub(crate) use rgb::u8_to_f16 as rgb8_to_f16_row;
 
 mod scalar;

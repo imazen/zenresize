@@ -113,3 +113,37 @@ fn rgb8_both_apis_match_scalar_at_every_available_tier() {
     assert!(covered.contains("scalar"));
     eprintln!("{covered:?}: {report}");
 }
+
+#[test]
+fn rgb8_repeating_downscale_phases_keep_tap_order() {
+    let width = 3840;
+    let height = 45;
+    let stride = width as usize * 3 + 5;
+    let mut state = 0x2eed_1777_u32;
+    let input: Vec<_> = (0..stride * height as usize)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state as u8
+        })
+        .collect();
+    let mut expected = Vec::new();
+    let report = for_each_token_permutation(CompileTimePolicy::Fail, |_| {
+        for (i, (out_width, out_height)) in [(1024, 12), (1920, 22)].into_iter().enumerate() {
+            let config = ResizeConfig::builder(width, height, out_width, out_height)
+                .format(PixelFormat::RGB8_SRGB)
+                .filter(Filter::Lanczos)
+                .in_stride(stride)
+                .srgb()
+                .build();
+            let actual = resize(&config, &input, true);
+            if expected.len() == i {
+                expected.push(actual);
+            } else {
+                assert_eq!(expected[i], actual, "4K RGB8 to {out_width}, {}", tier());
+            }
+        }
+    });
+    eprintln!("{report}");
+}
