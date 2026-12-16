@@ -29,10 +29,15 @@
 #![cfg_attr(not(feature = "std"), no_std)]
 #![cfg_attr(not(feature = "pretty-safe"), forbid(unsafe_code))]
 
-#[cfg(not(feature = "std"))]
+#[cfg(any(not(feature = "std"), feature = "convert"))]
 extern crate alloc;
 
 whereat::define_at_crate_info!();
+
+#[cfg(feature = "convert")]
+mod convert;
+#[cfg(feature = "convert")]
+pub use convert::{ConvertResizeError, ConvertResizeLimits, ConvertedResize};
 
 pub(crate) mod blur;
 pub(crate) mod color;

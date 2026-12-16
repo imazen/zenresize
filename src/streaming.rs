@@ -88,7 +88,7 @@ fn create_filter_details(
 /// artifacts from mismatched filters on different axes (e.g., fitting 1000x500
 /// into 800x800 is a net downscale — both axes should use the down filter even
 /// though V is technically upscaling).
-fn resolve_filter(config: &ResizeConfig) -> InterpolationDetails {
+pub(crate) fn resolve_filter(config: &ResizeConfig) -> InterpolationDetails {
     let in_area = config.in_width as u64 * config.in_height as u64;
     let out_area = config.out_width as u64 * config.out_height as u64;
     let filter_enum = if out_area > in_area {
