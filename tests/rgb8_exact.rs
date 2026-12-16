@@ -60,8 +60,12 @@ fn rgb8_both_apis_match_scalar_at_every_available_tier() {
         }
         let mut index = 0;
         for &filter in Filter::all() {
-            for width in 1u32..=67 {
-                for (out_w, in_h, out_h) in [(width.div_ceil(2), 11, 5), (width * 2 + 1, 5, 13)] {
+            for width in (1u32..=67).chain([960]) {
+                for (out_w, in_h, out_h) in [
+                    (width.div_ceil(2), 11, 5),
+                    (width * 2 + 1, 5, 13),
+                    (width * 2, 7, 14),
+                ] {
                     for linearize in [false, true] {
                         let padded = width % 2 == 1;
                         let stride = width as usize * 3 + usize::from(padded) * 5;
