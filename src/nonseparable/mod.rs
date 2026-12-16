@@ -230,8 +230,10 @@ impl NonSeparableResize {
             };
             kernels::render(
                 &self.sampling,
-                rows,
-                sigmoid,
+                kernels::RowSources {
+                    linear: rows,
+                    sigmoid,
+                },
                 y,
                 &mut self.row,
                 &mut phases,

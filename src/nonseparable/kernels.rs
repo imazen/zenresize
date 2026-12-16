@@ -12,17 +12,21 @@ use whereat::At;
 use super::{NonSeparableFilter, Rows, Sampling};
 use crate::convert::{ConvertResizeError, check_stop};
 
+pub(super) struct RowSources<'a> {
+    pub(super) linear: Rows<'a>,
+    pub(super) sigmoid: Rows<'a>,
+}
+
 pub(super) fn render(
     sampling: &Sampling,
-    src: Rows<'_>,
-    sigmoid: Rows<'_>,
+    sources: RowSources<'_>,
     y: f64,
     output: &mut [[f32; 4]],
     phases: &mut EwaPhases,
     stop: &dyn Stop,
 ) -> Result<(), At<ConvertResizeError>> {
     attuned!(
-        render_row(sampling, src, sigmoid, y, output, phases, stop),
+        render_row(sampling, sources, y, output, phases, stop),
         [_v4(cfg(avx512)), _v3, _neon, _wasm128, _scalar]
     )
 }
@@ -31,13 +35,16 @@ pub(super) fn render(
 fn render_row(
     token: Token,
     sampling: &Sampling,
-    src: Rows<'_>,
-    sigmoid: Rows<'_>,
+    sources: RowSources<'_>,
     y: f64,
     output: &mut [[f32; 4]],
     phases: &mut EwaPhases,
     stop: &dyn Stop,
 ) -> Result<(), At<ConvertResizeError>> {
+    let RowSources {
+        linear: src,
+        sigmoid,
+    } = sources;
     let mut mitchell = matches!(sampling.filter, NonSeparableFilter::LoHalo)
         .then(|| MitchellRow::new(&sigmoid, y as f32));
     let nohalo = matches!(sampling.filter, NonSeparableFilter::NoHalo)
@@ -610,6 +617,7 @@ impl EwaPhase {
                     tap += 1;
                 }
             }
+            // The accepted x coordinates are contiguous on each ellipse row.
             self.rows[self.row_count] = (oy, first, (tap - start) as u8);
             self.row_count += 1;
         }
