@@ -45,12 +45,13 @@ jobs:
         shell: bash
         run: sed -i.bak 's|, path = "../zenblend"||g' Cargo.toml && rm -f Cargo.lock
       - uses: dtolnay/rust-toolchain@stable
-      - name: Strip dev-deps and benches (erydanos LLVM crash on aarch64-windows)
+      - name: Strip dev dependencies while preserving SIMD test control
         if: matrix.strip-colorutils
         shell: bash
         run: |
           awk '
-            /^\[dev-dependencies\]/ { skip=1; next }
+            /^\[dev-dependencies\]/ { print; skip=1; next }
+            skip && /^archmage =/ { print; next }
             /^\[target\..*dev-dependencies\]/ { skip=1; next }
             /^\[\[bench\]\]/ { skip=1; next }
             /bench-simd-competitors/ { next }
@@ -121,6 +122,7 @@ jobs:
       - name: Run portable Magic and exact alpha-output oracles
         run: |
           cargo test --target wasm32-wasip1 --test magic_paths
+          cargo test --target wasm32-wasip1 --test rgb8_exact
           cargo test --target wasm32-wasip1 --lib fused_integer_output_matches_exact_division -- --test-threads=1
           cargo test --target wasm32-wasip1 --lib packed_i12_lut_matches_every_signed_input_and_tail
         env:
