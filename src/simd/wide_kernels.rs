@@ -99,7 +99,6 @@ pub(super) fn filter_v_row_f32_impl(
     let (out_chunks32, out_remainder32) = output.as_chunks_mut::<32>();
 
     for (ci, out_chunk) in out_chunks32.iter_mut().enumerate() {
-        let base = ci * 32;
         let mut acc0 = f32x4::zero_t(token);
         let mut acc1 = f32x4::zero_t(token);
         let mut acc2 = f32x4::zero_t(token);
@@ -111,8 +110,10 @@ pub(super) fn filter_v_row_f32_impl(
 
         for (row, &weight) in rows.iter().zip(weights.iter()) {
             let wv = f32x4::splat_t(token, weight);
-            let (row_chunks, _) = row.as_chunks::<4>();
-            let ri = base / 4;
+            #[cfg(target_arch = "wasm32")]
+            let (row_chunks, ri) = (row.as_chunks::<32>().0[ci].as_chunks::<4>().0, 0);
+            #[cfg(not(target_arch = "wasm32"))]
+            let (row_chunks, ri) = (row.as_chunks::<4>().0, ci * 8);
             acc0 += f32x4::from_array_t(token, row_chunks[ri]) * wv;
             acc1 += f32x4::from_array_t(token, row_chunks[ri + 1]) * wv;
             acc2 += f32x4::from_array_t(token, row_chunks[ri + 2]) * wv;
