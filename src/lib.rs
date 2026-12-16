@@ -45,6 +45,7 @@ pub mod composite;
 #[doc(hidden)]
 pub mod filter;
 pub mod fit;
+mod math;
 pub(crate) mod pixel;
 pub mod plane;
 pub(crate) mod resize;

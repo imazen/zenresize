@@ -177,6 +177,23 @@ jobs:
       - name: Check MSRV
         run: cargo hack check --rust-version
 
+  no-std:
+    name: Bare-metal no_std
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: thumbv7em-none-eabihf
+      # Remove the temporary patch when the manifest uses zenblend 0.2.0.
+      # This revision is from zenblend main and includes the alloc-only fix.
+      - name: Check alloc-only library
+        run: >-
+          cargo
+          --config 'patch.crates-io.zenblend.git="https://github.com/imazen/zenblend.git"'
+          --config 'patch.crates-io.zenblend.rev="bb3daff33877111add69bd86c66009ccbc22f9cb"'
+          check --lib --no-default-features --target thumbv7em-none-eabihf
+
   coverage:
     name: Coverage
     runs-on: ubuntu-latest
