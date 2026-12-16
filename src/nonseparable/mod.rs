@@ -62,6 +62,8 @@ pub struct NonSeparableResize {
     row: Vec<[f32; 4]>,
     nohalo_grid: Option<NoHaloGrid>,
     opaque_sigmoid: Option<Box<[[f32; 2]; 256]>>,
+    byte_alpha_sigmoid: Option<Box<[f32]>>,
+    cache_byte_alpha: bool,
     capacity: usize,
     estimated_bytes: u64,
 }
@@ -204,6 +206,13 @@ impl NonSeparableResize {
         } else {
             None
         };
+        let alpha_lut_bytes = size_of::<[f32; 65_536]>() as u128;
+        let cache_byte_alpha = opaque_sigmoid.is_some()
+            && input_pixels >= 65_536
+            && bytes + alpha_lut_bytes <= byte_limit;
+        if cache_byte_alpha {
+            bytes += alpha_lut_bytes;
+        }
         let alloc = |pixels| {
             bytemuck::allocation::try_zeroed_vec(pixels)
                 .map_err(|_| at!(ConvertResizeError::Allocation))
@@ -231,6 +240,8 @@ impl NonSeparableResize {
             row: alloc(ow as usize)?,
             nohalo_grid,
             opaque_sigmoid,
+            byte_alpha_sigmoid: None,
+            cache_byte_alpha,
             capacity,
             estimated_bytes: bytes as u64,
         })
@@ -264,6 +275,9 @@ impl NonSeparableResize {
         let mut phases = EwaPhases::new();
         if let Some(grid) = &mut self.nohalo_grid {
             grid.reset();
+        }
+        if let Some(lut) = &mut self.byte_alpha_sigmoid {
+            lut.fill(f32::NAN);
         }
         let mut sigmoid_memo = SigmoidMemo::new();
         for oy in 0..dest.height() {
@@ -363,6 +377,45 @@ impl NonSeparableResize {
             16,
             stop,
         )?;
+        if self.cache_byte_alpha
+            && let Some(sigmoid) = &mut self.sigmoid
+        {
+            if self.byte_alpha_sigmoid.is_none() {
+                let mut lut = bytemuck::allocation::try_zeroed_slice_box::<f32>(65_536)
+                    .map_err(|_| at!(ConvertResizeError::Allocation))?;
+                lut.fill(f32::NAN);
+                self.byte_alpha_sigmoid = Some(lut);
+            }
+            let lut = self.byte_alpha_sigmoid.as_deref_mut().unwrap();
+            let output = &mut sigmoid[offset..offset + width];
+            for ((src, decoded), dst) in bytes
+                .as_chunks::<4>()
+                .0
+                .chunks(1024)
+                .zip(row.chunks(1024))
+                .zip(output.chunks_mut(1024))
+            {
+                check_stop(stop)?;
+                for ((&[r, g, b, a], &[lr, lg, lb, alpha]), dst) in src.iter().zip(decoded).zip(dst)
+                {
+                    // For these descriptors each decoded lane depends only
+                    // on its own RGBA8 code and the byte alpha. Cache the
+                    // inverse of the actual converter output on first use.
+                    let bank = &mut lut[usize::from(a) * 256..][..256];
+                    for (dst, (code, decoded)) in
+                        dst[..3].iter_mut().zip([(r, lr), (g, lg), (b, lb)])
+                    {
+                        let cached = &mut bank[usize::from(code)];
+                        if cached.is_nan() {
+                            *cached = self.sampling.sigmoid.inverse(decoded);
+                        }
+                        *dst = *cached;
+                    }
+                    dst[3] = alpha;
+                }
+            }
+            return Ok(());
+        }
         for chunk in row.chunks_mut(1024) {
             check_stop(stop)?;
             for pixel in chunk {
