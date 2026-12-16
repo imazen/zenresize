@@ -36,6 +36,7 @@ struct Sampling {
     ewa: Option<Ewa>,
     sigmoid: Sigmoid,
     bounded_srgb: bool,
+    doubled_xy: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -182,6 +183,7 @@ impl NonSeparableResize {
                 radius_y,
                 ewa: Ewa::new(scale_x, scale_y, filter),
                 sigmoid: Sigmoid::new(),
+                doubled_xy: scale_x == 0.5 && scale_y == 0.5 && ow.max(oh) <= 1 << 23,
                 bounded_srgb: config.input == zenpixels::PixelFormat::RGBA8_SRGB
                     && config.output == zenpixels::PixelFormat::RGBA8_SRGB,
             },

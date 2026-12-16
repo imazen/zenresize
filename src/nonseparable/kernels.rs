@@ -412,6 +412,7 @@ impl NoHaloGrid {
         output: &mut [[f32; 4]],
         stop: &dyn Stop,
     ) -> Result<(), At<ConvertResizeError>> {
+        let preweighted = sampling.doubled_xy && sampling.bounded_srgb;
         let fy = 2.0 * y;
         let y0 = libm::floorf(fy);
         let u = fy - y0;
@@ -458,7 +459,12 @@ impl NoHaloGrid {
                         let three = p[x + i..][..3].as_chunks::<3>().0[0];
                         three.map(|pixel| f32x4::from_array_t(token, pixel))
                     });
-                    *corner = lbb_corner(token, stencil).map(f32x4::to_array);
+                    let corner_values = lbb_corner(token, stencil);
+                    *corner = if preweighted {
+                        half_phase_corners(token, corner_values).map(f32x4::to_array)
+                    } else {
+                        corner_values.map(f32x4::to_array)
+                    };
                 }
             }
             self.corner_tags[slot] = Some(row);
@@ -466,6 +472,24 @@ impl NoHaloGrid {
 
         let top = (y0.rem_euclid(2) as usize) * self.columns;
         let bottom = self.columns - top;
+        if preweighted {
+            let upper = &self.corners[top..][..self.columns];
+            let lower = &self.corners[bottom..][..self.columns];
+            for (tile, dest) in output.chunks_mut(32).enumerate() {
+                check_stop(stop)?;
+                let x = tile * 32;
+                for (i, pixel) in dest.iter_mut().enumerate() {
+                    let col = x + i;
+                    let tl = f32x4::from_array_t(token, upper[col][0]);
+                    let tr = f32x4::from_array_t(token, upper[col + 1][1]);
+                    let bl = f32x4::from_array_t(token, lower[col][2]);
+                    let br = f32x4::from_array_t(token, lower[col + 1][3]);
+                    *pixel = (((f32x4::zero_t(token) + tl) + tr) + bl + br).to_array();
+                }
+            }
+            return Ok(());
+        }
+
         let hy = hermite(u);
         let half = hermite(0.5);
         for (tile, dest) in output.chunks_mut(32).enumerate() {
@@ -498,6 +522,24 @@ impl NoHaloGrid {
         }
         Ok(())
     }
+}
+
+/// At (1/2, 1/2) the two value weights agree, and derivative weights
+/// differ only in sign. Reuse those products without reassociating sums.
+#[inline(always)]
+fn half_phase_corners<T: F32x4Backend>(token: T, [z, dx, dy, dxy]: [f32x4<T>; 4]) -> [f32x4<T>; 4] {
+    let half = f32x4::splat_t(token, 0.5);
+    let eighth = f32x4::splat_t(token, 0.125);
+    let z = z * half * half;
+    let dx = dx * eighth * half;
+    let dy = dy * half * eighth;
+    let dxy = dxy * eighth * eighth;
+    [
+        (z + dx) + dy + dxy,
+        (z - dx) + dy - dxy,
+        (z + dx) - dy - dxy,
+        (z - dx) - dy + dxy,
+    ]
 }
 
 #[inline(always)]
