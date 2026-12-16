@@ -32,10 +32,29 @@ pub(super) fn render(
     caches: RowCaches<'_>,
     stop: &dyn Stop,
 ) -> Result<(), At<ConvertResizeError>> {
+    if let Some(grid) = caches.nohalo {
+        return attuned!(
+            render_grid(grid, sources.linear, sampling, y as f32, output, stop),
+            [_v4(cfg(avx512)), _v3, _neon, _wasm128, _scalar]
+        );
+    }
     attuned!(
-        render_row(sampling, sources, y, output, caches, stop),
+        render_row(sampling, sources, y, output, caches.phases, stop),
         [_v4(cfg(avx512)), _v3, _neon, _wasm128, _scalar]
     )
+}
+
+#[attune(_*_t, +v4(cfg(avx512)))]
+fn render_grid(
+    token: Token,
+    grid: &mut NoHaloGrid,
+    src: Rows<'_>,
+    sampling: &Sampling,
+    y: f32,
+    output: &mut [[f32; 4]],
+    stop: &dyn Stop,
+) -> Result<(), At<ConvertResizeError>> {
+    grid.render(token, &src, sampling, y, output, stop)
 }
 
 #[attune(_*_t, +v4(cfg(avx512)))]
@@ -45,16 +64,13 @@ fn render_row(
     sources: RowSources<'_>,
     y: f64,
     output: &mut [[f32; 4]],
-    caches: RowCaches<'_>,
+    phases: &mut EwaPhases,
     stop: &dyn Stop,
 ) -> Result<(), At<ConvertResizeError>> {
     let RowSources {
         linear: src,
         sigmoid,
     } = sources;
-    if let Some(grid) = caches.nohalo {
-        return grid.render(token, &src, sampling, y as f32, output, stop);
-    }
     let mut mitchell = matches!(sampling.filter, NonSeparableFilter::LoHalo)
         .then(|| MitchellRow::new(&sigmoid, y as f32));
     let mut nohalo = FineWindow::new(token);
@@ -79,7 +95,7 @@ fn render_row(
                 }
             };
             *out = if let Some(ewa) = sampling.ewa {
-                let avg = caches.phases.average(token, &ewa, &src, x, y, stop)?;
+                let avg = phases.average(token, &ewa, &src, x, y, stop)?;
                 core::array::from_fn(|c| ewa.theta * up[c] + (1.0 - ewa.theta) * avg[c])
             } else {
                 up
@@ -369,10 +385,22 @@ impl NoHaloGrid {
         let top = (y0.rem_euclid(2) as usize) * self.columns;
         let bottom = self.columns - top;
         let hy = hermite(u);
+        // At 2×, all sample x coordinates have fine-grid fraction 1/2.
+        // Restrict the shortcut to widths where f32 represents each quarter pixel.
+        let doubled = sampling.scale_x == 0.5 && output.len() <= 1 << 23;
+        let half = hermite(0.5);
         for (tile, dest) in output.chunks_mut(32).enumerate() {
             check_stop(stop)?;
             for (i, pixel) in dest.iter_mut().enumerate() {
-                let x = ((tile * 32 + i) as f64 + 0.5) * sampling.scale_x - 0.5;
+                let ox = tile * 32 + i;
+                if doubled {
+                    *pixel = evaluate_hermite(token, half, hy, |cx, cy| {
+                        self.corners[[top, bottom][cy] + ox + cx]
+                            .map(|v| f32x4::from_array_t(token, v))
+                    });
+                    continue;
+                }
+                let x = (ox as f64 + 0.5) * sampling.scale_x - 0.5;
                 let fx = 2.0 * x as f32;
                 let x0 = libm::floorf(fx);
                 let t = fx - x0;
