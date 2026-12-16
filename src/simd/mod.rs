@@ -16,6 +16,8 @@ mod rgb;
 pub(crate) use output::encode_i16_output;
 #[cfg(all(target_arch = "x86_64", feature = "avx512"))]
 pub(crate) use rgb::RgbDownscale;
+#[cfg(target_arch = "x86_64")]
+pub(crate) use rgb::RgbUpscale;
 pub(crate) use rgb::u8_to_f16 as rgb8_to_f16_row;
 
 mod scalar;

@@ -323,6 +323,8 @@ pub struct StreamingResize<B: Background = NoBackground> {
 
     // === f32 path fields (empty when i16 path is active) ===
     h_weights: Option<F32WeightTable>,
+    #[cfg(target_arch = "x86_64")]
+    rgb_upscale: Option<simd::RgbUpscale>,
     #[cfg(all(target_arch = "x86_64", feature = "avx512"))]
     rgb_downscale: Option<simd::RgbDownscale>,
     /// V-weights always allocated (used for scheduling even in i16 mode).
@@ -841,6 +843,13 @@ impl<B: Background> StreamingResize<B> {
                     } else {
                         None
                     };
+                #[cfg(target_arch = "x86_64")]
+                let rgb_upscale = if channels == 3 && config.output_sample_type() == SampleType::U8
+                {
+                    simd::RgbUpscale::new(&h_weights, resize_in_w as usize)
+                } else {
+                    None
+                };
                 let h_padding = h_weights.max_taps * channels;
                 let v_cache_row_len = (in_row_len + h_padding).next_multiple_of(RGB_F16_ROW_ALIGN);
 
@@ -852,6 +861,8 @@ impl<B: Background> StreamingResize<B> {
                     config,
                     path,
                     h_weights: Some(h_weights),
+                    #[cfg(target_arch = "x86_64")]
+                    rgb_upscale,
                     #[cfg(all(target_arch = "x86_64", feature = "avx512"))]
                     rgb_downscale,
                     v_weights,
@@ -923,6 +934,8 @@ impl<B: Background> StreamingResize<B> {
                     config,
                     path,
                     h_weights: None,
+                    #[cfg(target_arch = "x86_64")]
+                    rgb_upscale: None,
                     #[cfg(all(target_arch = "x86_64", feature = "avx512"))]
                     rgb_downscale: None,
                     v_weights,
@@ -1000,6 +1013,8 @@ impl<B: Background> StreamingResize<B> {
                     config,
                     path,
                     h_weights: None,
+                    #[cfg(target_arch = "x86_64")]
+                    rgb_upscale: None,
                     #[cfg(all(target_arch = "x86_64", feature = "avx512"))]
                     rgb_downscale: None,
                     v_weights,
@@ -2598,6 +2613,17 @@ impl<B: Background> StreamingResize<B> {
             && plan.filter(
                 &self.temp_v_output,
                 &mut self.temp_input_f32,
+                &mut self.temp_output_f32[..out_row_len],
+                h_weights,
+            )
+        {
+            self.output_rows_produced += 1;
+            return;
+        }
+        #[cfg(target_arch = "x86_64")]
+        if let Some(plan) = &self.rgb_upscale
+            && plan.apply(
+                &self.temp_v_output,
                 &mut self.temp_output_f32[..out_row_len],
                 h_weights,
             )
