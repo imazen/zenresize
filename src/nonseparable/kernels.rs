@@ -40,6 +40,8 @@ fn render_row(
 ) -> Result<(), At<ConvertResizeError>> {
     let mut mitchell = matches!(sampling.filter, NonSeparableFilter::LoHalo)
         .then(|| MitchellRow::new(&sigmoid, y as f32));
+    let nohalo = matches!(sampling.filter, NonSeparableFilter::NoHalo)
+        .then(|| NoHaloRow::new(&src, y as f32));
     for (tile, dest) in output.chunks_mut(32).enumerate() {
         check_stop(stop)?;
         for (col, out) in dest.iter_mut().enumerate() {
@@ -47,7 +49,10 @@ fn render_row(
             let x = (ox as f64 + 0.5) * sampling.scale_x - 0.5;
             let up = match sampling.filter {
                 NonSeparableFilter::NoHalo => {
-                    nohalo_lbb(token, &src, x as f32, y as f32, sampling.bounded_srgb)
+                    nohalo
+                        .as_ref()
+                        .unwrap()
+                        .sample(token, &src, x as f32, sampling.bounded_srgb)
                 }
                 NonSeparableFilter::LoHalo => {
                     let [r, g, b, a] = mitchell.as_mut().unwrap().sample(token, x as f32);
@@ -215,38 +220,110 @@ fn hermite(t: f32) -> [f32; 4] {
     ]
 }
 
-/// Nohalo-LBB at input position (x, y), pixel centres at integers.
-fn nohalo_lbb<T: F32x4Backend>(
-    token: T,
-    src: &Rows<'_>,
-    x: f32,
-    y: f32,
-    bounded_srgb: bool,
-) -> [f32; 4] {
-    // Fine grid coordinates: original pixel i is fine index 2i.
-    let fx = 2.0 * x;
-    let fy = 2.0 * y;
-    let x0 = libm::floorf(fx);
-    let y0 = libm::floorf(fy);
-    let (t, u) = (fx - x0, fy - y0);
-    let (x0, y0) = (x0 as isize, y0 as isize);
+/// Clamped original rows covering the 4×4 fine-grid stencil and its slopes.
+struct NoHaloRow<'a> {
+    rows: [&'a [[f32; 4]]; 5],
+    y0: isize,
+    fraction: f32,
+    vertical: [f32; 4],
+}
 
-    if bounded_srgb && t == 0.0 && u == 0.0 {
-        // At a grid vertex, the Hermite derivatives and other corners have
-        // zero weight. This shortcut is safe for the bounded byte input.
-        return (f32x4::zero_t(token) + nohalo_fine(token, src, x0, y0)).to_array();
-    }
-
-    // 4×4 fine block covering the 3×3 neighbourhoods of the 2×2 corners.
-    let mut f = [[f32x4::zero_t(token); 4]; 4];
-    for (r, frow) in f.iter_mut().enumerate() {
-        for (c, v) in frow.iter_mut().enumerate() {
-            *v = nohalo_fine(token, src, x0 - 1 + c as isize, y0 - 1 + r as isize);
+impl<'a> NoHaloRow<'a> {
+    fn new(src: &Rows<'a>, y: f32) -> Self {
+        let fy = 2.0 * y;
+        let y0 = libm::floorf(fy);
+        let fraction = fy - y0;
+        let y0 = y0 as isize;
+        let top = (y0 - 1).div_euclid(2) - 1;
+        Self {
+            rows: core::array::from_fn(|i| clamped_row(src, top + i as isize)),
+            y0,
+            fraction,
+            vertical: hermite(fraction),
         }
     }
 
-    let hx = hermite(t);
-    let hy = hermite(u);
+    #[inline]
+    fn sample<T: F32x4Backend>(
+        &self,
+        token: T,
+        src: &Rows<'_>,
+        x: f32,
+        bounded_srgb: bool,
+    ) -> [f32; 4] {
+        let fx = 2.0 * x;
+        let x0 = libm::floorf(fx);
+        let t = fx - x0;
+        let x0 = x0 as isize;
+        if bounded_srgb && t == 0.0 && self.fraction == 0.0 {
+            // Only the value at this vertex has nonzero Hermite weight.
+            return (f32x4::zero_t(token) + nohalo_fine(token, src, x0, self.y0)).to_array();
+        }
+
+        let left = (x0 - 1).div_euclid(2) - 1;
+        let width = self.rows[0].len() as isize;
+        let columns: [usize; 5] =
+            core::array::from_fn(|i| (left + i as isize).clamp(0, width - 1) as usize);
+        let patch = self
+            .rows
+            .map(|row| columns.map(|col| f32x4::from_array_t(token, row[col])));
+        let sx: [[f32x4<T>; 3]; 3] = core::array::from_fn(|r| {
+            core::array::from_fn(|c| {
+                let [a, b, d] = [patch[r + 1][c], patch[r + 1][c + 1], patch[r + 1][c + 2]];
+                minmod(token, d - b, b - a)
+            })
+        });
+        let sy: [[f32x4<T>; 3]; 3] = core::array::from_fn(|r| {
+            core::array::from_fn(|c| {
+                let [a, b, d] = [patch[r][c + 1], patch[r + 1][c + 1], patch[r + 2][c + 1]];
+                minmod(token, d - b, b - a)
+            })
+        });
+        let half = f32x4::splat_t(token, 0.5);
+        let quarter = f32x4::splat_t(token, 0.25);
+        let eighth = f32x4::splat_t(token, 0.125);
+        let phase_x = (x0 - 1).rem_euclid(2) as usize;
+        let phase_y = (self.y0 - 1).rem_euclid(2) as usize;
+        let mut f = [[f32x4::zero_t(token); 4]; 4];
+        for (r, row) in f.iter_mut().enumerate() {
+            let ry = r + phase_y;
+            let j = ry / 2;
+            for (c, val) in row.iter_mut().enumerate() {
+                let rx = c + phase_x;
+                let i = rx / 2;
+                let a = patch[j + 1][i + 1];
+                *val = match (rx % 2, ry % 2) {
+                    (0, 0) => a,
+                    (1, 0) => {
+                        half * (a + patch[j + 1][i + 2]) + quarter * (sx[j][i] - sx[j][i + 1])
+                    }
+                    (0, 1) => {
+                        half * (a + patch[j + 2][i + 1]) + quarter * (sy[j][i] - sy[j + 1][i])
+                    }
+                    _ => {
+                        let [b, c, d] = [
+                            patch[j + 1][i + 2],
+                            patch[j + 2][i + 1],
+                            patch[j + 2][i + 2],
+                        ];
+                        quarter * (a + b + c + d)
+                            + eighth * (sx[j][i] - sx[j][i + 1] + sx[j + 1][i] - sx[j + 1][i + 1])
+                            + eighth * (sy[j][i] + sy[j][i + 1] - sy[j + 1][i] - sy[j + 1][i + 1])
+                    }
+                };
+            }
+        }
+        lbb_evaluate(token, &f, hermite(t), self.vertical)
+    }
+}
+
+#[inline]
+fn lbb_evaluate<T: F32x4Backend>(
+    token: T,
+    f: &[[f32x4<T>; 4]; 4],
+    hx: [f32; 4],
+    hy: [f32; 4],
+) -> [f32; 4] {
     let mut acc = f32x4::zero_t(token);
     for (cy, wy) in [(0usize, (hy[0], hy[1])), (1, (hy[2], hy[3]))] {
         for (cx, wx) in [(0usize, (hx[0], hx[1])), (1, (hx[2], hx[3]))] {
@@ -439,9 +516,8 @@ pub(super) struct EwaPhases {
 
 struct EwaPhase {
     key: Option<PhaseKey>,
-    rows: [(i8, u8); CACHED_ROWS],
+    rows: [(i8, i8, u8); CACHED_ROWS],
     row_count: usize,
-    x_offsets: [i8; CACHED_TAPS],
     weights: [f64; CACHED_TAPS],
     total: f64,
 }
@@ -458,9 +534,8 @@ impl EwaPhases {
         Self {
             entries: core::array::from_fn(|_| EwaPhase {
                 key: None,
-                rows: [(0, 0); CACHED_ROWS],
+                rows: [(0, 0, 0); CACHED_ROWS],
                 row_count: 0,
-                x_offsets: [0; CACHED_TAPS],
                 weights: [0.0; CACHED_TAPS],
                 total: 0.0,
             }),
@@ -521,18 +596,21 @@ impl EwaPhase {
         for oy in key.y[0]..=key.y[1] {
             let dy = ((cy + isize::from(oy)) as f64 - y) / ewa.sy;
             let start = tap;
+            let mut first = 0;
             for ox in key.x[0]..=key.x[1] {
                 let dx = ((cx + isize::from(ox)) as f64 - x) / ewa.sx;
                 let r2 = dx * dx + dy * dy;
                 if r2 < radius2 {
                     let w = ewa.weight(libm::sqrt(r2));
-                    self.x_offsets[tap] = ox;
+                    if tap == start {
+                        first = ox;
+                    }
                     self.weights[tap] = w;
                     self.total += w;
                     tap += 1;
                 }
             }
-            self.rows[self.row_count] = (oy, (tap - start) as u8);
+            self.rows[self.row_count] = (oy, first, (tap - start) as u8);
             self.row_count += 1;
         }
     }
@@ -541,14 +619,24 @@ impl EwaPhase {
     fn sample<T: F64x4Backend>(&self, token: T, src: &Rows<'_>, cx: isize, cy: isize) -> [f32; 4] {
         let mut acc = f64x4::zero_t(token);
         let mut tap = 0;
-        for &(oy, count) in &self.rows[..self.row_count] {
+        for &(oy, first, count) in &self.rows[..self.row_count] {
             let row = clamped_row(src, cy + isize::from(oy));
-            let end = tap + usize::from(count);
-            for (&dx, &w) in self.x_offsets[tap..end].iter().zip(&self.weights[tap..end]) {
-                let x = (cx + isize::from(dx)).clamp(0, src.width as isize - 1) as usize;
-                acc += f64x4::from_array_t(token, row[x].map(f64::from)) * f64x4::splat_t(token, w);
+            let start_x = cx + isize::from(first);
+            let count = usize::from(count);
+            let weights = &self.weights[tap..tap + count];
+            if let Some(pixels) = row.get(start_x as usize..(start_x + count as isize) as usize) {
+                for (pixel, &w) in pixels.iter().zip(weights) {
+                    acc +=
+                        f64x4::from_array_t(token, pixel.map(f64::from)) * f64x4::splat_t(token, w);
+                }
+            } else {
+                for (i, &w) in weights.iter().enumerate() {
+                    let x = (start_x + i as isize).clamp(0, src.width as isize - 1) as usize;
+                    acc += f64x4::from_array_t(token, row[x].map(f64::from))
+                        * f64x4::splat_t(token, w);
+                }
             }
-            tap = end;
+            tap += count;
         }
         (acc / f64x4::splat_t(token, self.total))
             .to_array()
