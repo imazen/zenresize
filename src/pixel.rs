@@ -80,6 +80,7 @@ fn validate_pixel_format(format: &PixelFormat) -> Result<(), &'static str> {
     let supported_order = matches!(
         format.layout().order(),
         ChannelOrder::Gray
+            | ChannelOrder::GrayAlpha
             | ChannelOrder::Rgb
             | ChannelOrder::Bgr
             | ChannelOrder::Rgba
