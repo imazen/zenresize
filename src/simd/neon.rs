@@ -180,13 +180,52 @@ pub(crate) fn filter_h_u8_i16_neon_t(
 
 #[archmage::attune(wrap)]
 pub(crate) fn filter_h_u8_to_i16_neon_t(
-    _token: NeonToken,
+    token: NeonToken,
     input: &[u8],
     output: &mut [i16],
     weights: &I16WeightTable,
     channels: usize,
 ) {
-    super::wide_kernels::filter_h_u8_to_i16_impl_neon_t(_token, input, output, weights, channels)
+    if channels != 4 {
+        return super::wide_kernels::filter_h_u8_to_i16_impl_neon_t(
+            token, input, output, weights, channels,
+        );
+    }
+
+    for (x, output) in output[..weights.len() * 4]
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .enumerate()
+    {
+        let left = weights.left[x] as usize;
+        let w = weights.weights(x);
+        let (blocks, tail) = w.as_chunks::<4>();
+        let (samples, rem) = input[left * 4..(left + w.len()) * 4].as_chunks::<16>();
+        let mut lo = vdupq_n_s32(0);
+        let mut hi = vdupq_n_s32(0);
+
+        for (pixels, weights) in samples.iter().zip(blocks) {
+            let rgba = vld1q_u8(pixels);
+            let first = vreinterpretq_s16_u16(vmovl_u8(vget_low_u8(rgba)));
+            let second = vreinterpretq_s16_u16(vmovl_high_u8(rgba));
+            let w = vld1_s16(weights);
+            lo = vmlal_lane_s16::<0>(lo, vget_low_s16(first), w);
+            hi = vmlal_lane_s16::<1>(hi, vget_high_s16(first), w);
+            lo = vmlal_lane_s16::<2>(lo, vget_low_s16(second), w);
+            hi = vmlal_lane_s16::<3>(hi, vget_high_s16(second), w);
+        }
+        for (&[r, g, b, a], &weight) in rem.as_chunks::<4>().0.iter().zip(tail) {
+            let pixel = vld1_s16(&[i16::from(r), i16::from(g), i16::from(b), i16::from(a)]);
+            lo = vmlal_n_s16(lo, pixel, weight);
+        }
+
+        // One Q14 rounding, after all taps. The signed result retains overshoot.
+        vst1_s16(
+            output,
+            vrshrn_n_s32::<{ crate::weights::I16_PRECISION }>(vaddq_s32(lo, hi)),
+        );
+    }
 }
 
 #[archmage::attune(wrap)]
