@@ -8,7 +8,9 @@
 #![allow(clippy::too_many_arguments)]
 
 mod output;
+mod rgb;
 pub(crate) use output::encode_i16_output;
+pub(crate) use rgb::u8_to_f16 as rgb8_to_f16_row;
 
 mod scalar;
 #[allow(unused_imports)]
@@ -53,6 +55,9 @@ pub(crate) fn filter_h_row_f32(
     weights: &F32WeightTable,
     channels: usize,
 ) {
+    if channels == 3 {
+        return rgb::filter_f32(input, output, weights);
+    }
     archmage::incant!(filter_h_row_f32(input, output, weights, channels))
 }
 
@@ -88,6 +93,18 @@ pub(crate) fn u8_to_f32_row(input: &[u8], output: &mut [f32]) {
 /// Convert a row of f32 pixels to u8 (multiply by 255, round, clamp).
 pub(crate) fn f32_to_u8_row(input: &[f32], output: &mut [u8]) {
     archmage::incant!(f32_to_u8_row(input, output))
+}
+
+/// Encode RGB with the scalar path's two roundings at every tier.
+pub(crate) fn f32_to_rgb8_row(input: &[f32], output: &mut [u8]) {
+    #[cfg(target_arch = "x86_64")]
+    {
+        use archmage::SimdToken;
+        if let Some(token) = archmage::X64V3Token::summon() {
+            return x86::f32_to_u8_row_exact_v3_t(token, input, output);
+        }
+    }
+    f32_to_u8_row(input, output);
 }
 
 /// FUSED `u8 -> f32` + premultiply for one RGBA row.
@@ -315,12 +332,35 @@ pub(crate) fn filter_h_row_f32_to_f16(
     weights: &F32WeightTable,
     channels: usize,
 ) {
+    if channels == 3 {
+        return rgb::filter_f16(input, output, weights);
+    }
     archmage::incant!(filter_h_row_f32_to_f16(input, output, weights, channels))
 }
 
 /// Streaming V-filter: f16 rows → f32 output via f32 weights.
 pub(crate) fn filter_v_row_f16(rows: &[&[u16]], output: &mut [f32], weights: &[f32]) {
     archmage::incant!(filter_v_row_f16(rows, output, weights))
+}
+
+/// Match scalar tap arithmetic for RGB8, where a changed rounding can
+/// move the encoded value across a quantization boundary.
+pub(crate) fn filter_v_row_f16_exact(rows: &[&[u16]], output: &mut [f32], weights: &[f32]) {
+    #[cfg(target_arch = "x86_64")]
+    {
+        use archmage::SimdToken;
+        #[cfg(feature = "avx512")]
+        if output.len() >= 64
+            && output.len().is_multiple_of(64)
+            && let Some(token) = archmage::X64V4Token::summon()
+        {
+            return x86::filter_v_row_f16_exact_v4_t(token, rows, output, weights);
+        }
+        if let Some(token) = archmage::X64V3Token::summon() {
+            return x86::filter_v_row_f16_exact_v3_t(token, rows, output, weights);
+        }
+    }
+    filter_v_row_f16(rows, output, weights);
 }
 
 /// Batch V-filter for fullframe: f16 intermediate → f32 output.

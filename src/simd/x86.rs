@@ -63,9 +63,28 @@ pub(crate) fn u8_to_f32_row_v3(_token: X64V3Token, input: &[u8], output: &mut [f
     }
 }
 
+#[archmage::attune(v3)]
+fn mul_add_f32x8<const FUSED: bool>(a: __m256, b: __m256, c: __m256) -> __m256 {
+    if FUSED {
+        _mm256_fmadd_ps(a, b, c)
+    } else {
+        _mm256_add_ps(_mm256_mul_ps(a, b), c)
+    }
+}
+
 /// Convert f32 → u8 (× 255 + 0.5, clamp) using AVX2.
 #[archmage::arcane]
 pub(crate) fn f32_to_u8_row_v3(_token: X64V3Token, input: &[f32], output: &mut [u8]) {
+    f32_to_u8_row_inner::<true>(input, output);
+}
+
+#[archmage::attune(wrap)]
+pub(super) fn f32_to_u8_row_exact_v3_t(_token: X64V3Token, input: &[f32], output: &mut [u8]) {
+    f32_to_u8_row_inner::<false>(input, output);
+}
+
+#[archmage::attune(v3)]
+fn f32_to_u8_row_inner<const FUSED: bool>(input: &[f32], output: &mut [u8]) {
     debug_assert_eq!(input.len(), output.len());
     let len = input.len();
     let scale = _mm256_set1_ps(255.0);
@@ -78,7 +97,7 @@ pub(crate) fn f32_to_u8_row_v3(_token: X64V3Token, input: &[f32], output: &mut [
 
     for (in_chunk, out_chunk) in in_chunks.iter().zip(out_chunks.iter_mut()) {
         let floats = _mm256_loadu_ps(in_chunk);
-        let scaled = _mm256_fmadd_ps(floats, scale, half);
+        let scaled = mul_add_f32x8::<FUSED>(floats, scale, half);
         let clamped = _mm256_min_ps(_mm256_max_ps(scaled, zero), max_val);
         let ints = _mm256_cvttps_epi32(clamped);
         // Pack 8×i32 → 8×u8 via two-stage pack
@@ -164,7 +183,6 @@ pub(crate) fn filter_h_row_f32_v3(
 ) {
     match channels {
         4 => filter_h_4ch(_token, input, output, weights),
-        3 => filter_h_3ch(_token, input, output, weights),
         _ => filter_h_generic(_token, input, output, weights, channels),
     }
 }
@@ -259,34 +277,6 @@ fn filter_h_4ch(_token: X64V3Token, input: &[f32], output: &mut [f32], weights: 
         }
 
         _mm_storeu_ps(idx_mut(out_pixels, out_x), acc_128);
-    }
-}
-
-/// Horizontal filter for 3-channel (RGB) data.
-/// Scalar with compiler auto-vectorization.
-#[archmage::rite]
-fn filter_h_3ch(_token: X64V3Token, input: &[f32], output: &mut [f32], weights: &F32WeightTable) {
-    let out_width = weights.len();
-
-    for out_x in 0..out_width {
-        let left = weights.left[out_x] as usize;
-        let w = weights.weights(out_x);
-        let out_offset = out_x * 3;
-
-        let mut acc0 = 0.0f32;
-        let mut acc1 = 0.0f32;
-        let mut acc2 = 0.0f32;
-
-        for (t, &weight) in w.iter().enumerate() {
-            let in_offset = (left + t) * 3;
-            acc0 += input[in_offset] * weight;
-            acc1 += input[in_offset + 1] * weight;
-            acc2 += input[in_offset + 2] * weight;
-        }
-
-        output[out_offset] = acc0;
-        output[out_offset + 1] = acc1;
-        output[out_offset + 2] = acc2;
     }
 }
 
@@ -2460,7 +2450,6 @@ pub(crate) fn filter_h_row_f32_to_f16_v3(
 ) {
     match channels {
         4 => filter_h_4ch_to_f16(_token, input, output, weights),
-        3 => filter_h_3ch_to_f16(_token, input, output, weights),
         _ => filter_h_generic_to_f16(_token, input, output, weights, channels),
     }
 }
@@ -2507,36 +2496,6 @@ fn filter_h_4ch_to_f16(
     }
 }
 
-/// 3-channel horizontal filter: f32 → f16 output (scalar accumulation).
-#[archmage::rite]
-fn filter_h_3ch_to_f16(
-    _token: X64V3Token,
-    input: &[f32],
-    output: &mut [u16],
-    weights: &F32WeightTable,
-) {
-    for out_x in 0..weights.len() {
-        let left = weights.left[out_x] as usize;
-        let w = weights.weights(out_x);
-        let out_offset = out_x * 3;
-
-        let mut acc0 = 0.0f32;
-        let mut acc1 = 0.0f32;
-        let mut acc2 = 0.0f32;
-
-        for (t, &weight) in w.iter().enumerate() {
-            let in_offset = (left + t) * 3;
-            acc0 += input[in_offset] * weight;
-            acc1 += input[in_offset + 1] * weight;
-            acc2 += input[in_offset + 2] * weight;
-        }
-
-        output[out_offset] = super::scalar::f32_to_f16_soft(acc0);
-        output[out_offset + 1] = super::scalar::f32_to_f16_soft(acc1);
-        output[out_offset + 2] = super::scalar::f32_to_f16_soft(acc2);
-    }
-}
-
 /// Generic-channel horizontal filter: f32 → f16 output (scalar).
 #[archmage::rite]
 fn filter_h_generic_to_f16(
@@ -2572,11 +2531,62 @@ pub(crate) fn filter_v_row_f16_v3(
     output: &mut [f32],
     weights: &[f32],
 ) {
+    filter_v_row_f16_inner::<true>(_token, rows, output, weights);
+}
+
+#[cfg(feature = "avx512")]
+#[archmage::attune(_v4_t)]
+pub(super) fn filter_v_row_f16_exact(
+    token: Token,
+    rows: &[&[u16]],
+    output: &mut [f32],
+    weights: &[f32],
+) {
+    use magetypes::{numerics::HalfConvert, simd::generic::f32x16};
+
+    const HALF: u32 = HalfConvert::new().all_floats().normalize().bits();
+
+    debug_assert_eq!(rows.len(), weights.len());
+    let (blocks, tail) = output.as_chunks_mut::<64>();
+    debug_assert!(tail.is_empty());
+    for (i, block) in blocks.iter_mut().enumerate() {
+        let base = i * 64;
+        let mut acc = [f32x16::zero_t(token); 4];
+        for (row, &weight) in rows.iter().zip(weights) {
+            let w = f32x16::splat_t(token, weight);
+            let src = row[base..base + 64].as_chunks::<16>().0;
+            for (acc, bits) in acc.iter_mut().zip(src) {
+                *acc += f32x16::from_f16_with_t::<HALF>(token, bits) * w;
+            }
+        }
+        for (dst, acc) in block.as_chunks_mut::<16>().0.iter_mut().zip(acc) {
+            acc.store(dst);
+        }
+    }
+}
+
+#[archmage::attune(wrap)]
+pub(super) fn filter_v_row_f16_exact_v3_t(
+    token: X64V3Token,
+    rows: &[&[u16]],
+    output: &mut [f32],
+    weights: &[f32],
+) {
+    filter_v_row_f16_inner::<false>(token, rows, output, weights);
+}
+
+#[archmage::rite]
+fn filter_v_row_f16_inner<const FUSED: bool>(
+    token: X64V3Token,
+    rows: &[&[u16]],
+    output: &mut [f32],
+    weights: &[f32],
+) {
     let width = output.len();
     debug_assert_eq!(rows.len(), weights.len());
 
-    if (32..=512).contains(&width) {
-        filter_v_f16_short(_token, rows, output, weights);
+    if width >= 32 && (!FUSED || width <= 512) {
+        filter_v_f16_short::<FUSED>(token, rows, output, weights);
         return;
     }
 
@@ -2618,10 +2628,10 @@ pub(crate) fn filter_v_row_f16_v3(
             let a2 = _mm256_loadu_ps(&oc[2]);
             let a3 = _mm256_loadu_ps(&oc[3]);
 
-            _mm256_storeu_ps(&mut oc[0], _mm256_fmadd_ps(s0, w, a0));
-            _mm256_storeu_ps(&mut oc[1], _mm256_fmadd_ps(s1, w, a1));
-            _mm256_storeu_ps(&mut oc[2], _mm256_fmadd_ps(s2, w, a2));
-            _mm256_storeu_ps(&mut oc[3], _mm256_fmadd_ps(s3, w, a3));
+            _mm256_storeu_ps(&mut oc[0], mul_add_f32x8::<FUSED>(s0, w, a0));
+            _mm256_storeu_ps(&mut oc[1], mul_add_f32x8::<FUSED>(s1, w, a1));
+            _mm256_storeu_ps(&mut oc[2], mul_add_f32x8::<FUSED>(s2, w, a2));
+            _mm256_storeu_ps(&mut oc[3], mul_add_f32x8::<FUSED>(s3, w, a3));
         }
 
         // Remaining 8-element chunks
@@ -2632,7 +2642,7 @@ pub(crate) fn filter_v_row_f16_v3(
             let halfs = _mm_loadu_si128(row_chunk);
             let src = _mm256_cvtph_ps(halfs);
             let acc = _mm256_loadu_ps(out_chunk);
-            _mm256_storeu_ps(out_chunk, _mm256_fmadd_ps(src, w, acc));
+            _mm256_storeu_ps(out_chunk, mul_add_f32x8::<FUSED>(src, w, acc));
         }
 
         // Scalar tail
@@ -3728,11 +3738,15 @@ pub(crate) fn filter_v_row_i16_v4(
     }
 }
 
-// Short rows fit a small register block. Keep each component's tap/FMA order
-// while avoiding a load/store of every accumulator after every tap. Wider rows
-// retain the row-major body, which broadcasts each weight once for the row.
+// Keep each component's tap order in a small register block. RGB8 uses this
+// across row widths to avoid loading and storing accumulators after each tap.
 #[archmage::rite]
-fn filter_v_f16_short(_token: X64V3Token, rows: &[&[u16]], output: &mut [f32], weights: &[f32]) {
+fn filter_v_f16_short<const FUSED: bool>(
+    _token: X64V3Token,
+    rows: &[&[u16]],
+    output: &mut [f32],
+    weights: &[f32],
+) {
     let (blocks, rest) = output.as_chunks_mut::<32>();
     for (index, dst) in blocks.iter_mut().enumerate() {
         let base = index * 32;
@@ -3742,7 +3756,7 @@ fn filter_v_f16_short(_token: X64V3Token, rows: &[&[u16]], output: &mut [f32], w
             let chunks = row[base..base + 32].as_chunks::<8>().0;
             for lane in 0..4 {
                 let v = _mm256_cvtph_ps(_mm_loadu_si128(&chunks[lane]));
-                acc[lane] = _mm256_fmadd_ps(v, w, acc[lane]);
+                acc[lane] = mul_add_f32x8::<FUSED>(v, w, acc[lane]);
             }
         }
         let dst = dst.as_chunks_mut::<8>().0;
@@ -3758,7 +3772,7 @@ fn filter_v_f16_short(_token: X64V3Token, rows: &[&[u16]], output: &mut [f32], w
         for (row, &weight) in rows.iter().zip(weights) {
             let src: &[u16; 8] = row[start..start + 8].try_into().unwrap();
             let v = _mm256_cvtph_ps(_mm_loadu_si128(src));
-            acc = _mm256_fmadd_ps(v, _mm256_set1_ps(weight), acc);
+            acc = mul_add_f32x8::<FUSED>(v, _mm256_set1_ps(weight), acc);
         }
         _mm256_storeu_ps(dst, acc);
     }
@@ -3778,6 +3792,32 @@ mod short_float_vertical_tests {
     #[cfg(not(feature = "std"))]
     use alloc::{vec, vec::Vec};
     use archmage::SimdToken;
+    #[test]
+    fn exact_f16_vertical_preserves_scalar_rounding_in_wide_blocks() {
+        let data = [
+            (0..3072).map(|i| (i % 1024) as u16).collect::<Vec<_>>(),
+            (0..3072).map(|i| (i % 1024) as u16 | 0x8000).collect(),
+            (0..3072).map(|i| ((i * 67) % 0x7c00) as u16).collect(),
+        ];
+        let weights = [0.25, -0.187_512_5, 0.031_77];
+        let rows = data.each_ref().map(Vec::as_slice);
+        for width in [1023, 1024, 1025, 3072] {
+            let mut actual = vec![0.0; width];
+            crate::simd::filter_v_row_f16_exact(&rows, &mut actual, &weights);
+            for (col, value) in actual.into_iter().enumerate() {
+                let mut expected = 0.0f32;
+                for (row, weight) in rows.iter().zip(weights) {
+                    expected += super::super::scalar::f16_to_f32_soft(row[col]) * weight;
+                }
+                assert_eq!(
+                    value.to_bits(),
+                    expected.to_bits(),
+                    "width={width} col={col}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn short_f16_vertical_preserves_fma_order() {
         let fma = X64V3Token::summon().is_some();

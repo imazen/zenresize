@@ -36,7 +36,6 @@ pub(super) fn filter_h_row_f32_impl(
 ) {
     match channels {
         4 => filter_h_4ch(token, input, output, weights),
-        3 => filter_h_3ch(input, output, weights),
         _ => filter_h_generic(input, output, weights, channels),
     }
 }
@@ -67,31 +66,6 @@ fn filter_h_4ch<T: magetypes::simd::backends::F32x4Backend>(
             acc += f32x4::from_array_t(token, in_pixels[left + t]) * f32x4::splat_t(token, weight);
         }
         *out_px = acc.to_array();
-    }
-}
-
-/// 3-channel horizontal f32 convolution (scalar, auto-vectorized).
-#[inline(always)]
-fn filter_h_3ch(input: &[f32], output: &mut [f32], weights: &F32WeightTable) {
-    for out_x in 0..weights.len() {
-        let left = weights.left[out_x] as usize;
-        let w = weights.weights(out_x);
-        let out_offset = out_x * 3;
-
-        let mut acc0 = 0.0f32;
-        let mut acc1 = 0.0f32;
-        let mut acc2 = 0.0f32;
-
-        for (t, &weight) in w.iter().enumerate() {
-            let in_offset = (left + t) * 3;
-            acc0 += input[in_offset] * weight;
-            acc1 += input[in_offset + 1] * weight;
-            acc2 += input[in_offset + 2] * weight;
-        }
-
-        output[out_offset] = acc0;
-        output[out_offset + 1] = acc1;
-        output[out_offset + 2] = acc2;
     }
 }
 
