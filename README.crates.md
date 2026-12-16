@@ -44,6 +44,15 @@ Gamut and other format changes use premultiplied linear RGBA f32 in strips of at
 `ConvertResizeLimits` caps image pixels, estimated working bytes, and channel-tap work before allocation. Build the plan from a `ResizeConfig` whose input and output formats match the views. The view descriptors supply byte strides independently of the config. Conversion supports the standard layout, alpha, gamut, range, and transfer routes provided by zenpixels-convert. Routes that require an external ICC engine return a conversion error. The plan reports its estimated owned working bytes for per-request admission.
 
 
+
+## Optional NoHalo and LoHalo resampling
+
+Enable `nonseparable` and construct `NonSeparableResize` with a `ResizeConfig`, `NonSeparableFilter::NoHalo` or `NonSeparableFilter::LoHalo`, and `ConvertResizeLimits`. The same zenpixels view conversion supports 8-bit and 16-bit integer samples, binary16, and f32. The plan filters in premultiplied linear light by default. Use `.srgb()` to select an sRGB working transfer.
+
+The source is read through its caller-owned view. The sampler caches only the rows that can enter the current 2D footprint, and LoHalo caches a second set of sigmoidized rows. Peak working storage depends on input width and vertical footprint rather than the output image area. The plan estimates bytes and bounds work before allocation. It polls cancellation during conversion, output sampling, and large elliptical footprints.
+
+The edge policy is clamp. The API uses the selected 2D filter's footprint and accepts no separable kernel overrides, crop, padding, or post-processing. The pyramid-free elliptical footprint can differ from GEGL on large reductions. Checked reference cases use [GEGL scale-size](https://www.gegl.org/operations/gegl-scale-size.html).
+
 ## Errors
 
 `Resizer::resize` returns the output `Vec` directly and is infallible from the caller's view — it **panics** on misuse (a pixel-format mismatch, or an `input` whose length isn't `input_row_len() × in_height`). Validate inputs up front, or use the streaming API for a fallible path.
