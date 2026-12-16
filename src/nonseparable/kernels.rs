@@ -297,22 +297,14 @@ fn subdivide_row<T: F32x4Backend>(
         let i = x.clamp(0, src.width as isize - 1) as usize;
         rows.map(|row| f32x4::from_array_t(token, row[i]))
     };
-    let slopes = |l: [f32x4<T>; 4], c: [f32x4<T>; 4], r: [f32x4<T>; 4]| {
-        [
-            minmod(token, r[1] - c[1], c[1] - l[1]),
-            minmod(token, r[2] - c[2], c[2] - l[2]),
-            minmod(token, c[2] - c[1], c[1] - c[0]),
-            minmod(token, c[3] - c[2], c[2] - c[1]),
-        ]
-    };
     let eighth = f32x4::splat_t(token, 0.125);
     let (mut left, mut right) = (read(-1), read(0));
-    let mut slope = slopes(left, left, right);
+    let mut slope = subdivision_slopes(token, left, left, right);
     for (tile, block) in output.chunks_mut(32).enumerate() {
         check_stop(stop)?;
         for (i, pair) in block.chunks_mut(2).enumerate() {
             let next = read((tile * 16 + i + 1) as isize);
-            let right_slope = slopes(left, right, next);
+            let right_slope = subdivision_slopes(token, left, right, next);
             let [_, a, c, _] = left;
             let [_, b, d, _] = right;
             let [ax, cx, ay, cy] = slope;
@@ -328,6 +320,23 @@ fn subdivide_row<T: F32x4Backend>(
         }
     }
     Ok(())
+}
+
+// Keep these SIMD operations inside the attuned stencil body. Inlining
+// also keeps the three neighbouring columns in registers on AVX2.
+#[inline(always)]
+fn subdivision_slopes<T: F32x4Backend>(
+    token: T,
+    left: [f32x4<T>; 4],
+    center: [f32x4<T>; 4],
+    right: [f32x4<T>; 4],
+) -> [f32x4<T>; 4] {
+    [
+        minmod(token, right[1] - center[1], center[1] - left[1]),
+        minmod(token, right[2] - center[2], center[2] - left[2]),
+        minmod(token, center[2] - center[1], center[1] - center[0]),
+        minmod(token, center[3] - center[2], center[2] - center[1]),
+    ]
 }
 
 /// LBB value, x/y derivatives and cross derivative at the centre of a 3×3
