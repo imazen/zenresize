@@ -192,7 +192,6 @@ pub(crate) fn filter_h_u8_to_i16_neon_t(
         );
     }
 
-    let input = input.as_chunks::<4>().0;
     for (x, output) in output[..weights.len() * 4]
         .as_chunks_mut::<4>()
         .0
@@ -202,12 +201,12 @@ pub(crate) fn filter_h_u8_to_i16_neon_t(
         let left = weights.left[x] as usize;
         let w = weights.weights(x);
         let (blocks, tail) = w.as_chunks::<4>();
-        let (samples, rem) = input[left..left + w.len()].as_chunks::<4>();
+        let (samples, rem) = input[left * 4..(left + w.len()) * 4].as_chunks::<16>();
         let mut lo = vdupq_n_s32(0);
         let mut hi = vdupq_n_s32(0);
 
         for (pixels, weights) in samples.iter().zip(blocks) {
-            let rgba = vld1q_u8(bytemuck::cast_ref(pixels));
+            let rgba = vld1q_u8(pixels);
             let first = vreinterpretq_s16_u16(vmovl_u8(vget_low_u8(rgba)));
             let second = vreinterpretq_s16_u16(vmovl_high_u8(rgba));
             let w = vld1_s16(weights);
@@ -216,7 +215,7 @@ pub(crate) fn filter_h_u8_to_i16_neon_t(
             lo = vmlal_lane_s16::<2>(lo, vget_low_s16(second), w);
             hi = vmlal_lane_s16::<3>(hi, vget_high_s16(second), w);
         }
-        for (&[r, g, b, a], &weight) in rem.iter().zip(tail) {
+        for (&[r, g, b, a], &weight) in rem.as_chunks::<4>().0.iter().zip(tail) {
             let pixel = vld1_s16(&[i16::from(r), i16::from(g), i16::from(b), i16::from(a)]);
             lo = vmlal_n_s16(lo, pixel, weight);
         }
