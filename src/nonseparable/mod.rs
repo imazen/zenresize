@@ -1,13 +1,14 @@
 //! Bounded color conversion and row caching for the non-separable samplers.
 
 mod kernels;
+mod sigmoid;
 
 use alloc::vec::Vec;
 
 use how_far::Stop;
 use whereat::{At, at};
 use zenpixels::{PixelView, PixelViewMut};
-use zenpixels_convert::RowPlan;
+use zenpixels_convert::{Accelerators, RowPlan};
 
 use crate::ResizeConfig;
 use crate::convert::{
@@ -15,7 +16,7 @@ use crate::convert::{
     working_format,
 };
 
-use kernels::{Ewa, Sigmoid};
+use kernels::{Ewa, EwaPhases, NoHaloGrid, Sigmoid, SigmoidMemo};
 
 /// A halo-suppressing two-dimensional sampler.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,6 +35,7 @@ struct Sampling {
     radius_y: f64,
     ewa: Option<Ewa>,
     sigmoid: Sigmoid,
+    bounded_srgb: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -57,6 +59,7 @@ pub struct NonSeparableResize {
     cache: Vec<[f32; 4]>,
     sigmoid: Option<Vec<[f32; 4]>>,
     row: Vec<[f32; 4]>,
+    nohalo_grid: Option<NoHaloGrid>,
     capacity: usize,
     estimated_bytes: u64,
 }
@@ -129,7 +132,10 @@ impl NonSeparableResize {
         } else {
             1
         };
-        let bytes = (cache_pixels as u128 * cache_copies + u128::from(ow)) * 16 + 16 * 1024;
+        let mut bytes = (cache_pixels as u128 * cache_copies + u128::from(ow)) * 16
+            + 16 * 1024
+            + core::mem::size_of::<EwaPhases>() as u128
+            + core::mem::size_of::<SigmoidMemo>() as u128;
         if work > u128::from(limits.max_tap_samples)
             || bytes > u128::from(limits.max_working_bytes)
             || bytes > isize::MAX as u128
@@ -137,8 +143,28 @@ impl NonSeparableResize {
             return Err(at!(ConvertResizeError::Limit));
         }
 
+        let nohalo_grid =
+            if filter == NonSeparableFilter::NoHalo && scale_x <= 0.5 && scale_y <= 0.5 {
+                let (first, columns) = NoHaloGrid::span(scale_x, ow);
+                let grid_bytes = NoHaloGrid::bytes(columns);
+                let byte_limit = u128::from(limits.max_working_bytes).min(isize::MAX as u128);
+                if bytes + grid_bytes <= byte_limit {
+                    bytes += grid_bytes;
+                    Some(NoHaloGrid::new(first, columns)?)
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+
         let working = working_format(&config.output, config.linear)?;
-        let policy = conversion_policy();
+        let policy = conversion_policy().with_accelerators(
+            Accelerators::LAYOUT
+                .with_strip_simd()
+                .with_srgb()
+                .with_f16(),
+        );
         let input = RowPlan::build(&config.input, &working, &policy, None)
             .map_err(|why| at!(ConvertResizeError::Conversion).at_data(|| why))?;
         let output = RowPlan::build(&working, &config.output, &policy, None)
@@ -156,6 +182,8 @@ impl NonSeparableResize {
                 radius_y,
                 ewa: Ewa::new(scale_x, scale_y, filter),
                 sigmoid: Sigmoid::new(),
+                bounded_srgb: config.input == zenpixels::PixelFormat::RGBA8_SRGB
+                    && config.output == zenpixels::PixelFormat::RGBA8_SRGB,
             },
             input,
             output,
@@ -166,6 +194,7 @@ impl NonSeparableResize {
                 None
             },
             row: alloc(ow as usize)?,
+            nohalo_grid,
             capacity,
             estimated_bytes: bytes as u64,
         })
@@ -196,13 +225,18 @@ impl NonSeparableResize {
         }
 
         let mut next = 0;
+        let mut phases = EwaPhases::new();
+        if let Some(grid) = &mut self.nohalo_grid {
+            grid.reset();
+        }
+        let mut sigmoid_memo = SigmoidMemo::new();
         for oy in 0..dest.height() {
             check_stop(stop)?;
             let y = (f64::from(oy) + 0.5) * self.sampling.scale_y - 0.5;
             let first = libm::floor(y - self.sampling.radius_y).max(0.0) as u32;
             let last = (libm::ceil(y + self.sampling.radius_y) as u32).min(source.height() - 1);
             for iy in next.max(first)..=last {
-                self.read_row(&source, iy, stop)?;
+                self.read_row(&source, iy, &mut sigmoid_memo, stop)?;
             }
             next = last + 1;
             let rows = Rows {
@@ -215,7 +249,20 @@ impl NonSeparableResize {
                 pixels: self.sigmoid.as_deref().unwrap_or(rows.pixels),
                 ..rows
             };
-            kernels::render(&self.sampling, rows, sigmoid, y, &mut self.row, stop)?;
+            kernels::render(
+                &self.sampling,
+                kernels::RowSources {
+                    linear: rows,
+                    sigmoid,
+                },
+                y,
+                &mut self.row,
+                kernels::RowCaches {
+                    phases: &mut phases,
+                    nohalo: self.nohalo_grid.as_mut(),
+                },
+                stop,
+            )?;
             convert_strips(
                 &self.output,
                 bytemuck::cast_slice(&self.row),
@@ -232,6 +279,7 @@ impl NonSeparableResize {
         &mut self,
         source: &PixelView<'_>,
         y: u32,
+        memo: &mut SigmoidMemo,
         stop: &dyn Stop,
     ) -> Result<(), At<ConvertResizeError>> {
         let width = source.width() as usize;
@@ -261,9 +309,9 @@ impl NonSeparableResize {
                 check_stop(stop)?;
                 for (&[r, g, b, a], dest) in src.iter().zip(dest) {
                     *dest = [
-                        self.sampling.sigmoid.inverse(r),
-                        self.sampling.sigmoid.inverse(g),
-                        self.sampling.sigmoid.inverse(b),
+                        memo.inverse(&self.sampling.sigmoid, r),
+                        memo.inverse(&self.sampling.sigmoid, g),
+                        memo.inverse(&self.sampling.sigmoid, b),
                         a,
                     ];
                 }
