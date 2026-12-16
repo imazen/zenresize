@@ -249,7 +249,8 @@ impl<T: F32x4Backend> FineWindow<T> {
         }
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(target_arch = "wasm32"), inline(always))]
+    #[cfg_attr(target_arch = "wasm32", inline)]
     fn block(&mut self, token: T, src: &Rows<'_>, x: isize, y: isize) -> [[f32x4<T>; 4]; 4] {
         for col in x.max(self.end)..x + 4 {
             self.columns[col.rem_euclid(4) as usize] =
@@ -263,7 +264,7 @@ impl<T: F32x4Backend> FineWindow<T> {
 }
 
 /// Nohalo-LBB at input position (x, y), pixel centres at integers.
-#[inline(always)]
+#[cfg_attr(not(target_arch = "wasm32"), inline(always))]
 fn nohalo_lbb<T: F32x4Backend>(
     token: T,
     src: &Rows<'_>,
@@ -426,7 +427,8 @@ impl<'a> MitchellRow<'a> {
         }
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(target_arch = "wasm32"), inline(always))]
+    #[cfg_attr(target_arch = "wasm32", inline)]
     fn sample<T: F32x4Backend>(&mut self, token: T, x: f32) -> [f32; 4] {
         let x0 = libm::floorf(x);
         let fraction = x - x0;
@@ -518,7 +520,8 @@ impl EwaPhases {
         }
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(target_arch = "wasm32"), inline(always))]
+    #[cfg_attr(target_arch = "wasm32", inline)]
     fn average<T: F64x4Backend>(
         &mut self,
         token: T,
@@ -591,7 +594,8 @@ impl EwaPhase {
         }
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(target_arch = "wasm32"), inline(always))]
+    #[cfg_attr(target_arch = "wasm32", inline)]
     fn sample<T: F64x4Backend>(&self, token: T, src: &Rows<'_>, cx: isize, cy: isize) -> [f32; 4] {
         let mut acc = f64x4::zero_t(token);
         let mut tap = 0;
