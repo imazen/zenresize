@@ -114,8 +114,13 @@ impl NonSeparableResize {
         } else {
             0
         };
-        // The fixed stencil, its bound calculations, and the EWA rectangle.
-        let work = u128::from(output_pixels) * (kernel_work + 96) * 4;
+        // The 4×4 fine-grid stencil can read 180 source pixels while
+        // subdividing. Reserve space for its corner computations as well.
+        let stencil_work = match filter {
+            NonSeparableFilter::NoHalo => 256,
+            NonSeparableFilter::LoHalo => 16,
+        };
+        let work = u128::from(output_pixels) * (kernel_work + stencil_work) * 4;
         let cache_pixels = (iw as usize)
             .checked_mul(capacity)
             .ok_or(at!(ConvertResizeError::Limit))?;
