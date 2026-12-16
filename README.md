@@ -54,7 +54,7 @@ Enable `nonseparable` and construct `NonSeparableResize` with a `ResizeConfig`, 
 
 The source is read through its caller-owned view. The sampler caches only the rows that can enter the current 2D footprint, and LoHalo caches a second set of sigmoidized rows. Peak working storage depends on input width and vertical footprint rather than the output image area. The plan estimates bytes and bounds work before allocation. It polls cancellation during conversion, output sampling, and large elliptical footprints.
 
-The edge policy is clamp. The API uses the selected 2D filter's footprint and accepts no separable kernel overrides, crop, padding, or post-processing. Reference cases use [GEGL scale-size](https://www.gegl.org/operations/gegl-scale-size.html).
+The edge policy is clamp. The API uses the selected 2D filter's footprint and accepts no separable kernel overrides, crop, padding, or post-processing. The pyramid-free elliptical footprint can differ from GEGL on large reductions. Checked reference cases use [GEGL scale-size](https://www.gegl.org/operations/gegl-scale-size.html).
 
 ## Errors
 
