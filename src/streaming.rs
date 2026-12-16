@@ -48,6 +48,18 @@ use crate::weights::{F32WeightTable, I16WeightTable};
 use whereat::{At, ResultAtExt, at};
 use zenpixels::{AlphaMode, SampleType, Transfer};
 
+// WASM has no f16 arithmetic. Store the same half-rounded values widened
+// once at ingress, rather than decoding the same samples for every tap.
+#[cfg(target_arch = "wasm32")]
+type FloatCacheSample = f32;
+#[cfg(not(target_arch = "wasm32"))]
+type FloatCacheSample = u16;
+
+// Sixteen samples cover the widest enabled RGB8 bulk converter.
+const RGB_F16_ROW_ALIGN: usize = 16;
+const WASM_CACHE_ROW_ALIGN: usize = 32;
+const GRAY_ALPHA_F16_ROW_ALIGN: usize = 64;
+
 /// Estimate the maximum filter tap count for a given dimension and filter.
 ///
 /// Used to decide whether the i16 integer pipeline would accumulate
@@ -88,7 +100,7 @@ fn create_filter_details(
 /// artifacts from mismatched filters on different axes (e.g., fitting 1000x500
 /// into 800x800 is a net downscale — both axes should use the down filter even
 /// though V is technically upscaling).
-fn resolve_filter(config: &ResizeConfig) -> InterpolationDetails {
+pub(crate) fn resolve_filter(config: &ResizeConfig) -> InterpolationDetails {
     let in_area = config.in_width as u64 * config.in_height as u64;
     let out_area = config.out_width as u64 * config.out_height as u64;
     let filter_enum = if out_area > in_area {
@@ -99,6 +111,99 @@ fn resolve_filter(config: &ResizeConfig) -> InterpolationDetails {
         config.filter
     };
     create_filter_details(filter_enum, config)
+}
+
+#[inline]
+fn select_streaming_path(
+    config: &ResizeConfig,
+    filter: &InterpolationDetails,
+    active_composite: bool,
+) -> StreamingPath {
+    let channels = config.channels();
+    let needs_premul = config.needs_premultiply();
+    let resize_in_w = config.resize_in_width();
+    let resize_in_h = config.resize_in_height();
+    // Path selection: mirrors fullframe Resizer paths 0/1.
+    // I16Srgb: identity transfer (no linearization), u8 4ch.
+    // I16Linear: sRGB→linear via compile-time LUTs, u8 4ch, no premul.
+    // Both i16 paths hardcode their transfer functions, so they require
+    // exact match — any other transfer (BT.709, PQ, HLG) goes to f32.
+    let input_tf = config.effective_input_transfer();
+    let output_tf = config.effective_output_transfer();
+    let is_u8_io = config.input.layout().sample() == SampleType::U8
+        && config.output.layout().sample() == SampleType::U8;
+    // Positive adjusted weights sum to 1/(1-r). Near r=1/2 a coefficient
+    // can reach the Q14 limit. Reserve a step for largest-remainder
+    // correction; use f32 rather than saturating the rounded coefficient.
+    let integer_lobes_fit = filter
+        .lobe_ratio_goal
+        .is_none_or(|r| (r as f64) < crate::weights::MAX_I16_LOBE_RATIO);
+    let path = if integer_lobes_fit
+        && !active_composite
+        && is_u8_io
+        && input_tf == Transfer::Linear
+        && output_tf == Transfer::Linear
+        && channels == 4
+    {
+        StreamingPath::I16Srgb
+    } else if integer_lobes_fit
+        && !active_composite
+        && is_u8_io
+        && input_tf == Transfer::Srgb
+        && output_tf == Transfer::Srgb
+        && channels == 4
+        && !needs_premul
+    {
+        StreamingPath::I16Linear
+    } else {
+        StreamingPath::F32
+    };
+
+    // i16 precision guard: fall back to f32 when filter tap count is high
+    // enough that integer rounding error accumulates beyond acceptable levels.
+    //
+    // The i16 pipeline rounds to i16 after the H-filter, then the V-filter
+    // accumulates these rounded values. With many taps (heavy downscale),
+    // the double-rounding error grows. For I16Linear, the sRGB delinearization
+    // curve amplifies small linear errors into large u8 errors in darks.
+    //
+    // Thresholds chosen from measured max diff vs f32 reference:
+    //   I16Srgb: ≤7 u8 at ≤2x, acceptable up to ~8x downscale
+    //   I16Linear: up to 43 u8 at 2x, use only for ≤2x downscale
+    match path {
+        StreamingPath::I16Linear => {
+            let h_taps = estimate_max_taps(resize_in_w, config.out_width, filter);
+            let v_taps = estimate_max_taps(resize_in_h, config.out_height, filter);
+            // 14 taps ≈ Lanczos3 at 2.3x downscale
+            if h_taps.max(v_taps) > 14 {
+                StreamingPath::F32
+            } else {
+                StreamingPath::I16Linear
+            }
+        }
+        StreamingPath::I16Srgb => {
+            let h_taps = estimate_max_taps(resize_in_w, config.out_width, filter);
+            let v_taps = estimate_max_taps(resize_in_h, config.out_height, filter);
+            // 50 taps ≈ Lanczos3 at 8x downscale
+            if h_taps.max(v_taps) > 50 {
+                StreamingPath::F32
+            } else {
+                StreamingPath::I16Srgb
+            }
+        }
+        StreamingPath::F32 => StreamingPath::F32,
+    }
+}
+
+#[cfg(feature = "convert")]
+pub(crate) fn row_cache_sample_bytes(
+    config: &ResizeConfig,
+    filter: &InterpolationDetails,
+) -> usize {
+    match select_streaming_path(config, filter, false) {
+        StreamingPath::F32 => core::mem::size_of::<FloatCacheSample>(),
+        StreamingPath::I16Srgb | StreamingPath::I16Linear => core::mem::size_of::<i16>(),
+    }
 }
 
 /// Post-resize orientation transform.
@@ -320,16 +425,20 @@ pub struct StreamingResize<B: Background = NoBackground> {
 
     // === f32 path fields (empty when i16 path is active) ===
     h_weights: Option<F32WeightTable>,
+    #[cfg(target_arch = "x86_64")]
+    rgb_upscale: Option<simd::RgbUpscale>,
+    #[cfg(all(target_arch = "x86_64", feature = "avx512"))]
+    rgb_downscale: Option<simd::RgbDownscale>,
     /// V-weights always allocated (used for scheduling even in i16 mode).
     v_weights: F32WeightTable,
     channels: usize,
     needs_premul: bool,
     alpha_is_last: bool,
 
-    /// Ring buffer of input rows (f16 stored as u16, linearized + premultiplied).
+    /// Ring buffer of half-rounded input rows, linearized and premultiplied.
     /// Each row is `in_width * channels + h_padding` wide (zero-padded for V-filter SIMD).
     /// Empty when i16 path is active.
-    v_cache: Vec<Vec<u16>>,
+    v_cache: Vec<Vec<FloatCacheSample>>,
     /// Which ring buffer slot to write the next input row into.
     cache_write_idx: usize,
     /// Total number of cache slots.
@@ -491,6 +600,9 @@ impl<B: Background> StreamingResize<B> {
     ///
     /// For FlipH, each output row is reversed in-place — no extra buffering.
     ///
+    /// Drain oriented rows with [`next_output_row`](Self::next_output_row) or
+    /// [`next_output_row_into`](Self::next_output_row_into).
+    ///
     /// Must be called before pushing any rows.
     ///
     /// # Panics
@@ -567,11 +679,17 @@ impl<B: Background> StreamingResize<B> {
         let h_weights = F32WeightTable::new(resize_in_w, self.config.out_width, &filter);
         let h_padding = h_weights.max_taps * self.channels;
         let in_row_len = resize_in_w as usize * self.channels;
-        let v_cache_row_len = in_row_len + h_padding;
+        let v_cache_row_len = if self.channels == 2 {
+            (in_row_len + h_padding).next_multiple_of(GRAY_ALPHA_F16_ROW_ALIGN)
+        } else if cfg!(target_arch = "wasm32") {
+            (in_row_len + h_padding).next_multiple_of(WASM_CACHE_ROW_ALIGN)
+        } else {
+            in_row_len + h_padding
+        };
         let out_row_len = self.config.out_width as usize * self.channels;
 
         self.v_cache = (0..self.cache_size)
-            .map(|_| vec![0u16; v_cache_row_len])
+            .map(|_| vec![FloatCacheSample::default(); v_cache_row_len])
             .collect();
         self.temp_input_f32 = vec![0.0f32; v_cache_row_len];
         self.temp_v_output = vec![0.0f32; v_cache_row_len];
@@ -653,76 +771,7 @@ impl<B: Background> StreamingResize<B> {
                 (0, 0, config.in_height, config.in_width)
             };
 
-        // Path selection: mirrors fullframe Resizer paths 0/1.
-        // I16Srgb: identity transfer (no linearization), u8 4ch.
-        // I16Linear: sRGB→linear via compile-time LUTs, u8 4ch, no premul.
-        // Both i16 paths hardcode their transfer functions, so they require
-        // exact match — any other transfer (BT.709, PQ, HLG) goes to f32.
-        let input_tf = config.effective_input_transfer();
-        let output_tf = config.effective_output_transfer();
-        let is_u8_io = config.input.layout().sample() == SampleType::U8
-            && config.output.layout().sample() == SampleType::U8;
-        // Positive adjusted weights sum to 1/(1-r). Near r=1/2 a coefficient
-        // can reach the Q14 limit. Reserve a step for largest-remainder
-        // correction; use f32 rather than saturating the rounded coefficient.
-        let integer_lobes_fit = filter
-            .lobe_ratio_goal
-            .is_none_or(|r| (r as f64) < crate::weights::MAX_I16_LOBE_RATIO);
-        let path = if integer_lobes_fit
-            && !active_composite
-            && is_u8_io
-            && input_tf == Transfer::Linear
-            && output_tf == Transfer::Linear
-            && channels == 4
-        {
-            StreamingPath::I16Srgb
-        } else if integer_lobes_fit
-            && !active_composite
-            && is_u8_io
-            && input_tf == Transfer::Srgb
-            && output_tf == Transfer::Srgb
-            && channels == 4
-            && !needs_premul
-        {
-            StreamingPath::I16Linear
-        } else {
-            StreamingPath::F32
-        };
-
-        // i16 precision guard: fall back to f32 when filter tap count is high
-        // enough that integer rounding error accumulates beyond acceptable levels.
-        //
-        // The i16 pipeline rounds to i16 after the H-filter, then the V-filter
-        // accumulates these rounded values. With many taps (heavy downscale),
-        // the double-rounding error grows. For I16Linear, the sRGB delinearization
-        // curve amplifies small linear errors into large u8 errors in darks.
-        //
-        // Thresholds chosen from measured max diff vs f32 reference:
-        //   I16Srgb: ≤7 u8 at ≤2x, acceptable up to ~8x downscale
-        //   I16Linear: up to 43 u8 at 2x, use only for ≤2x downscale
-        let path = match path {
-            StreamingPath::I16Linear => {
-                let h_taps = estimate_max_taps(resize_in_w, config.out_width, &filter);
-                let v_taps = estimate_max_taps(resize_in_h, config.out_height, &filter);
-                // 14 taps ≈ Lanczos3 at 2.3x downscale
-                if h_taps.max(v_taps) > 14 {
-                    StreamingPath::F32
-                } else {
-                    StreamingPath::I16Linear
-                }
-            }
-            StreamingPath::I16Srgb => {
-                let h_taps = estimate_max_taps(resize_in_w, config.out_width, &filter);
-                let v_taps = estimate_max_taps(resize_in_h, config.out_height, &filter);
-                // 50 taps ≈ Lanczos3 at 8x downscale
-                if h_taps.max(v_taps) > 50 {
-                    StreamingPath::F32
-                } else {
-                    StreamingPath::I16Srgb
-                }
-            }
-            StreamingPath::F32 => StreamingPath::F32,
-        };
+        let path = select_streaming_path(&config, &filter, active_composite);
 
         let extra_slack = if batch_hint > 0 {
             batch_hint as usize + 2
@@ -765,10 +814,12 @@ impl<B: Background> StreamingResize<B> {
             let total_row_len = total_w * channels;
             let pad_left_el = p.left as usize * channels;
 
+            let pad_sample = |i: usize| p.color[if channels == 2 && i == 1 { 3 } else { i.min(3) }];
+
             // Convert color to u8 pixel
             let mut pad_pixel_u8 = vec![0u8; channels];
             for (i, b) in pad_pixel_u8.iter_mut().enumerate() {
-                *b = (p.color[i.min(3)] * 255.0 + 0.5) as u8;
+                *b = (pad_sample(i) * 255.0 + 0.5) as u8;
             }
             let mut full_u8 = vec![0u8; total_row_len];
             for pixel in full_u8.chunks_exact_mut(channels) {
@@ -779,7 +830,7 @@ impl<B: Background> StreamingResize<B> {
             // f32 padding buffers
             let mut pad_pixel_f32 = vec![0.0f32; channels];
             for (i, v) in pad_pixel_f32.iter_mut().enumerate() {
-                *v = p.color[i.min(3)];
+                *v = pad_sample(i);
             }
             let mut full_f32 = vec![0.0f32; total_row_len];
             for pixel in full_f32.chunks_exact_mut(channels) {
@@ -790,7 +841,7 @@ impl<B: Background> StreamingResize<B> {
             // u16 padding buffers
             let mut pad_pixel_u16 = vec![0u16; channels];
             for (i, v) in pad_pixel_u16.iter_mut().enumerate() {
-                *v = (p.color[i.min(3)] * 65535.0 + 0.5) as u16;
+                *v = (pad_sample(i) * 65535.0 + 0.5) as u16;
             }
             let mut full_u16 = vec![0u16; total_row_len];
             for pixel in full_u16.chunks_exact_mut(channels) {
@@ -826,17 +877,42 @@ impl<B: Background> StreamingResize<B> {
         match path {
             StreamingPath::F32 => {
                 let h_weights = F32WeightTable::new(resize_in_w, config.out_width, &filter);
+                #[cfg(all(target_arch = "x86_64", feature = "avx512"))]
+                let rgb_downscale =
+                    if channels == 3 && config.output_sample_type() == SampleType::U8 {
+                        simd::RgbDownscale::new(&h_weights, resize_in_w as usize)
+                    } else {
+                        None
+                    };
+                #[cfg(target_arch = "x86_64")]
+                let rgb_upscale = if channels == 3 && config.output_sample_type() == SampleType::U8
+                {
+                    simd::RgbUpscale::new(&h_weights, resize_in_w as usize)
+                } else {
+                    None
+                };
                 let h_padding = h_weights.max_taps * channels;
-                let v_cache_row_len = in_row_len + h_padding;
+                let align = if channels == 2 {
+                    GRAY_ALPHA_F16_ROW_ALIGN
+                } else if cfg!(target_arch = "wasm32") {
+                    WASM_CACHE_ROW_ALIGN
+                } else {
+                    RGB_F16_ROW_ALIGN
+                };
+                let v_cache_row_len = (in_row_len + h_padding).next_multiple_of(align);
 
                 let v_cache = (0..cache_size)
-                    .map(|_| vec![0u16; v_cache_row_len])
+                    .map(|_| vec![FloatCacheSample::default(); v_cache_row_len])
                     .collect();
 
                 Self {
                     config,
                     path,
                     h_weights: Some(h_weights),
+                    #[cfg(target_arch = "x86_64")]
+                    rgb_upscale,
+                    #[cfg(all(target_arch = "x86_64", feature = "avx512"))]
+                    rgb_downscale,
                     v_weights,
                     channels,
                     needs_premul,
@@ -906,6 +982,10 @@ impl<B: Background> StreamingResize<B> {
                     config,
                     path,
                     h_weights: None,
+                    #[cfg(target_arch = "x86_64")]
+                    rgb_upscale: None,
+                    #[cfg(all(target_arch = "x86_64", feature = "avx512"))]
+                    rgb_downscale: None,
                     v_weights,
                     channels,
                     needs_premul,
@@ -981,6 +1061,10 @@ impl<B: Background> StreamingResize<B> {
                     config,
                     path,
                     h_weights: None,
+                    #[cfg(target_arch = "x86_64")]
+                    rgb_upscale: None,
+                    #[cfg(all(target_arch = "x86_64", feature = "avx512"))]
+                    rgb_downscale: None,
                     v_weights,
                     channels,
                     needs_premul,
@@ -1249,7 +1333,9 @@ impl<B: Background> StreamingResize<B> {
                 let i16_h_weights = self.i16_h_weights.as_ref().unwrap();
                 let out_row_len = self.config.out_width as usize * self.channels;
 
-                let src = if self.needs_premul {
+                // Premultiply by 255 is an exact identity for the u8 kernel.
+                // Check only the active pixels, excluding row padding and crop margins.
+                let src = if self.needs_premul && !simd::rgba8_is_opaque(pixel_data) {
                     simd::premultiply_u8_row(pixel_data, &mut self.temp_v_output_u8[..pixel_len]);
                     &self.temp_v_output_u8[..]
                 } else {
@@ -1300,6 +1386,14 @@ impl<B: Background> StreamingResize<B> {
         // Fused path: sRGB u8 → linear premultiplied f32 in a single pass
         // when channels == 4, needs_premul, and sRGB transfer.
         let tf = self.config.effective_input_transfer();
+        #[cfg(not(target_arch = "wasm32"))]
+        if tf == Transfer::Linear && self.channels == 3 {
+            self.check_ring_buffer().at()?;
+            let slot = self.cache_write_idx % self.cache_size;
+            simd::rgb8_to_f16_row(pixel_data, &mut self.v_cache[slot][..pixel_len]);
+            self.commit_f32_cache_row();
+            return Ok(());
+        }
         if tf == Transfer::Srgb && self.needs_premul && self.channels == 4 {
             linear_srgb::default::srgb_u8_to_linear_premultiply_rgba_slice(
                 pixel_data,
@@ -1333,7 +1427,7 @@ impl<B: Background> StreamingResize<B> {
                     // Fused u8->f32 + premultiply: see transfer.rs. `premul_done`
                     // suppresses the trailing pass below so the work is not
                     // repeated.
-                    if self.needs_premul {
+                    if self.needs_premul && self.channels == 4 {
                         simd::u8_to_f32_premultiply_row(
                             pixel_data,
                             &mut self.temp_input_f32[..pixel_len],
@@ -1374,7 +1468,7 @@ impl<B: Background> StreamingResize<B> {
                     );
                 }
                 _ => {
-                    if self.needs_premul {
+                    if self.needs_premul && self.channels == 4 {
                         simd::u8_to_f32_premultiply_row(
                             pixel_data,
                             &mut self.temp_input_f32[..pixel_len],
@@ -1387,7 +1481,7 @@ impl<B: Background> StreamingResize<B> {
             }
 
             if self.needs_premul && !premul_done {
-                simd::premultiply_alpha_row(&mut self.temp_input_f32[..pixel_len]);
+                simd::premultiply_row(&mut self.temp_input_f32[..pixel_len], self.channels);
             }
         }
 
@@ -1459,30 +1553,14 @@ impl<B: Background> StreamingResize<B> {
             StreamingPath::F32,
             "push_row_f32 requires f32 path"
         );
-        if self.finished {
-            return Err(at!(StreamingError::AlreadyFinished));
-        }
-        let source_row_len = self.source_in_width as usize * self.channels;
-        if row.len() < source_row_len {
-            return Err(at!(StreamingError::InputTooShort));
-        }
-
-        // Vertical crop
-        if self.has_crop {
-            let src_y = self.source_row_index;
-            self.source_row_index += 1;
-            if src_y < self.crop_y_start || src_y >= self.crop_y_end {
-                return Ok(());
-            }
-        }
-
-        let pixel_len = self.config.resize_in_width() as usize * self.channels;
-        let crop_offset_f32 = self.crop_x_offset; // same element offset for f32
-        self.temp_input_f32[..pixel_len]
-            .copy_from_slice(&row[crop_offset_f32..crop_offset_f32 + pixel_len]);
+        let Some(row) = self.typed_input_row(row)? else {
+            return Ok(());
+        };
+        let pixel_len = row.len();
+        self.temp_input_f32[..pixel_len].copy_from_slice(row);
 
         if self.needs_premul {
-            simd::premultiply_alpha_row(&mut self.temp_input_f32[..pixel_len]);
+            simd::premultiply_row(&mut self.temp_input_f32[..pixel_len], self.channels);
         }
 
         self.push_row_internal().at()
@@ -1520,7 +1598,7 @@ impl<B: Background> StreamingResize<B> {
         f(&mut self.temp_input_f32[..pixel_len]);
 
         if self.needs_premul {
-            simd::premultiply_alpha_row(&mut self.temp_input_f32[..pixel_len]);
+            simd::premultiply_row(&mut self.temp_input_f32[..pixel_len], self.channels);
         }
 
         self.push_row_internal().at()
@@ -1539,27 +1617,29 @@ impl<B: Background> StreamingResize<B> {
     /// Returns [`StreamingError::InputTooShort`] if `row` is shorter than required.
     /// Returns [`StreamingError::RingBufferOverflow`] if output was not drained.
     pub fn push_row_u16(&mut self, row: &[u16]) -> Result<(), At<StreamingError>> {
-        if self.finished {
-            return Err(at!(StreamingError::AlreadyFinished));
-        }
-        // See the note in `push_row`: enforce the full source width strictly,
-        // never `min(stride)`, so a small `in_stride` cannot bypass the check.
-        let source_row_len = self.source_in_width as usize * self.channels;
-        if row.len() < source_row_len {
-            return Err(at!(StreamingError::InputTooShort));
-        }
+        let Some(pixel_data) = self.typed_input_row(row)? else {
+            return Ok(());
+        };
+        let pixel_len = pixel_data.len();
 
-        // Vertical crop
-        if self.has_crop {
-            let src_y = self.source_row_index;
-            self.source_row_index += 1;
-            if src_y < self.crop_y_start || src_y >= self.crop_y_end {
-                return Ok(());
+        if self.channels == 2
+            && matches!(
+                self.config.effective_input_transfer(),
+                Transfer::Linear | Transfer::Srgb
+            )
+        {
+            let row = &mut self.temp_input_f32[..pixel_len];
+            for (sample, &source) in row.iter_mut().zip(pixel_data) {
+                *sample = f32::from(source) * (1.0 / 65535.0);
             }
+            if self.config.effective_input_transfer() == Transfer::Srgb {
+                color::map_gray(row, linear_srgb::default::srgb_to_linear_extended_slice);
+            }
+            if self.needs_premul {
+                simd::gray_alpha::premultiply(row);
+            }
+            return self.push_row_internal().at();
         }
-
-        let pixel_len = self.config.resize_in_width() as usize * self.channels;
-        let pixel_data = &row[self.crop_x_offset..self.crop_x_offset + pixel_len];
 
         match self.config.effective_input_transfer() {
             Transfer::Srgb => {
@@ -1569,7 +1649,7 @@ impl<B: Background> StreamingResize<B> {
                     &(),
                     self.channels,
                     self.alpha_is_last,
-                    self.needs_premul,
+                    self.needs_premul && self.channels == 4,
                 );
             }
             Transfer::Linear => {
@@ -1579,7 +1659,7 @@ impl<B: Background> StreamingResize<B> {
                     &(),
                     self.channels,
                     self.alpha_is_last,
-                    self.needs_premul,
+                    self.needs_premul && self.channels == 4,
                 );
             }
             t if t.is_bt709_curve() => {
@@ -1589,7 +1669,7 @@ impl<B: Background> StreamingResize<B> {
                     &(),
                     self.channels,
                     self.alpha_is_last,
-                    self.needs_premul,
+                    self.needs_premul && self.channels == 4,
                 );
             }
             Transfer::Pq => {
@@ -1599,7 +1679,7 @@ impl<B: Background> StreamingResize<B> {
                     &(),
                     self.channels,
                     self.alpha_is_last,
-                    self.needs_premul,
+                    self.needs_premul && self.channels == 4,
                 );
             }
             Transfer::Hlg(_) => {
@@ -1609,7 +1689,7 @@ impl<B: Background> StreamingResize<B> {
                     &(),
                     self.channels,
                     self.alpha_is_last,
-                    self.needs_premul,
+                    self.needs_premul && self.channels == 4,
                 );
             }
             _ => {
@@ -1619,12 +1699,61 @@ impl<B: Background> StreamingResize<B> {
                     &(),
                     self.channels,
                     self.alpha_is_last,
-                    self.needs_premul,
+                    self.needs_premul && self.channels == 4,
                 );
             }
         }
 
+        if self.needs_premul && self.channels == 2 {
+            simd::gray_alpha::premultiply(&mut self.temp_input_f32[..pixel_len]);
+        }
+
         self.push_row_internal().at()
+    }
+
+    fn typed_input_row<'a, T>(
+        &mut self,
+        row: &'a [T],
+    ) -> Result<Option<&'a [T]>, At<StreamingError>> {
+        if self.finished {
+            return Err(at!(StreamingError::AlreadyFinished));
+        }
+        if row.len() < self.source_in_width as usize * self.channels {
+            return Err(at!(StreamingError::InputTooShort));
+        }
+        if self.has_crop {
+            let src_y = self.source_row_index;
+            self.source_row_index += 1;
+            if src_y < self.crop_y_start || src_y >= self.crop_y_end {
+                return Ok(None);
+            }
+        }
+        let len = self.config.resize_in_width() as usize * self.channels;
+        Ok(Some(&row[self.crop_x_offset..self.crop_x_offset + len]))
+    }
+
+    #[cfg(feature = "convert")]
+    pub(crate) fn push_row_native_f16(&mut self, row: &[u16]) -> Result<(), At<StreamingError>> {
+        let Some(row) = self.typed_input_row(row)? else {
+            return Ok(());
+        };
+        if self.needs_premul {
+            let work = &mut self.temp_input_f32[..row.len()];
+            simd::f16_to_f32_row(row, work);
+            simd::premultiply_row(work, self.channels);
+            return self.push_row_internal();
+        }
+
+        self.check_ring_buffer().at()?;
+        let slot = self.cache_write_idx % self.cache_size;
+        let dst = &mut self.v_cache[slot][..row.len()];
+        #[cfg(target_arch = "wasm32")]
+        simd::f16_to_f32_row(row, dst);
+        #[cfg(not(target_arch = "wasm32"))]
+        dst.copy_from_slice(row);
+        self.cache_write_idx += 1;
+        self.input_rows_received += 1;
+        Ok(())
     }
 
     /// Push one row of i16 data directly into the i16 ring buffer.
@@ -1749,7 +1878,7 @@ impl<B: Background> StreamingResize<B> {
             .copy_from_slice(&row[self.crop_x_offset..self.crop_x_offset + pixel_len]);
 
         if self.needs_premul {
-            simd::premultiply_alpha_row(&mut self.temp_input_f32[..pixel_len]);
+            simd::premultiply_row(&mut self.temp_input_f32[..pixel_len], self.channels);
         }
 
         self.push_row_internal().at()
@@ -1902,8 +2031,19 @@ impl<B: Background> StreamingResize<B> {
     /// Returns `true` if a row was produced, `false` if more input is needed.
     ///
     /// `dst` must be at least `output_row_len()` elements long.
-    /// Skips the internal `output_buf_u8` — writes directly to the caller's buffer.
+    /// For identity orientation, writes directly to the caller's buffer.
+    /// Other orientations copy the same row returned by
+    /// [`next_output_row`](Self::next_output_row), with the same availability.
     pub fn next_output_row_into(&mut self, dst: &mut [u8]) -> bool {
+        if !self.orient.is_identity() {
+            let dst = &mut dst[..self.output_row_len()];
+            let Some(row) = self.next_output_row() else {
+                return false;
+            };
+            dst.copy_from_slice(row);
+            return true;
+        }
+
         if !self.has_padding {
             return self.next_content_row_u8_into(dst);
         }
@@ -1968,7 +2108,12 @@ impl<B: Background> StreamingResize<B> {
     ///
     /// When padding is set, includes padding pixels in the returned slice.
     /// The returned slice borrows from the resizer's internal buffer.
+    /// Returns `None` without consuming output when
+    /// [`with_orientation`](Self::with_orientation) selects a non-identity transform.
     pub fn next_output_row_f32(&mut self) -> Option<&[f32]> {
+        if !self.orient.is_identity() {
+            return None;
+        }
         debug_assert_eq!(
             self.path,
             StreamingPath::F32,
@@ -2017,7 +2162,12 @@ impl<B: Background> StreamingResize<B> {
     /// Pull the next output row as u16. Returns `None` if more input is needed.
     ///
     /// Uses the configured transfer function to convert from linear f32 to encoded u16.
+    /// Returns `None` without consuming output when
+    /// [`with_orientation`](Self::with_orientation) selects a non-identity transform.
     pub fn next_output_row_u16(&mut self) -> Option<&[u16]> {
+        if !self.orient.is_identity() {
+            return None;
+        }
         debug_assert_eq!(
             self.path,
             StreamingPath::F32,
@@ -2079,7 +2229,12 @@ impl<B: Background> StreamingResize<B> {
     /// Returns `true` if a row was produced, `false` if more input is needed.
     ///
     /// `dst` must be at least `output_row_len()` elements long.
+    /// Returns `false` without consuming output when
+    /// [`with_orientation`](Self::with_orientation) selects a non-identity transform.
     pub fn next_output_row_u16_into(&mut self, dst: &mut [u16]) -> bool {
+        if !self.orient.is_identity() {
+            return false;
+        }
         debug_assert_eq!(
             self.path,
             StreamingPath::F32,
@@ -2176,7 +2331,95 @@ impl<B: Background> StreamingResize<B> {
     /// unpremultiply_f32_row(&mut composited);
     /// // encode composited to u8...
     /// ```
+    /// Returns `None` without consuming output when
+    /// [`with_orientation`](Self::with_orientation) selects a non-identity transform.
     pub fn next_output_row_premul_linear_f32(&mut self) -> Option<&[f32]> {
+        if !self.orient.is_identity() {
+            return None;
+        }
+        self.next_premul_linear_row::<false>()
+    }
+
+    #[cfg(feature = "convert")]
+    pub(crate) fn next_output_row_premul_linear_exact(&mut self) -> Option<&[f32]> {
+        self.next_premul_linear_row::<true>()
+    }
+
+    #[cfg(feature = "convert")]
+    pub(crate) fn next_native_float_row(&mut self) -> Option<&[f32]> {
+        if !self.can_produce_next_output() {
+            return None;
+        }
+        self.produce_next_f32_raw::<true>();
+        let len = self.output_row_len();
+        let tf = self.config.effective_output_transfer();
+        let row = &mut self.temp_output_f32[..len];
+        if self.needs_premul && self.channels == 2 {
+            simd::gray_alpha::unpremultiply::<true>(row);
+        } else if self.needs_premul {
+            for [r, g, b, a] in row.as_chunks_mut::<4>().0 {
+                // Preserve conversion semantics for all positive alpha, including subnormals.
+                if *a > 0.0 {
+                    *r /= *a;
+                    *g /= *a;
+                    *b /= *a;
+                } else {
+                    [*r, *g, *b] = [0.0; 3];
+                }
+            }
+        }
+        if self.channels == 2 {
+            if tf == Transfer::Srgb {
+                color::map_gray(row, linear_srgb::default::linear_to_srgb_extended_slice);
+            }
+            // Preserve quantization from the old RGBA-to-gray output path.
+            let [r, g, b] = zenpixels::Primaries::Bt709.luma_weights();
+            for [gray, _] in row.as_chunks_mut::<2>().0 {
+                let y = *gray;
+                *gray = r * y + g * y + b * y;
+            }
+        }
+        Some(row)
+    }
+
+    #[cfg(feature = "convert")]
+    pub(crate) fn next_native_u8(&mut self) -> Option<&[u8]> {
+        let len = self.next_native_float_row()?.len();
+        let tf = self.native_output_transfer();
+        Self::encode_output_u8(
+            &self.temp_output_f32[..len],
+            &mut self.output_buf_u8[..len],
+            tf,
+            self.channels,
+            self.alpha_is_last,
+        );
+        Some(&self.output_buf_u8[..len])
+    }
+
+    #[cfg(feature = "convert")]
+    pub(crate) fn native_output_transfer(&self) -> Transfer {
+        if self.channels == 2 {
+            Transfer::Linear
+        } else {
+            self.config.effective_output_transfer()
+        }
+    }
+
+    #[cfg(feature = "convert")]
+    pub(crate) fn encode_native_u16(&self, tf: Transfer, dst: &mut [u16]) {
+        let src = &self.temp_output_f32[..dst.len()];
+        if tf == Transfer::Srgb {
+            if self.channels == 4 && self.alpha_is_last {
+                linear_srgb::default::linear_to_srgb_u16_rgba_slice(src, dst);
+            } else {
+                linear_srgb::default::linear_to_srgb_u16_slice(src, dst);
+            }
+        } else {
+            Self::encode_output_u16(src, dst, tf, self.channels, self.alpha_is_last);
+        }
+    }
+
+    fn next_premul_linear_row<const EXACT: bool>(&mut self) -> Option<&[f32]> {
         assert_eq!(
             self.path,
             StreamingPath::F32,
@@ -2186,7 +2429,7 @@ impl<B: Background> StreamingResize<B> {
         if !self.can_produce_next_output() {
             return None;
         }
-        self.produce_next_f32_raw();
+        self.produce_next_f32_raw::<EXACT>();
         self.apply_mask_f32();
         let row_len = self.config.out_width as usize * self.channels;
         Some(&self.temp_output_f32[..row_len])
@@ -2204,7 +2447,12 @@ impl<B: Background> StreamingResize<B> {
     /// foreground first.
     ///
     /// Requires the f32 path.
+    /// Returns `None` without consuming output when
+    /// [`with_orientation`](Self::with_orientation) selects a non-identity transform.
     pub fn next_output_row_over(&mut self, bg_premul_linear: &[f32]) -> Option<&[u8]> {
+        if !self.orient.is_identity() {
+            return None;
+        }
         assert_eq!(
             self.path,
             StreamingPath::F32,
@@ -2214,7 +2462,7 @@ impl<B: Background> StreamingResize<B> {
         if !self.can_produce_next_output() {
             return None;
         }
-        self.produce_next_f32_raw();
+        self.produce_next_f32_raw::<false>();
         self.apply_mask_f32();
         let row_len = self.config.out_width as usize * self.channels;
 
@@ -2307,17 +2555,19 @@ impl<B: Background> StreamingResize<B> {
         alpha_is_last: bool,
         needs_premul: bool,
     ) {
-        // Fused path: unpremultiply + sRGB LUT encode in a single pass.
-        // Now safe because linear-srgb uses the same 1/1024 alpha threshold
-        // as zenresize's SIMD unpremultiply.
+        // The sRGB encoder clears colors at and below the 1/1024 alpha threshold.
         if needs_premul && tf == Transfer::Srgb && channels == 4 {
+            #[cfg(target_arch = "aarch64")]
+            if simd::try_unpremultiply_encode_srgb_neon(src, dst) {
+                return;
+            }
             linear_srgb::default::unpremultiply_linear_to_srgb_u8_rgba_slice(src, dst);
             return;
         }
 
         // Fallback: separate unpremultiply + encode
         if needs_premul {
-            simd::unpremultiply_alpha_row(src);
+            simd::unpremultiply_row(src, channels);
         }
         Self::encode_output_u8(src, dst, tf, channels, alpha_is_last);
     }
@@ -2332,12 +2582,12 @@ impl<B: Background> StreamingResize<B> {
     ) {
         match tf {
             Transfer::Srgb => color::linear_f32_to_srgb_u8(src, dst, channels, alpha_is_last),
-            Transfer::Linear => simd::f32_to_u8_row(src, dst),
             t if t.is_bt709_curve() => {
                 Bt709.linear_f32_to_u8(src, dst, &(), channels, alpha_is_last, false)
             }
             Transfer::Pq => Pq.linear_f32_to_u8(src, dst, &(), channels, alpha_is_last, false),
             Transfer::Hlg(_) => Hlg.linear_f32_to_u8(src, dst, &(), channels, alpha_is_last, false),
+            _ if matches!(channels, 2 | 3) => simd::f32_to_u8_row_exact(src, dst),
             _ => simd::f32_to_u8_row(src, dst),
         }
     }
@@ -2407,7 +2657,7 @@ impl<B: Background> StreamingResize<B> {
     /// V-filter → H-filter one output row into `temp_output_f32` (premultiplied linear).
     /// Does NOT apply composite or unpremultiply. Increments `output_rows_produced`.
     /// Caller must check `can_produce_next_output` first.
-    fn produce_next_f32_raw(&mut self) {
+    fn produce_next_f32_raw<const EXACT: bool>(&mut self) {
         let out_y = self.output_rows_produced;
 
         let left = self.v_weights.left[out_y as usize];
@@ -2417,20 +2667,82 @@ impl<B: Background> StreamingResize<B> {
         let in_row_len = self.config.resize_in_width() as usize * self.channels;
         let out_row_len = self.config.out_width as usize * self.channels;
 
-        // Step 1: V-filter from f16 v_cache into temp_v_output (f32, in_width-wide)
+        // Step 1: V-filter the cached samples before the horizontal pass.
+        let v_row_len = self.float_cache_active_len(in_row_len);
+        #[cfg(not(target_arch = "wasm32"))]
+        let exact_packed_vertical = self.uses_exact_rgb8_vertical() || self.channels == 2;
         with_v_rows(
             &self.v_cache,
             self.cache_size,
             left,
             tap_count,
             resize_in_h,
-            in_row_len,
-            |rows| simd::filter_v_row_f16(rows, &mut self.temp_v_output[..in_row_len], weights),
+            v_row_len,
+            |rows| {
+                let dst = &mut self.temp_v_output[..v_row_len];
+                #[cfg(target_arch = "wasm32")]
+                simd::filter_v_row_f32(rows, dst, weights);
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    #[cfg(feature = "convert")]
+                    if EXACT && self.channels != 2 {
+                        return simd::exact::filter_v(rows, &mut dst[..in_row_len], weights);
+                    }
+                    if exact_packed_vertical {
+                        simd::filter_v_row_f16_exact(rows, dst, weights);
+                    } else {
+                        simd::filter_v_row_f16(rows, dst, weights);
+                    }
+                }
+            },
         );
 
         // Step 2: H-filter from temp_v_output into temp_output_f32 (out_width-wide)
         // temp_v_output has h_padding zeros beyond in_row_len for SIMD safety
         let h_weights = self.h_weights.as_ref().unwrap();
+        if self.channels == 2 {
+            simd::gray_alpha::filter_h(
+                &self.temp_v_output[..in_row_len],
+                &mut self.temp_output_f32[..out_row_len],
+                h_weights,
+            );
+            self.output_rows_produced += 1;
+            return;
+        }
+        #[cfg(feature = "convert")]
+        if EXACT {
+            simd::exact::filter_h(
+                &self.temp_v_output,
+                &mut self.temp_output_f32[..out_row_len],
+                h_weights,
+                self.channels,
+            );
+            self.output_rows_produced += 1;
+            return;
+        }
+        #[cfg(all(target_arch = "x86_64", feature = "avx512"))]
+        if let Some(plan) = &self.rgb_downscale
+            && plan.filter(
+                &self.temp_v_output,
+                &mut self.temp_input_f32,
+                &mut self.temp_output_f32[..out_row_len],
+                h_weights,
+            )
+        {
+            self.output_rows_produced += 1;
+            return;
+        }
+        #[cfg(target_arch = "x86_64")]
+        if let Some(plan) = &self.rgb_upscale
+            && plan.apply(
+                &self.temp_v_output,
+                &mut self.temp_output_f32[..out_row_len],
+                h_weights,
+            )
+        {
+            self.output_rows_produced += 1;
+            return;
+        }
         simd::filter_h_row_f32(
             &self.temp_v_output,
             &mut self.temp_output_f32[..out_row_len],
@@ -2456,7 +2768,7 @@ impl<B: Background> StreamingResize<B> {
 
         if self.needs_premul {
             let out_row_len = self.config.out_width as usize * self.channels;
-            simd::unpremultiply_alpha_row(&mut self.temp_output_f32[..out_row_len]);
+            simd::unpremultiply_row(&mut self.temp_output_f32[..out_row_len], self.channels);
         }
     }
 
@@ -2468,19 +2780,31 @@ impl<B: Background> StreamingResize<B> {
         if let Some(ref mask) = self.mask {
             let out_y = self.output_rows_produced - 1; // raw already incremented
             let out_row_len = self.config.out_width as usize * self.channels;
-            zenblend::apply_mask_spans(
-                &mut self.temp_output_f32[..out_row_len],
-                &mut self.mask_buf,
-                mask.as_ref(),
-                out_y,
-            );
+            let row = &mut self.temp_output_f32[..out_row_len];
+            if self.channels == 2 {
+                use zenblend::mask::MaskFill;
+                match mask.fill_mask_row(&mut self.mask_buf, out_y) {
+                    MaskFill::AllOpaque => {}
+                    MaskFill::AllTransparent => row.fill(0.0),
+                    MaskFill::Partial => {
+                        for ([gray, alpha], &m) in
+                            row.as_chunks_mut::<2>().0.iter_mut().zip(&self.mask_buf)
+                        {
+                            *gray *= m;
+                            *alpha *= m;
+                        }
+                    }
+                }
+            } else {
+                zenblend::apply_mask_spans(row, &mut self.mask_buf, mask.as_ref(), out_y);
+            }
         }
     }
 
     /// Produce one f32 output row through composite, but skip unpremultiply.
     /// Used by callers that fuse unpremultiply with encoding.
     fn produce_next_f32_composited(&mut self) {
-        self.produce_next_f32_raw();
+        self.produce_next_f32_raw::<false>();
 
         let out_y = self.output_rows_produced - 1; // raw already incremented
         let out_row_len = self.config.out_width as usize * self.channels;
@@ -2663,22 +2987,47 @@ impl<B: Background> StreamingResize<B> {
         Ok(())
     }
 
-    /// Internal: convert f32 → f16 and cache the row into the f16 ring buffer.
+    fn uses_exact_rgb8_vertical(&self) -> bool {
+        self.channels == 3 && self.config.output.layout().sample() == SampleType::U8
+    }
+
+    // RGB8 uses identical arithmetic in its vector lanes and scalar remainder.
+    // The existing f32 input buffer keeps zeroed spare lanes after conversion.
+    fn float_cache_active_len(&self, logical_len: usize) -> usize {
+        if self.channels == 2 {
+            logical_len.next_multiple_of(GRAY_ALPHA_F16_ROW_ALIGN)
+        } else if cfg!(target_arch = "wasm32") {
+            logical_len.next_multiple_of(WASM_CACHE_ROW_ALIGN)
+        } else if self.uses_exact_rgb8_vertical() {
+            logical_len.next_multiple_of(RGB_F16_ROW_ALIGN)
+        } else {
+            logical_len
+        }
+    }
+
+    /// Round input values to half precision and cache the row.
     #[track_caller]
     fn push_row_internal(&mut self) -> Result<(), At<StreamingError>> {
         self.check_ring_buffer().at()?;
 
         let cache_slot = self.cache_write_idx % self.cache_size;
         let pixel_len = self.config.resize_in_width() as usize * self.channels;
-        simd::f32_to_f16_row(
-            &self.temp_input_f32[..pixel_len],
-            &mut self.v_cache[cache_slot][..pixel_len],
-        );
+        let store_len = self.float_cache_active_len(pixel_len);
+        let input = &self.temp_input_f32[..store_len];
+        let output = &mut self.v_cache[cache_slot][..store_len];
+        #[cfg(target_arch = "wasm32")]
+        simd::round_to_f16_values(input, output);
+        #[cfg(not(target_arch = "wasm32"))]
+        simd::f32_to_f16_row(input, output);
 
+        self.commit_f32_cache_row();
+        Ok(())
+    }
+
+    fn commit_f32_cache_row(&mut self) {
         self.cache_write_idx += 1;
         self.input_rows_received += 1;
         self.eagerly_capture_orient_rows();
-        Ok(())
     }
 
     /// Internal: cache i16 row from `linearized_row_i16` into the i16 ring buffer (I16Linear path).

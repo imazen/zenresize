@@ -13,13 +13,14 @@ include = ["/src/**", "/README.crates.md", "/CHANGELOG.md", "/LICENSE*", "/build
 
 [features]
 default = ["std"]
-std = ["archmage/std", "magetypes/std", "linear-srgb/std", "zenpixels/std", "whereat/std", "zenblend/std"]
-avx512 = ["archmage/avx512", "magetypes/avx512"]
+std = ["archmage/std", "magetypes/std", "linear-srgb/std", "zenpixels/std", "whereat/std", "zenblend/std", "zenpixels-convert?/std"]
+avx512 = ["archmage/avx512", "magetypes/avx512", "zenpixels-convert?/avx512"]
 # zennode node definitions (Constrain schema with RIAPI keys)
 # zennode = ["dep:zennode"]
 # Enable SIMD features on pic-scale for benchmarks (default: scalar-only)
 bench-simd-competitors = ["pic-scale/sse", "pic-scale/avx", "pic-scale/rdm"]
 pretty-safe = []
+convert = ["dep:zenpixels-convert", "dep:bytemuck", "dep:how-far"]
 
 [lints.rust]
 unexpected_cfgs = { level = "allow", check-cfg = ['cfg(feature, values("avx512", "bench-simd-competitors", "pretty-safe"))'] }
@@ -32,6 +33,9 @@ magetypes = { version = "0.9.33", default-features = false }
 linear-srgb = { version = "0.7.1", default-features = false, features = ["transfer"] }
 safe_unaligned_simd = "0.2.5"
 zenpixels = { version = ">=0.6.0, <0.7.0", default-features = false }
+zenpixels-convert = { version = "0.6.2", default-features = false, features = ["hdr-transfers", "precise-portable"], optional = true }
+bytemuck = { version = "1", default-features = false, features = ["extern_crate_alloc"], optional = true }
+how-far = { version = "0.1.0", default-features = false, optional = true }
 imgref = "1.12"
 libm = { version = "0.2", default-features = false }
 rgb = { version = "0.8", default-features = false }
@@ -41,6 +45,8 @@ zenblend = { version = "0.1.0", default-features = false }
 # zennode = { version = "0.1.0", default-features = false, features = ["derive"], optional = true }
 
 [dev-dependencies]
+# Tests and benches force dispatch tiers, including baseline NEON and WASM SIMD.
+archmage = { version = "0.9.33", features = ["std", "macros", "testable_dispatch"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 linear-srgb = "0.7.1"
 colorutils-rs = "0.8"
@@ -58,10 +64,6 @@ pic-scale = { version = "0.7", default-features = false, features = ["colorspace
 pic-scale-safe = "0.1"
 fast_image_resize = "6"
 zenbench = { version = "0.1.12", features = ["criterion-compat"] }
-# `testable_dispatch` lets benches/tier_isolation.rs disable the baseline SIMD
-# token (NEON on aarch64) so the scalar arm is real rather than a second
-# measurement of the SIMD path.
-archmage = { version = "0.9.33", features = ["std", "macros", "testable_dispatch"] }
 resize = "0.8"
 palette = "0.7"
 
@@ -180,3 +182,12 @@ harness = false
 [[bench]]
 name = "issue50_row_writers"
 harness = false
+
+[[bench]]
+name = "rgb8"
+harness = false
+
+[[bench]]
+name = "gray_alpha"
+harness = false
+required-features = ["convert"]

@@ -1,13 +1,4 @@
-//! Portable SIMD kernels using magetypes generic types.
-//!
-//! All public functions use `#[magetypes(neon, wasm128)]` to generate both
-//! `_neon` and `_wasm128` variants from a single source. The generic types
-//! `f32x4<Token>`, `i32x4<Token>` are resolved per-tier by the macro.
-//!
-//! The `#[magetypes]` macro also generates `_scalar` variants automatically;
-//! these are unused because `scalar.rs` provides the scalar fallbacks for `incant!`.
-//!
-//! Functions are `#[inline(always)]` so they inline into the archmage-dispatched callers.
+//! Portable convolution kernels shared by NEON and WASM128.
 
 use archmage::prelude::*;
 
@@ -18,6 +9,7 @@ use magetypes::simd::generic::i32x4 as GenericI32x4;
 // Hardware-accelerated f16<->f32 slice converters (F16C on x86-64-v3,
 // NEON-fp16 on aarch64, branchless software kernel otherwise). The backend
 // `Token` injected by `#[magetypes(...)]` implements this sealed trait.
+#[cfg(target_arch = "aarch64")]
 use magetypes::simd::F16Convert;
 
 // ============================================================================
@@ -25,8 +17,7 @@ use magetypes::simd::F16Convert;
 // ============================================================================
 
 /// Horizontal f32 convolution — dispatch by channel count.
-#[magetypes(neon, wasm128)]
-#[inline(always)]
+#[attune(_neon_t, _wasm128_t)]
 pub(super) fn filter_h_row_f32_impl(
     token: Token,
     input: &[f32],
@@ -36,7 +27,6 @@ pub(super) fn filter_h_row_f32_impl(
 ) {
     match channels {
         4 => filter_h_4ch(token, input, output, weights),
-        3 => filter_h_3ch(input, output, weights),
         _ => filter_h_generic(input, output, weights, channels),
     }
 }
@@ -70,31 +60,6 @@ fn filter_h_4ch<T: magetypes::simd::backends::F32x4Backend>(
     }
 }
 
-/// 3-channel horizontal f32 convolution (scalar, auto-vectorized).
-#[inline(always)]
-fn filter_h_3ch(input: &[f32], output: &mut [f32], weights: &F32WeightTable) {
-    for out_x in 0..weights.len() {
-        let left = weights.left[out_x] as usize;
-        let w = weights.weights(out_x);
-        let out_offset = out_x * 3;
-
-        let mut acc0 = 0.0f32;
-        let mut acc1 = 0.0f32;
-        let mut acc2 = 0.0f32;
-
-        for (t, &weight) in w.iter().enumerate() {
-            let in_offset = (left + t) * 3;
-            acc0 += input[in_offset] * weight;
-            acc1 += input[in_offset + 1] * weight;
-            acc2 += input[in_offset + 2] * weight;
-        }
-
-        output[out_offset] = acc0;
-        output[out_offset + 1] = acc1;
-        output[out_offset + 2] = acc2;
-    }
-}
-
 /// Generic-channel horizontal f32 convolution (scalar).
 #[inline(always)]
 fn filter_h_generic(input: &[f32], output: &mut [f32], weights: &F32WeightTable, channels: usize) {
@@ -120,8 +85,7 @@ fn filter_h_generic(input: &[f32], output: &mut [f32], weights: &F32WeightTable,
 ///
 /// Processes 8 pixels (32 floats) per outer loop iteration with 8 f32x4
 /// accumulators for maximum ILP and reduced loop overhead.
-#[magetypes(neon, wasm128)]
-#[inline(always)]
+#[attune(_neon_t, _wasm128_t)]
 pub(super) fn filter_v_row_f32_impl(
     token: Token,
     rows: &[&[f32]],
@@ -135,7 +99,6 @@ pub(super) fn filter_v_row_f32_impl(
     let (out_chunks32, out_remainder32) = output.as_chunks_mut::<32>();
 
     for (ci, out_chunk) in out_chunks32.iter_mut().enumerate() {
-        let base = ci * 32;
         let mut acc0 = f32x4::zero_t(token);
         let mut acc1 = f32x4::zero_t(token);
         let mut acc2 = f32x4::zero_t(token);
@@ -147,8 +110,10 @@ pub(super) fn filter_v_row_f32_impl(
 
         for (row, &weight) in rows.iter().zip(weights.iter()) {
             let wv = f32x4::splat_t(token, weight);
-            let (row_chunks, _) = row.as_chunks::<4>();
-            let ri = base / 4;
+            #[cfg(target_arch = "wasm32")]
+            let (row_chunks, ri) = (row.as_chunks::<32>().0[ci].as_chunks::<4>().0, 0);
+            #[cfg(not(target_arch = "wasm32"))]
+            let (row_chunks, ri) = (row.as_chunks::<4>().0, ci * 8);
             acc0 += f32x4::from_array_t(token, row_chunks[ri]) * wv;
             acc1 += f32x4::from_array_t(token, row_chunks[ri + 1]) * wv;
             acc2 += f32x4::from_array_t(token, row_chunks[ri + 2]) * wv;
@@ -195,8 +160,7 @@ pub(super) fn filter_v_row_f32_impl(
 }
 
 /// Convert u8 → f32 (divide by 255) using f32x4.
-#[magetypes(neon, wasm128)]
-#[inline(always)]
+#[attune(_neon_t, _wasm128_t)]
 pub(super) fn u8_to_f32_row_impl(token: Token, input: &[u8], output: &mut [f32]) {
     #[allow(non_camel_case_types)]
     type f32x4<U> = GenericF32x4<U>;
@@ -223,8 +187,7 @@ pub(super) fn u8_to_f32_row_impl(token: Token, input: &[u8], output: &mut [f32])
 }
 
 /// Convert f32 → u8 (multiply by 255, round, clamp) using f32x4.
-#[magetypes(neon, wasm128)]
-#[inline(always)]
+#[attune(_neon_t, _wasm128_t)]
 pub(super) fn f32_to_u8_row_impl(token: Token, input: &[f32], output: &mut [u8]) {
     #[allow(non_camel_case_types)]
     type f32x4<U> = GenericF32x4<U>;
@@ -253,8 +216,7 @@ pub(super) fn f32_to_u8_row_impl(token: Token, input: &[f32], output: &mut [u8])
 }
 
 /// Premultiply alpha in-place on RGBA f32 row using f32x4.
-#[magetypes(neon, wasm128)]
-#[inline(always)]
+#[attune(_neon_t, _wasm128_t)]
 pub(super) fn premultiply_alpha_row_impl(_token: Token, row: &mut [f32]) {
     for pixel in row.as_chunks_mut::<4>().0 {
         let a = pixel[3];
@@ -265,8 +227,7 @@ pub(super) fn premultiply_alpha_row_impl(_token: Token, row: &mut [f32]) {
 }
 
 /// Unpremultiply alpha in-place on RGBA f32 row.
-#[magetypes(neon, wasm128)]
-#[inline(always)]
+#[attune(_neon_t, _wasm128_t)]
 pub(super) fn unpremultiply_alpha_row_impl(_token: Token, row: &mut [f32]) {
     for pixel in row.as_chunks_mut::<4>().0 {
         let a = pixel[3];
@@ -335,8 +296,7 @@ fn load_i16x4_as_i32x4<T: magetypes::simd::backends::I32x4Backend>(
 }
 
 /// Integer horizontal convolution — dispatch by channel count.
-#[magetypes(neon, wasm128)]
-#[inline(always)]
+#[attune(_neon_t, _wasm128_t)]
 pub(super) fn filter_h_u8_i16_impl(
     token: Token,
     input: &[u8],
@@ -437,8 +397,7 @@ fn filter_h_u8_i16_generic(
 
 /// Integer horizontal convolution: u8 input → i16 output (unclamped).
 /// Preserves Lanczos ringing without [0,255] clamping.
-#[magetypes(neon, wasm128)]
-#[inline(always)]
+#[attune(_neon_t, _wasm128_t)]
 pub(super) fn filter_h_u8_to_i16_impl(
     token: Token,
     input: &[u8],
@@ -532,8 +491,7 @@ fn filter_h_u8_to_i16_generic(
 }
 
 /// 4-row batch u8→i16 H kernel. Calls single-row 4 times.
-#[magetypes(neon, wasm128)]
-#[inline(always)]
+#[attune(_neon_t, _wasm128_t)]
 pub(super) fn filter_h_u8_to_i16_4rows_impl(
     token: Token,
     in0: &[u8],
@@ -553,8 +511,7 @@ pub(super) fn filter_h_u8_to_i16_4rows_impl(
 }
 
 /// 4-row batch integer H kernel. Calls single-row 4 times.
-#[magetypes(neon, wasm128)]
-#[inline(always)]
+#[attune(_neon_t, _wasm128_t)]
 pub(super) fn filter_h_u8_i16_4rows_impl(
     token: Token,
     in0: &[u8],
@@ -632,8 +589,7 @@ fn pack_i32x4_to_u8_16<T: magetypes::simd::backends::I32x4Backend>(
 }
 
 /// Batch vertical filter: process all output rows from the intermediate buffer.
-#[magetypes(neon, wasm128)]
-#[inline(always)]
+#[attune(_neon_t, _wasm128_t)]
 pub(super) fn filter_v_all_u8_i16_impl(
     token: Token,
     intermediate: &[u8],
@@ -773,8 +729,7 @@ pub(super) fn filter_v_all_u8_i16_impl(
 /// `tile_chunks` is the number of 16-byte chunks per tile. Processes column tiles
 /// to improve L1 cache reuse across consecutive output rows that share overlapping
 /// input row windows.
-#[magetypes(neon, wasm128)]
-#[inline(always)]
+#[attune(_neon_t, _wasm128_t)]
 pub(super) fn filter_v_all_u8_i16_tiled_impl(
     token: Token,
     intermediate: &[u8],
@@ -948,8 +903,7 @@ pub(super) fn filter_v_all_u8_i16_tiled_impl(
 
 /// Integer horizontal convolution: i16 input → i16 output, via SIMD.
 /// For linear-light i12 path (values 0-4095).
-#[magetypes(neon, wasm128)]
-#[inline(always)]
+#[attune(_neon_t, _wasm128_t)]
 pub(super) fn filter_h_i16_i16_impl(
     token: Token,
     input: &[i16],
@@ -1035,8 +989,7 @@ fn filter_h_i16_i16_generic(
 
 /// Batch vertical filter: i16 intermediate → i16 output via i32 accumulator.
 /// For linear-light i12 path (values 0-4095).
-#[magetypes(neon, wasm128)]
-#[inline(always)]
+#[attune(_neon_t, _wasm128_t)]
 pub(super) fn filter_v_all_i16_i16_impl(
     token: Token,
     intermediate: &[i16],
@@ -1153,8 +1106,7 @@ pub(super) fn filter_v_all_i16_i16_impl(
 // ============================================================================
 
 /// Premultiply alpha on RGBA u8 row: input → output.
-#[magetypes(neon, wasm128)]
-#[inline(always)]
+#[attune(_neon_t, _wasm128_t)]
 pub(super) fn premultiply_u8_row_impl(_token: Token, input: &[u8], output: &mut [u8]) {
     debug_assert_eq!(input.len(), output.len());
     for (inp, out) in input
@@ -1172,8 +1124,7 @@ pub(super) fn premultiply_u8_row_impl(_token: Token, input: &[u8], output: &mut 
 }
 
 /// Unpremultiply alpha in-place on RGBA u8 row.
-#[magetypes(neon, wasm128)]
-#[inline(always)]
+#[attune(_neon_t, _wasm128_t)]
 pub(super) fn unpremultiply_u8_row_impl(_token: Token, row: &mut [u8]) {
     for pixel in row.as_chunks_mut::<4>().0 {
         let a = pixel[3];
@@ -1197,8 +1148,7 @@ pub(super) fn unpremultiply_u8_row_impl(_token: Token, row: &mut [u8]) {
 /// Streaming V-filter: u8 rows → u8 output via i16 weights.
 ///
 /// Uses i32x4 for the bulk of the work (4 bytes at a time), with scalar tail.
-#[magetypes(neon, wasm128)]
-#[inline(always)]
+#[attune(_neon_t)]
 pub(super) fn filter_v_row_u8_i16_impl(
     token: Token,
     rows: &[&[u8]],
@@ -1260,16 +1210,14 @@ pub(super) fn filter_v_row_u8_i16_impl(
 // slice API once per row, then run the existing f32 accumulation.
 
 /// Bulk convert f32 → f16 row. (aarch64/wasm tiers; x86 lives in `x86.rs`.)
-#[magetypes(neon, wasm128)]
-#[inline(always)]
+#[attune(_neon_t)]
 pub(super) fn f32_to_f16_row_impl(token: Token, input: &[f32], output: &mut [u16]) {
     debug_assert_eq!(input.len(), output.len());
     token.f32_to_f16_slice(input, output);
 }
 
 /// Bulk convert f16 → f32 row. (aarch64/wasm tiers; x86 lives in `x86.rs`.)
-#[magetypes(neon, wasm128)]
-#[inline(always)]
+#[attune(_neon_t)]
 pub(super) fn f16_to_f32_row_impl(token: Token, input: &[u16], output: &mut [f32]) {
     debug_assert_eq!(input.len(), output.len());
     token.f16_to_f32_slice(input, output);
@@ -1283,8 +1231,7 @@ pub(super) fn f16_to_f32_row_impl(token: Token, input: &[u16], output: &mut [f32
 /// register-level [`f32x4::to_f16`] (NEON-fp16 HW on aarch64) instead of the
 /// per-element `f32_to_f16_soft`. The encode is bit-identical to the soft path
 /// for every finite/inf value. Scalar tail for the final < 4 outputs.
-#[magetypes(neon, wasm128)]
-#[inline(always)]
+#[attune(_neon_t, _wasm128_t)]
 pub(super) fn filter_h_row_f32_to_f16_impl(
     token: Token,
     input: &[f32],
@@ -1362,55 +1309,56 @@ pub(super) fn filter_h_row_f32_to_f16_impl(
 
 /// Streaming V-filter: f16 rows → f32 output via f32 weights.
 ///
-/// Decodes 4 f16 inputs at a time with the register-level
-/// [`i32x4::f16_to_f32`] (NEON-fp16 / WASM software, branchless) then a
-/// separate multiply + add, scalar tail for the remainder. The decode is
-/// bit-identical to `f16_to_f32_soft` for finite inputs, and the arithmetic is
-/// a non-fused `v * weight` then `+=` exactly like the scalar path (NOT
-/// `mul_add` — an FMA would round once and diverge from the golden outputs),
-/// so the f32 result is bit-identical.
-#[magetypes(neon, wasm128)]
-#[inline(always)]
+/// Keep the f32 partial sums in registers for a block of 16 samples. Load
+/// each half vector directly, and preserve scalar tap order and rounding.
+#[attune(_neon_t)]
 pub(super) fn filter_v_row_f16_impl(
     token: Token,
     rows: &[&[u16]],
     output: &mut [f32],
     weights: &[f32],
 ) {
-    let width = output.len();
-    debug_assert_eq!(rows.len(), weights.len());
+    const HALF: u32 = magetypes::numerics::HalfConvert::new()
+        .all_floats()
+        .normalize()
+        .bits();
+    type F32x4<T> = GenericF32x4<T>;
 
-    for v in output.iter_mut() {
-        *v = 0.0;
+    debug_assert_eq!(rows.len(), weights.len());
+    let (blocks, tail) = output.as_chunks_mut::<16>();
+    for (index, block) in blocks.iter_mut().enumerate() {
+        let mut acc = [F32x4::zero_t(token); 4];
+        for (&row, &weight) in rows.iter().zip(weights) {
+            let half = row.as_chunks::<16>().0[index].as_chunks::<4>().0;
+            let weight = F32x4::splat_t(token, weight);
+            for (sum, chunk) in acc.iter_mut().zip(half) {
+                *sum += F32x4::from_f16_with_t::<HALF>(token, chunk) * weight;
+            }
+        }
+        for (out, sum) in block.as_chunks_mut::<4>().0.iter_mut().zip(acc) {
+            sum.store(out);
+        }
     }
 
-    let chunks = width / 4;
-    for (row, &weight) in rows.iter().zip(weights.iter()) {
-        debug_assert!(row.len() >= width);
-        let wv = GenericF32x4::splat_t(token, weight);
-        for c in 0..chunks {
-            let x = c * 4;
-            // Load 4 f16 bit patterns zero-extended into i32 lanes, decode.
-            let bits = GenericI32x4::from_array_t(
-                token,
-                [
-                    row[x] as i32,
-                    row[x + 1] as i32,
-                    row[x + 2] as i32,
-                    row[x + 3] as i32,
-                ],
-            );
-            let vals = bits.f16_to_f32();
-            let acc = GenericF32x4::from_slice_t(token, &output[x..x + 4]);
-            // Non-fused: (v * weight) then add, matching `output[x] += v * w`.
-            let out = acc + (vals * wv);
-            let mut tmp = [0.0f32; 4];
-            out.store(&mut tmp);
-            output[x..x + 4].copy_from_slice(&tmp);
-        }
-        for x in (chunks * 4)..width {
-            output[x] += super::scalar::f16_to_f32_soft(row[x]) * weight;
-        }
+    let block_samples = blocks.len() * 16;
+    let (pixels, tail) = tail.as_chunks_mut::<4>();
+    for (index, dst) in pixels.iter_mut().enumerate() {
+        let x = block_samples / 4 + index;
+        let sum = rows
+            .iter()
+            .zip(weights)
+            .fold(F32x4::zero_t(token), |sum, (row, &weight)| {
+                let half = &row.as_chunks::<4>().0[x];
+                sum + F32x4::from_f16_with_t::<HALF>(token, half) * F32x4::splat_t(token, weight)
+            });
+        sum.store(dst);
+    }
+
+    let offset = block_samples + pixels.len() * 4;
+    for (index, dst) in tail.iter_mut().enumerate() {
+        *dst = rows.iter().zip(weights).fold(0.0, |sum, (row, &weight)| {
+            sum + super::scalar::f16_to_f32_soft(row[offset + index]) * weight
+        });
     }
 }
 
@@ -1421,8 +1369,7 @@ pub(super) fn filter_v_row_f16_impl(
 /// order as the scalar path → bit-identical for finite values). Decode uses the
 /// register-level [`i32x4::f16_to_f32`] (NEON-fp16 HW on aarch64); scalar tail
 /// for the remaining < 4 columns.
-#[magetypes(neon, wasm128)]
-#[inline(always)]
+#[attune(_neon_t)]
 pub(super) fn filter_v_all_f16_impl(
     token: Token,
     intermediate: &[u16],
@@ -1472,56 +1419,5 @@ pub(super) fn filter_v_all_f16_impl(
             }
             output[out_start + x] = acc;
         }
-    }
-}
-
-/// Streaming V-filter: i16 rows → i16 output via i16 weights.
-///
-/// Uses i32x4 for the bulk of the work (4 i16 values at a time), with scalar tail.
-#[magetypes(neon, wasm128)]
-#[inline(always)]
-pub(super) fn filter_v_row_i16_impl(
-    token: Token,
-    rows: &[&[i16]],
-    output: &mut [i16],
-    weights: &[i16],
-) {
-    #[allow(non_camel_case_types)]
-    type i32x4<U> = GenericI32x4<U>;
-
-    let width = output.len();
-    debug_assert_eq!(rows.len(), weights.len());
-
-    let half = i32x4::splat_t(token, 1 << (I16_PRECISION - 1));
-
-    // Process 4 i16 values at a time via i32x4
-    let chunks4 = width / 4;
-    let base4 = chunks4 * 4;
-
-    for chunk_idx in 0..chunks4 {
-        let x = chunk_idx * 4;
-        let mut acc = i32x4::zero_t(token);
-
-        for (row, &weight) in rows.iter().zip(weights.iter()) {
-            let src = load_i16x4_as_i32x4(token, row, x);
-            acc += src * weight as i32;
-        }
-
-        let shifted = (acc + half).shr_arithmetic_const::<{ I16_PRECISION }>();
-        let arr = shifted.to_array();
-        output[x] = arr[0] as i16;
-        output[x + 1] = arr[1] as i16;
-        output[x + 2] = arr[2] as i16;
-        output[x + 3] = arr[3] as i16;
-    }
-
-    // Scalar tail
-    for x in base4..width {
-        let mut acc: i32 = 0;
-        for (row, &weight) in rows.iter().zip(weights.iter()) {
-            acc += row[x] as i32 * weight as i32;
-        }
-        let rounded = (acc + (1 << (I16_PRECISION - 1))) >> I16_PRECISION;
-        output[x] = rounded as i16;
     }
 }
