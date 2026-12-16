@@ -34,6 +34,16 @@ let output = Resizer::new(&config).resize(&input);
 assert_eq!(output.len(), 512 * 384 * 4);
 ```
 
+
+## Optional pixel conversion
+
+Enable `convert` to resize between zenpixels descriptors with `ConvertedResize`. Compatible 1-, 3-, and 4-channel u8 and u16 layouts and linear f16 and f32 layouts use native streaming. Matching RGBA or BGRA views keep the original channel order throughout. A red/blue swap between compatible layouts uses the row converter at the output. Compatible integer depth changes also use the native input and output kernels.
+
+Gamut and other format changes use premultiplied linear RGBA f32 in strips of at most 1,024 pixels. The converter enables bulk sRGB transfer, strip packing, and byte-layout kernels. The plan owns one decoded input row alongside the normal ring and coefficients and writes into the caller's output without a second full image.
+
+`ConvertResizeLimits` caps image pixels, estimated working bytes, and channel-tap work before allocation. Build the plan from a `ResizeConfig` whose input and output formats match the views. The view descriptors supply byte strides independently of the config. Conversion supports the standard layout, alpha, gamut, range, and transfer routes provided by zenpixels-convert. Routes that require an external ICC engine return a conversion error. The plan reports its estimated owned working bytes for per-request admission.
+
+
 ## Errors
 
 `Resizer::resize` returns the output `Vec` directly and is infallible from the caller's view — it **panics** on misuse (a pixel-format mismatch, or an `input` whose length isn't `input_row_len() × in_height`). Validate inputs up front, or use the streaming API for a fallible path.

@@ -68,6 +68,9 @@ jobs:
         run: |
           cargo test --test magic_paths
           cargo test --lib fused_integer_output_matches_exact_division -- --test-threads=1
+      - name: Test optional pixel conversion
+        if: ${{ !matrix.strip-colorutils }}
+        run: cargo test --features convert --test convert
       - name: Run tests (no_std)
         if: ${{ !matrix.strip-colorutils }}
         run: cargo test --no-default-features --lib
@@ -121,6 +124,12 @@ jobs:
           cargo test --target wasm32-wasip1 --lib packed_i12_lut_matches_every_signed_input_and_tail
         env:
           RUSTFLAGS: "-C target-feature=+simd128"
+          CARGO_TARGET_WASM32_WASIP1_RUNNER: wasmtime
+
+      - name: Test optional pixel conversion on WASM
+        run: cargo test --target wasm32-wasip1 --features convert --test convert
+        env:
+          RUSTFLAGS: "-C target-feature=+simd128,+relaxed-simd"
           CARGO_TARGET_WASM32_WASIP1_RUNNER: wasmtime
 
   clippy:

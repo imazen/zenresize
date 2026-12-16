@@ -7,6 +7,8 @@
 //! - Fallback: Scalar
 #![allow(clippy::too_many_arguments)]
 
+#[cfg(feature = "convert")]
+pub(crate) mod exact;
 mod opaque;
 pub(crate) use opaque::rgba8 as rgba8_is_opaque;
 mod output;
