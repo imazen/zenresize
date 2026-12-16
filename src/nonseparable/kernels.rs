@@ -275,7 +275,7 @@ fn subdivide_row<T: F32x4Backend>(
             f32x4::from_array_t(token, row[i])
         };
         let (mut left, mut right) = (read(-1), read(0));
-        let mut slope = minmod(token, right - left, left - left);
+        let mut slope = f32x4::zero_t(token);
         for (tile, block) in output.chunks_mut(32).enumerate() {
             check_stop(stop)?;
             for (i, pair) in block.chunks_mut(2).enumerate() {
