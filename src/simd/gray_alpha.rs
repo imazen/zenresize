@@ -1,7 +1,6 @@
 //! Alpha arithmetic and horizontal convolution on interleaved gray/alpha rows.
 
 use archmage::prelude::*;
-use magetypes::simd::generic::f32x4;
 
 use crate::weights::F32WeightTable;
 
@@ -20,6 +19,8 @@ pub(crate) fn unpremultiply<const CONVERT: bool>(row: &mut [f32]) {
 
 #[attune(_v3_t, _v4_t(cfg(avx512)), _neon_t, _wasm128_t)]
 fn unpremultiply<const CONVERT: bool>(token: Token, row: &mut [f32]) {
+    use magetypes::simd::generic::f32x4;
+
     let (pairs, tail) = row.as_chunks_mut::<8>();
     let zero = f32x4::zero_t(token);
     let one = f32x4::splat_t(token, 1.0);
