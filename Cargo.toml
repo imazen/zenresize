@@ -187,3 +187,8 @@ harness = false
 [[bench]]
 name = "rgb8"
 harness = false
+
+[[bench]]
+name = "gray_alpha"
+harness = false
+required-features = ["convert"]

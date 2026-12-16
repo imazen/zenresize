@@ -145,7 +145,8 @@ impl ConvertedResize {
             let mut native_config = working_config.clone();
             native_config.input = input;
             native_config.output = output;
-            if config.input_sample_type() != config.output_sample_type()
+            if config.channels() == 2
+                || config.input_sample_type() != config.output_sample_type()
                 || config.input.transfer() != config.output.transfer()
             {
                 native_config.linear = true;

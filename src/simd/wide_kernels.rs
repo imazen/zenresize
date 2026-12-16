@@ -1308,13 +1308,8 @@ pub(super) fn filter_h_row_f32_to_f16_impl(
 
 /// Streaming V-filter: f16 rows → f32 output via f32 weights.
 ///
-/// Decodes 4 f16 inputs at a time with the register-level
-/// [`i32x4::f16_to_f32`] (NEON-fp16 / WASM software, branchless) then a
-/// separate multiply + add, scalar tail for the remainder. The decode is
-/// bit-identical to `f16_to_f32_soft` for finite inputs, and the arithmetic is
-/// a non-fused `v * weight` then `+=` exactly like the scalar path (NOT
-/// `mul_add` — an FMA would round once and diverge from the golden outputs),
-/// so the f32 result is bit-identical.
+/// Keep the f32 partial sums in registers for a block of 16 samples. Load
+/// each half vector directly, and preserve scalar tap order and rounding.
 #[attune(_neon_t)]
 pub(super) fn filter_v_row_f16_impl(
     token: Token,
@@ -1322,40 +1317,47 @@ pub(super) fn filter_v_row_f16_impl(
     output: &mut [f32],
     weights: &[f32],
 ) {
-    let width = output.len();
-    debug_assert_eq!(rows.len(), weights.len());
+    const HALF: u32 = magetypes::numerics::HalfConvert::new()
+        .all_floats()
+        .normalize()
+        .bits();
+    type F32x4<T> = GenericF32x4<T>;
 
-    for v in output.iter_mut() {
-        *v = 0.0;
+    debug_assert_eq!(rows.len(), weights.len());
+    let (blocks, tail) = output.as_chunks_mut::<16>();
+    for (index, block) in blocks.iter_mut().enumerate() {
+        let mut acc = [F32x4::zero_t(token); 4];
+        for (&row, &weight) in rows.iter().zip(weights) {
+            let half = row.as_chunks::<16>().0[index].as_chunks::<4>().0;
+            let weight = F32x4::splat_t(token, weight);
+            for (sum, chunk) in acc.iter_mut().zip(half) {
+                *sum += F32x4::from_f16_with_t::<HALF>(token, chunk) * weight;
+            }
+        }
+        for (out, sum) in block.as_chunks_mut::<4>().0.iter_mut().zip(acc) {
+            sum.store(out);
+        }
     }
 
-    let chunks = width / 4;
-    for (row, &weight) in rows.iter().zip(weights.iter()) {
-        debug_assert!(row.len() >= width);
-        let wv = GenericF32x4::splat_t(token, weight);
-        for c in 0..chunks {
-            let x = c * 4;
-            // Load 4 f16 bit patterns zero-extended into i32 lanes, decode.
-            let bits = GenericI32x4::from_array_t(
-                token,
-                [
-                    row[x] as i32,
-                    row[x + 1] as i32,
-                    row[x + 2] as i32,
-                    row[x + 3] as i32,
-                ],
-            );
-            let vals = bits.f16_to_f32();
-            let acc = GenericF32x4::from_slice_t(token, &output[x..x + 4]);
-            // Non-fused: (v * weight) then add, matching `output[x] += v * w`.
-            let out = acc + (vals * wv);
-            let mut tmp = [0.0f32; 4];
-            out.store(&mut tmp);
-            output[x..x + 4].copy_from_slice(&tmp);
-        }
-        for x in (chunks * 4)..width {
-            output[x] += super::scalar::f16_to_f32_soft(row[x]) * weight;
-        }
+    let block_samples = blocks.len() * 16;
+    let (pixels, tail) = tail.as_chunks_mut::<4>();
+    for (index, dst) in pixels.iter_mut().enumerate() {
+        let x = block_samples / 4 + index;
+        let sum = rows
+            .iter()
+            .zip(weights)
+            .fold(F32x4::zero_t(token), |sum, (row, &weight)| {
+                let half = &row.as_chunks::<4>().0[x];
+                sum + F32x4::from_f16_with_t::<HALF>(token, half) * F32x4::splat_t(token, weight)
+            });
+        sum.store(dst);
+    }
+
+    let offset = block_samples + pixels.len() * 4;
+    for (index, dst) in tail.iter_mut().enumerate() {
+        *dst = rows.iter().zip(weights).fold(0.0, |sum, (row, &weight)| {
+            sum + super::scalar::f16_to_f32_soft(row[offset + index]) * weight
+        });
     }
 }
 

@@ -374,3 +374,6 @@ fn bulk_display_p3_conversion_keeps_the_scalar_witness() {
         eprintln!("{report}");
     }
 }
+
+#[path = "convert/gray_alpha.rs"]
+mod gray_alpha;
