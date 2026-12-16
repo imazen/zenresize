@@ -41,12 +41,12 @@ fn decode_u8_row(src: &[u8], dst: &mut [f32], tf: Transfer, channels: usize, has
 fn encode_u8_row(src: &[f32], dst: &mut [u8], tf: Transfer, channels: usize, has_alpha: bool) {
     match tf {
         Transfer::Srgb => color::linear_f32_to_srgb_u8(src, dst, channels, has_alpha),
-        Transfer::Linear => simd::f32_to_u8_row(src, dst),
         t if t.is_bt709_curve() => {
             Bt709.linear_f32_to_u8(src, dst, &(), channels, has_alpha, false)
         }
         Transfer::Pq => Pq.linear_f32_to_u8(src, dst, &(), channels, has_alpha, false),
         Transfer::Hlg(_) => Hlg.linear_f32_to_u8(src, dst, &(), channels, has_alpha, false),
+        _ if matches!(channels, 2 | 3) => simd::f32_to_u8_row_exact(src, dst),
         _ => simd::f32_to_u8_row(src, dst), // Unknown → identity
     }
 }
@@ -1299,6 +1299,11 @@ fn resize_hfirst_streaming_f32_inner<const N: usize>(
     v_weights: F32WeightTable,
 ) -> Result<Vec<u8>, &'static str> {
     let channels = config.channels();
+    let filter_vertical = if channels == 3 {
+        simd::filter_v_row_f16_exact
+    } else {
+        simd::filter_v_row_f16
+    };
     let in_w = config.in_width as usize;
     let in_h = config.in_height as usize;
     let out_w = config.out_width as usize;
@@ -1353,7 +1358,7 @@ fn resize_hfirst_streaming_f32_inner<const N: usize>(
             has_alpha,
         );
         if needs_premul {
-            simd::premultiply_alpha_row(&mut temp_f32[..in_row_len]);
+            simd::premultiply_row(&mut temp_f32[..in_row_len], channels);
         }
 
         let slot = y % cache_size;
@@ -1380,10 +1385,10 @@ fn resize_hfirst_streaming_f32_inner<const N: usize>(
                 let in_y = (left + t as i32).clamp(0, in_h as i32 - 1) as usize;
                 *slot = &ring[in_y % cache_size];
             }
-            simd::filter_v_row_f16(&stack_refs[..tap_count], &mut temp_output, weights);
+            filter_vertical(&stack_refs[..tap_count], &mut temp_output, weights);
 
             if needs_premul {
-                simd::unpremultiply_alpha_row(&mut temp_output);
+                simd::unpremultiply_row(&mut temp_output, channels);
             }
 
             let out_start = out_y
@@ -1412,9 +1417,9 @@ fn resize_hfirst_streaming_f32_inner<const N: usize>(
             let in_y = (left + t as i32).clamp(0, in_h as i32 - 1) as usize;
             *slot = &ring[in_y % cache_size];
         }
-        simd::filter_v_row_f16(&stack_refs[..tap_count], &mut temp_output, weights);
+        filter_vertical(&stack_refs[..tap_count], &mut temp_output, weights);
         if needs_premul {
-            simd::unpremultiply_alpha_row(&mut temp_output);
+            simd::unpremultiply_row(&mut temp_output, channels);
         }
         let out_start = out_y
             .checked_mul(out_row_len)
@@ -1439,6 +1444,11 @@ fn resize_hfirst_streaming_f32_heap(
     v_weights: F32WeightTable,
 ) -> Result<Vec<u8>, &'static str> {
     let channels = config.channels();
+    let filter_vertical = if channels == 3 {
+        simd::filter_v_row_f16_exact
+    } else {
+        simd::filter_v_row_f16
+    };
     let in_w = config.in_width as usize;
     let in_h = config.in_height as usize;
     let out_w = config.out_width as usize;
@@ -1493,7 +1503,7 @@ fn resize_hfirst_streaming_f32_heap(
             has_alpha,
         );
         if needs_premul {
-            simd::premultiply_alpha_row(&mut temp_f32[..in_row_len]);
+            simd::premultiply_row(&mut temp_f32[..in_row_len], channels);
         }
 
         let slot = y % cache_size;
@@ -1519,10 +1529,10 @@ fn resize_hfirst_streaming_f32_heap(
                 let in_y = (left + t as i32).clamp(0, in_h as i32 - 1) as usize;
                 row_refs.push(&ring[in_y % cache_size]);
             }
-            simd::filter_v_row_f16(&row_refs, &mut temp_output, weights);
+            filter_vertical(&row_refs, &mut temp_output, weights);
 
             if needs_premul {
-                simd::unpremultiply_alpha_row(&mut temp_output);
+                simd::unpremultiply_row(&mut temp_output, channels);
             }
 
             let out_start = out_y
@@ -1550,9 +1560,9 @@ fn resize_hfirst_streaming_f32_heap(
             let in_y = (left + t as i32).clamp(0, in_h as i32 - 1) as usize;
             row_refs.push(&ring[in_y % cache_size]);
         }
-        simd::filter_v_row_f16(&row_refs, &mut temp_output, weights);
+        filter_vertical(&row_refs, &mut temp_output, weights);
         if needs_premul {
-            simd::unpremultiply_alpha_row(&mut temp_output);
+            simd::unpremultiply_row(&mut temp_output, channels);
         }
         let out_start = out_y
             .checked_mul(out_row_len)

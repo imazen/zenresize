@@ -17,7 +17,7 @@
 #   struct fields                              16
 #   enum variants                              66
 #   re-exports                                  8
-#   trait roster entries (type × trait)        25
+#   trait roster entries (type × trait)        26
 #   auto-trait-complete types                   4
 #
 # per-module pub lines:
@@ -211,10 +211,11 @@ pub weights::F32WeightTable::max_taps: usize
 pub weights::I16WeightTable::left: alloc::vec::Vec<i32>
 pub weights::I16WeightTable::max_taps: usize
 
-## trait impls (15 types)
+## trait impls (16 types)
 
 Bt709: TrivialClone
 ConfigError: TrivialClone
+ConvertResizeLimits: TrivialClone
 Hlg: TrivialClone
 NoTransfer: TrivialClone
 OrientOutput: TrivialClone

@@ -2,56 +2,56 @@
 //!
 //! Most implementations delegate to `wide_kernels` (magetypes portable SIMD).
 //! The 4-channel i16 horizontal filter uses native wasm128 intrinsics via
-//! `#[rite(import_intrinsics)]` for widening loads and `i32x4_dot_i16x8`
+//! `#[attune]` for widening loads and `i32x4_dot_i16x8`
 //! (paired multiply-add), matching the x86 AVX2 `madd_epi16` strategy.
 
 use crate::proven::sub;
 use crate::weights::{F32WeightTable, I16_PRECISION, I16WeightTable};
 use archmage::Wasm128Token;
 
-#[archmage::arcane]
-pub(crate) fn filter_h_row_f32_wasm128(
+#[archmage::attune(wrap)]
+pub(crate) fn filter_h_row_f32_wasm128_t(
     _token: Wasm128Token,
     input: &[f32],
     output: &mut [f32],
     weights: &F32WeightTable,
     channels: usize,
 ) {
-    super::wide_kernels::filter_h_row_f32_impl_wasm128(_token, input, output, weights, channels)
+    super::wide_kernels::filter_h_row_f32_impl_wasm128_t(_token, input, output, weights, channels)
 }
 
-#[archmage::arcane]
-pub(crate) fn filter_v_row_f32_wasm128(
+#[archmage::attune(wrap)]
+pub(crate) fn filter_v_row_f32_wasm128_t(
     _token: Wasm128Token,
     rows: &[&[f32]],
     output: &mut [f32],
     weights: &[f32],
 ) {
-    super::wide_kernels::filter_v_row_f32_impl_wasm128(_token, rows, output, weights)
+    super::wide_kernels::filter_v_row_f32_impl_wasm128_t(_token, rows, output, weights)
 }
 
-#[archmage::arcane]
-pub(crate) fn u8_to_f32_row_wasm128(_token: Wasm128Token, input: &[u8], output: &mut [f32]) {
-    super::wide_kernels::u8_to_f32_row_impl_wasm128(_token, input, output)
+#[archmage::attune(wrap)]
+pub(crate) fn u8_to_f32_row_wasm128_t(_token: Wasm128Token, input: &[u8], output: &mut [f32]) {
+    super::wide_kernels::u8_to_f32_row_impl_wasm128_t(_token, input, output)
 }
 
-#[archmage::arcane]
-pub(crate) fn f32_to_u8_row_wasm128(_token: Wasm128Token, input: &[f32], output: &mut [u8]) {
-    super::wide_kernels::f32_to_u8_row_impl_wasm128(_token, input, output)
+#[archmage::attune(wrap)]
+pub(crate) fn f32_to_u8_row_wasm128_t(_token: Wasm128Token, input: &[f32], output: &mut [u8]) {
+    super::wide_kernels::f32_to_u8_row_impl_wasm128_t(_token, input, output)
 }
 
-#[archmage::arcane]
-pub(crate) fn premultiply_alpha_row_wasm128(_token: Wasm128Token, row: &mut [f32]) {
-    super::wide_kernels::premultiply_alpha_row_impl_wasm128(_token, row)
+#[archmage::attune(wrap)]
+pub(crate) fn premultiply_alpha_row_wasm128_t(_token: Wasm128Token, row: &mut [f32]) {
+    super::wide_kernels::premultiply_alpha_row_impl_wasm128_t(_token, row)
 }
 
-#[archmage::arcane]
-pub(crate) fn unpremultiply_alpha_row_wasm128(_token: Wasm128Token, row: &mut [f32]) {
-    super::wide_kernels::unpremultiply_alpha_row_impl_wasm128(_token, row)
+#[archmage::attune(wrap)]
+pub(crate) fn unpremultiply_alpha_row_wasm128_t(_token: Wasm128Token, row: &mut [f32]) {
+    super::wide_kernels::unpremultiply_alpha_row_impl_wasm128_t(_token, row)
 }
 
-#[archmage::arcane]
-pub(crate) fn filter_h_u8_i16_wasm128(
+#[archmage::attune(wrap)]
+pub(crate) fn filter_h_u8_i16_wasm128_t(
     _token: Wasm128Token,
     input: &[u8],
     output: &mut [u8],
@@ -60,7 +60,7 @@ pub(crate) fn filter_h_u8_i16_wasm128(
 ) {
     match channels {
         4 => filter_h_u8_i16_4ch_intrinsic(_token, input, output, weights),
-        _ => super::wide_kernels::filter_h_u8_i16_impl_wasm128(
+        _ => super::wide_kernels::filter_h_u8_i16_impl_wasm128_t(
             _token, input, output, weights, channels,
         ),
     }
@@ -76,7 +76,7 @@ pub(crate) fn filter_h_u8_i16_wasm128(
 /// Widening loads (`u16x8_extend_low/high_u8x16`) replace the scalar
 /// byte-at-a-time loads in the magetypes fallback.
 #[allow(clippy::needless_range_loop)]
-#[archmage::rite(import_intrinsics)]
+#[archmage::attune(wasm128, import_intrinsics)]
 fn filter_h_u8_i16_4ch_intrinsic(
     _token: Wasm128Token,
     input: &[u8],
@@ -249,8 +249,8 @@ fn filter_h_u8_i16_4ch_scalar(input: &[u8], output: &mut [u8], weights: &I16Weig
     }
 }
 
-#[archmage::arcane]
-pub(crate) fn filter_h_u8_to_i16_wasm128(
+#[archmage::attune(wrap)]
+pub(crate) fn filter_h_u8_to_i16_wasm128_t(
     _token: Wasm128Token,
     input: &[u8],
     output: &mut [i16],
@@ -259,7 +259,7 @@ pub(crate) fn filter_h_u8_to_i16_wasm128(
 ) {
     match channels {
         4 => filter_h_u8_to_i16_4ch_intrinsic(_token, input, output, weights),
-        _ => super::wide_kernels::filter_h_u8_to_i16_impl_wasm128(
+        _ => super::wide_kernels::filter_h_u8_to_i16_impl_wasm128_t(
             _token, input, output, weights, channels,
         ),
     }
@@ -270,7 +270,7 @@ pub(crate) fn filter_h_u8_to_i16_wasm128(
 /// Same `i32x4_dot_i16x8` paired multiply-add approach as the u8→u8 variant,
 /// but outputs unclamped i16 to preserve Lanczos ringing for the next filter stage.
 #[allow(clippy::needless_range_loop)]
-#[archmage::rite(import_intrinsics)]
+#[archmage::attune(wasm128, import_intrinsics)]
 fn filter_h_u8_to_i16_4ch_intrinsic(
     _token: Wasm128Token,
     input: &[u8],
@@ -419,8 +419,8 @@ fn filter_h_u8_to_i16_4ch_scalar(input: &[u8], output: &mut [i16], weights: &I16
     }
 }
 
-#[archmage::arcane]
-pub(crate) fn filter_h_u8_to_i16_4rows_wasm128(
+#[archmage::attune(wrap)]
+pub(crate) fn filter_h_u8_to_i16_4rows_wasm128_t(
     _token: Wasm128Token,
     in0: &[u8],
     in1: &[u8],
@@ -432,13 +432,13 @@ pub(crate) fn filter_h_u8_to_i16_4rows_wasm128(
     out3: &mut [i16],
     weights: &I16WeightTable,
 ) {
-    super::wide_kernels::filter_h_u8_to_i16_4rows_impl_wasm128(
+    super::wide_kernels::filter_h_u8_to_i16_4rows_impl_wasm128_t(
         _token, in0, in1, in2, in3, out0, out1, out2, out3, weights,
     )
 }
 
-#[archmage::arcane]
-pub(crate) fn filter_h_u8_i16_4rows_wasm128(
+#[archmage::attune(wrap)]
+pub(crate) fn filter_h_u8_i16_4rows_wasm128_t(
     _token: Wasm128Token,
     in0: &[u8],
     in1: &[u8],
@@ -450,13 +450,13 @@ pub(crate) fn filter_h_u8_i16_4rows_wasm128(
     out3: &mut [u8],
     weights: &I16WeightTable,
 ) {
-    super::wide_kernels::filter_h_u8_i16_4rows_impl_wasm128(
+    super::wide_kernels::filter_h_u8_i16_4rows_impl_wasm128_t(
         _token, in0, in1, in2, in3, out0, out1, out2, out3, weights,
     )
 }
 
-#[archmage::arcane]
-pub(crate) fn filter_v_all_u8_i16_wasm128(
+#[archmage::attune(wrap)]
+pub(crate) fn filter_v_all_u8_i16_wasm128_t(
     _token: Wasm128Token,
     intermediate: &[u8],
     output: &mut [u8],
@@ -465,7 +465,7 @@ pub(crate) fn filter_v_all_u8_i16_wasm128(
     out_h: usize,
     weights: &crate::weights::I16WeightTable,
 ) {
-    super::wide_kernels::filter_v_all_u8_i16_impl_wasm128(
+    super::wide_kernels::filter_v_all_u8_i16_impl_wasm128_t(
         _token,
         intermediate,
         output,
@@ -476,8 +476,8 @@ pub(crate) fn filter_v_all_u8_i16_wasm128(
     )
 }
 
-#[archmage::arcane]
-pub(crate) fn filter_v_all_u8_i16_tiled_wasm128(
+#[archmage::attune(wrap)]
+pub(crate) fn filter_v_all_u8_i16_tiled_wasm128_t(
     _token: Wasm128Token,
     intermediate: &[u8],
     output: &mut [u8],
@@ -487,7 +487,7 @@ pub(crate) fn filter_v_all_u8_i16_tiled_wasm128(
     weights: &crate::weights::I16WeightTable,
     tile_chunks: usize,
 ) {
-    super::wide_kernels::filter_v_all_u8_i16_tiled_impl_wasm128(
+    super::wide_kernels::filter_v_all_u8_i16_tiled_impl_wasm128_t(
         _token,
         intermediate,
         output,
@@ -499,29 +499,29 @@ pub(crate) fn filter_v_all_u8_i16_tiled_wasm128(
     )
 }
 
-#[archmage::arcane]
-pub(crate) fn premultiply_u8_row_wasm128(_token: Wasm128Token, input: &[u8], output: &mut [u8]) {
-    super::wide_kernels::premultiply_u8_row_impl_wasm128(_token, input, output)
+#[archmage::attune(wrap)]
+pub(crate) fn premultiply_u8_row_wasm128_t(_token: Wasm128Token, input: &[u8], output: &mut [u8]) {
+    super::wide_kernels::premultiply_u8_row_impl_wasm128_t(_token, input, output)
 }
 
-#[archmage::arcane]
-pub(crate) fn unpremultiply_u8_row_wasm128(_token: Wasm128Token, row: &mut [u8]) {
-    super::wide_kernels::unpremultiply_u8_row_impl_wasm128(_token, row)
+#[archmage::attune(wrap)]
+pub(crate) fn unpremultiply_u8_row_wasm128_t(_token: Wasm128Token, row: &mut [u8]) {
+    super::wide_kernels::unpremultiply_u8_row_impl_wasm128_t(_token, row)
 }
 
-#[archmage::arcane]
-pub(crate) fn filter_h_i16_i16_wasm128(
+#[archmage::attune(wrap)]
+pub(crate) fn filter_h_i16_i16_wasm128_t(
     _token: Wasm128Token,
     input: &[i16],
     output: &mut [i16],
     weights: &I16WeightTable,
     channels: usize,
 ) {
-    super::wide_kernels::filter_h_i16_i16_impl_wasm128(_token, input, output, weights, channels)
+    super::wide_kernels::filter_h_i16_i16_impl_wasm128_t(_token, input, output, weights, channels)
 }
 
-#[archmage::arcane]
-pub(crate) fn filter_v_all_i16_i16_wasm128(
+#[archmage::attune(wrap)]
+pub(crate) fn filter_v_all_i16_i16_wasm128_t(
     _token: Wasm128Token,
     intermediate: &[i16],
     output: &mut [i16],
@@ -530,7 +530,7 @@ pub(crate) fn filter_v_all_i16_i16_wasm128(
     out_h: usize,
     weights: &crate::weights::I16WeightTable,
 ) {
-    super::wide_kernels::filter_v_all_i16_i16_impl_wasm128(
+    super::wide_kernels::filter_v_all_i16_i16_impl_wasm128_t(
         _token,
         intermediate,
         output,
@@ -541,8 +541,8 @@ pub(crate) fn filter_v_all_i16_i16_wasm128(
     )
 }
 
-#[archmage::arcane]
-pub(crate) fn filter_v_row_u8_i16_wasm128(
+#[archmage::attune(wrap)]
+pub(crate) fn filter_v_row_u8_i16_wasm128_t(
     _token: Wasm128Token,
     rows: &[&[u8]],
     output: &mut [u8],
@@ -557,7 +557,7 @@ pub(crate) fn filter_v_row_u8_i16_wasm128(
 /// to go u8→i16→i32 for accumulation, then narrowing stores (`i16x8_narrow_i32x4` +
 /// `u8x16_narrow_i16x8`) to pack back to u8. This replaces the magetypes generic path
 /// which constructs i32x4 from scalar arrays (4 scalar loads per vector).
-#[archmage::rite(import_intrinsics)]
+#[archmage::attune(wasm128, import_intrinsics)]
 fn filter_v_row_u8_i16_intrinsic(
     _token: Wasm128Token,
     rows: &[&[u8]],
@@ -628,8 +628,8 @@ fn filter_v_row_u8_i16_intrinsic(
     }
 }
 
-#[archmage::arcane]
-pub(crate) fn filter_v_row_i16_wasm128(
+#[archmage::attune(wrap)]
+pub(crate) fn filter_v_row_i16_wasm128_t(
     _token: Wasm128Token,
     rows: &[&[i16]],
     output: &mut [i16],
@@ -642,7 +642,7 @@ pub(crate) fn filter_v_row_i16_wasm128(
 ///
 /// Processes 8 i16 per iteration using widening loads (`i32x4_extend_low/high_i16x8`)
 /// for i16→i32 accumulation, then narrowing stores (`i16x8_narrow_i32x4`).
-#[archmage::rite(import_intrinsics)]
+#[archmage::attune(wasm128, import_intrinsics)]
 fn filter_v_row_i16_intrinsic(
     _token: Wasm128Token,
     rows: &[&[i16]],
@@ -713,7 +713,7 @@ fn filter_v_row_i16_intrinsic(
 /// Subnormals may differ by at most 1 ULP due to the float subtraction trick
 /// vs the scalar's iterative shift approach, but both produce correct IEEE 754
 /// results and neither produces NaN for valid f16 inputs.
-#[archmage::rite(import_intrinsics)]
+#[archmage::attune(wasm128, import_intrinsics)]
 fn f16_to_f32_x4(_token: Wasm128Token, h: &[u16; 4]) -> [f32; 4] {
     // Load 4 u16 values, zero-extend to i32x4
     let bits = u32x4_load_extend_u16x4(h);
@@ -770,7 +770,7 @@ fn f16_to_f32_x4(_token: Wasm128Token, h: &[u16; 4]) -> [f32; 4] {
 /// Uses round-to-nearest-even for the normal case. Handles overflow to inf,
 /// f32 zero/subnormal to f16 zero, f32 inf/nan, and f16 subnormal output.
 /// Values too small for f16 subnormals flush to zero.
-#[archmage::rite(import_intrinsics)]
+#[archmage::attune(wasm128, import_intrinsics)]
 fn f32_to_f16_x4(_token: Wasm128Token, f: &[f32; 4]) -> [u16; 4] {
     let bits = v128_load(f);
 
@@ -882,8 +882,8 @@ fn f32_to_f16_x4(_token: Wasm128Token, f: &[f32; 4]) -> [u16; 4] {
 
 /// Bulk convert f16 → f32 row using wasm128 SIMD.
 /// Processes 4 f16 values at a time via branchless integer SIMD.
-#[archmage::arcane]
-pub(crate) fn f16_to_f32_row_wasm128(_token: Wasm128Token, input: &[u16], output: &mut [f32]) {
+#[archmage::attune(wrap)]
+pub(crate) fn f16_to_f32_row_wasm128_t(_token: Wasm128Token, input: &[u16], output: &mut [f32]) {
     debug_assert_eq!(input.len(), output.len());
     let len = input.len();
 
@@ -901,10 +901,64 @@ pub(crate) fn f16_to_f32_row_wasm128(_token: Wasm128Token, input: &[u16], output
     }
 }
 
+/// Round to the f16 lattice without packing and re-expanding the row.
+#[archmage::attune(wrap)]
+pub(crate) fn round_to_f16_values_wasm128_t(
+    token: Wasm128Token,
+    input: &[f32],
+    output: &mut [f32],
+) {
+    round_cache_values(token, input, output);
+}
+
+#[archmage::attune(wasm128, import_intrinsics)]
+fn round_cache_values(_token: Wasm128Token, input: &[f32], output: &mut [f32]) {
+    let sign_mask = i32x4_splat(i32::MIN);
+    let round_mask = i32x4_splat(!0x1fff);
+    let one = i32x4_splat(1);
+    let infinity = i32x4_splat(0x7f80_0000);
+    let (input, input_tail) = input.as_chunks::<4>();
+    let (output, output_tail) = output.as_chunks_mut::<4>();
+    for (src, dst) in input.iter().zip(output) {
+        let bits = v128_load(src);
+        let sign = v128_and(bits, sign_mask);
+        let magnitude = v128_and(bits, v128_not(sign_mask));
+
+        // Add one less than half an f16 ULP, plus the last retained bit.
+        // This rounds ties to even, including carries into the exponent.
+        let odd = v128_and(u32x4_shr(magnitude, 13), one);
+        let normal = v128_and(
+            i32x4_add(magnitude, i32x4_add(i32x4_splat(0x0fff), odd)),
+            round_mask,
+        );
+
+        // The spacing immediately above 0.5 is the f16 subnormal quantum.
+        let half = f32x4_splat(0.5);
+        let subnormal = f32x4_sub(f32x4_add(magnitude, half), half);
+        let rounded = v128_bitselect(
+            subnormal,
+            normal,
+            i32x4_lt(magnitude, i32x4_splat(0x3880_0000)),
+        );
+
+        // Preserve the high payload bits and keep a payload when truncation
+        // would otherwise turn a NaN into infinity.
+        let payload = i32x4_max(v128_and(magnitude, round_mask), i32x4_splat(0x7f80_2000));
+        let overflow = v128_bitselect(payload, infinity, i32x4_gt(magnitude, infinity));
+        let rounded = v128_bitselect(
+            overflow,
+            rounded,
+            i32x4_ge(magnitude, i32x4_splat(0x477f_f000)),
+        );
+        v128_store(dst, v128_or(rounded, sign));
+    }
+    super::round_to_f16_values_scalar_t(archmage::ScalarToken, input_tail, output_tail);
+}
+
 /// Bulk convert f32 → f16 row using wasm128 SIMD.
 /// Processes 4 f32 values at a time.
-#[archmage::arcane]
-pub(crate) fn f32_to_f16_row_wasm128(_token: Wasm128Token, input: &[f32], output: &mut [u16]) {
+#[archmage::attune(wrap)]
+pub(crate) fn f32_to_f16_row_wasm128_t(_token: Wasm128Token, input: &[f32], output: &mut [u16]) {
     debug_assert_eq!(input.len(), output.len());
     let len = input.len();
 
@@ -924,8 +978,8 @@ pub(crate) fn f32_to_f16_row_wasm128(_token: Wasm128Token, input: &[f32], output
 
 /// Horizontal filter: f32 input → f16 (u16) output.
 /// Accumulates in f32, converts to f16 on store.
-#[archmage::arcane]
-pub(crate) fn filter_h_row_f32_to_f16_wasm128(
+#[archmage::attune(wrap)]
+pub(crate) fn filter_h_row_f32_to_f16_wasm128_t(
     _token: Wasm128Token,
     input: &[f32],
     output: &mut [u16],
@@ -935,7 +989,7 @@ pub(crate) fn filter_h_row_f32_to_f16_wasm128(
     // H-filter accumulates in f32 and converts per output pixel.
     // The conversion is not the bottleneck here (one per output pixel),
     // so delegate to the portable implementation.
-    super::wide_kernels::filter_h_row_f32_to_f16_impl_wasm128(
+    super::wide_kernels::filter_h_row_f32_to_f16_impl_wasm128_t(
         _token, input, output, weights, channels,
     )
 }
@@ -946,8 +1000,8 @@ pub(crate) fn filter_h_row_f32_to_f16_wasm128(
 /// tap row, then multiplies by weight and accumulates. Vectorized to process
 /// 4 pixels at a time with inline f16 → f32 conversion.
 #[allow(clippy::needless_range_loop)]
-#[archmage::arcane]
-pub(crate) fn filter_v_row_f16_wasm128(
+#[archmage::attune(wrap)]
+pub(crate) fn filter_v_row_f16_wasm128_t(
     _token: Wasm128Token,
     rows: &[&[u16]],
     output: &mut [f32],
@@ -958,7 +1012,7 @@ pub(crate) fn filter_v_row_f16_wasm128(
 
 /// Vectorized V-filter inner loop: load 4 u16 f16 values, convert to f32x4
 /// inline, multiply by broadcast weight, accumulate into f32 output.
-#[archmage::rite(import_intrinsics)]
+#[archmage::attune(wasm128, import_intrinsics)]
 fn filter_v_row_f16_simd(
     _token: Wasm128Token,
     rows: &[&[u16]],
@@ -1047,8 +1101,8 @@ fn filter_v_row_f16_simd(
 ///
 /// Vectorized with inline f16 → f32 conversion, 4 values at a time.
 #[allow(clippy::needless_range_loop)]
-#[archmage::arcane]
-pub(crate) fn filter_v_all_f16_wasm128(
+#[archmage::attune(wrap)]
+pub(crate) fn filter_v_all_f16_wasm128_t(
     _token: Wasm128Token,
     intermediate: &[u16],
     output: &mut [f32],
@@ -1071,7 +1125,7 @@ pub(crate) fn filter_v_all_f16_wasm128(
 /// Vectorized batch V-filter inner loop.
 #[allow(clippy::needless_range_loop)]
 #[allow(clippy::too_many_arguments)]
-#[archmage::rite(import_intrinsics)]
+#[archmage::attune(wasm128, import_intrinsics)]
 fn filter_v_all_f16_simd(
     _token: Wasm128Token,
     intermediate: &[u16],
@@ -1173,7 +1227,7 @@ use magetypes::simd::generic::f32x4;
 
 macro_rules! tf_wasm {
     ($name_wasm:ident, $rite_fn:path, $scalar_fn:path) => {
-        #[archmage::arcane]
+        #[archmage::attune(wrap)]
         pub(crate) fn $name_wasm(
             _token: Wasm128Token,
             row: &mut [f32],
@@ -1194,7 +1248,7 @@ macro_rules! tf_wasm {
 
 macro_rules! srgb_wasm {
     ($name:ident, $rite_fn:path, $scalar_fn:path, $ext_slice:path) => {
-        #[archmage::arcane]
+        #[archmage::attune(wrap)]
         pub(crate) fn $name(
             _token: Wasm128Token,
             row: &mut [f32],
@@ -1215,50 +1269,50 @@ macro_rules! srgb_wasm {
 }
 
 srgb_wasm!(
-    srgb_to_linear_row_wasm128,
+    srgb_to_linear_row_wasm128_t,
     linear_srgb::target_features::x4::srgb_to_linear_wasm128,
     linear_srgb::default::srgb_to_linear,
     linear_srgb::default::srgb_to_linear_extended_slice
 );
 srgb_wasm!(
-    srgb_from_linear_row_wasm128,
+    srgb_from_linear_row_wasm128_t,
     linear_srgb::target_features::x4::linear_to_srgb_wasm128,
     linear_srgb::default::linear_to_srgb,
     linear_srgb::default::linear_to_srgb_extended_slice
 );
 tf_wasm!(
-    bt709_to_linear_row_wasm128,
+    bt709_to_linear_row_wasm128_t,
     linear_srgb::target_features::x4::bt709_to_linear_wasm128,
     linear_srgb::default::bt709_to_linear
 );
 tf_wasm!(
-    bt709_from_linear_row_wasm128,
+    bt709_from_linear_row_wasm128_t,
     linear_srgb::target_features::x4::linear_to_bt709_wasm128,
     linear_srgb::default::linear_to_bt709
 );
 tf_wasm!(
-    pq_to_linear_row_wasm128,
+    pq_to_linear_row_wasm128_t,
     linear_srgb::target_features::x4::pq_to_linear_wasm128,
     linear_srgb::default::pq_to_linear
 );
 tf_wasm!(
-    pq_from_linear_row_wasm128,
+    pq_from_linear_row_wasm128_t,
     linear_srgb::target_features::x4::linear_to_pq_wasm128,
     linear_srgb::default::linear_to_pq
 );
 tf_wasm!(
-    hlg_to_linear_row_wasm128,
+    hlg_to_linear_row_wasm128_t,
     linear_srgb::target_features::x4::hlg_to_linear_wasm128,
     linear_srgb::default::hlg_to_linear
 );
 tf_wasm!(
-    hlg_from_linear_row_wasm128,
+    hlg_from_linear_row_wasm128_t,
     linear_srgb::target_features::x4::linear_to_hlg_wasm128,
     linear_srgb::default::linear_to_hlg
 );
 
-#[archmage::arcane]
-pub(crate) fn srgb_u8_to_linear_f32_wasm128(
+#[archmage::attune(wrap)]
+pub(crate) fn srgb_u8_to_linear_f32_wasm128_t(
     _token: Wasm128Token,
     input: &[u8],
     output: &mut [f32],
@@ -1268,8 +1322,8 @@ pub(crate) fn srgb_u8_to_linear_f32_wasm128(
     crate::color::srgb_u8_to_linear_f32_impl(input, output, channels, has_alpha);
 }
 
-#[archmage::arcane]
-pub(crate) fn linear_f32_to_srgb_u8_wasm128(
+#[archmage::attune(wrap)]
+pub(crate) fn linear_f32_to_srgb_u8_wasm128_t(
     _token: Wasm128Token,
     input: &[f32],
     output: &mut [u8],
@@ -1277,4 +1331,96 @@ pub(crate) fn linear_f32_to_srgb_u8_wasm128(
     has_alpha: bool,
 ) {
     crate::color::linear_f32_to_srgb_u8_impl(input, output, channels, has_alpha);
+}
+
+#[cfg(test)]
+mod cache_tests {
+    extern crate alloc;
+
+    use archmage::SimdToken;
+
+    use super::*;
+    use alloc::{vec, vec::Vec};
+
+    #[test]
+    fn cache_rounding_matches_half_bits_and_boundary_values() {
+        use crate::simd::scalar::{f16_to_f32_soft, f32_to_f16_soft};
+
+        let token = Wasm128Token::summon().expect("run with SIMD128");
+        let mut input: Vec<f32> = (0..=u16::MAX).map(f16_to_f32_soft).collect();
+        for half in 0..0x7bff {
+            let a = f16_to_f32_soft(half);
+            let b = f16_to_f32_soft(half + 1);
+            let midpoint = (a + b) * 0.5;
+            input.extend([
+                midpoint.next_down(),
+                midpoint,
+                midpoint.next_up(),
+                -midpoint.next_down(),
+                -midpoint,
+                -midpoint.next_up(),
+            ]);
+        }
+        let overflow = 65520.0f32;
+        input.extend([
+            overflow.next_down(),
+            overflow,
+            overflow.next_up(),
+            f32::from_bits(0x7f80_0001),
+        ]);
+        let mut state = 0x372c_8241u32;
+        for _ in 0..65537 {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            input.push(f32::from_bits(state));
+        }
+        let mut output = vec![0.0; input.len()];
+        round_to_f16_values_wasm128_t(token, &input, &mut output);
+        for (&v, observed) in input.iter().zip(output) {
+            let expected = f16_to_f32_soft(f32_to_f16_soft(v));
+            assert_eq!(
+                observed.to_bits(),
+                expected.to_bits(),
+                "input {:#010x}",
+                v.to_bits()
+            );
+        }
+    }
+
+    #[test]
+    fn vertical_cache_matches_scalar_half_filter() {
+        use crate::simd::scalar::{f16_to_f32_soft, filter_v_row_f16_scalar_t};
+        use archmage::ScalarToken;
+
+        let token = Wasm128Token::summon().expect("run with SIMD128");
+        let weights = [0.7, -0.2, 0.4, 0.125, -0.025];
+        let half: Vec<Vec<_>> = (0..weights.len())
+            .map(|row| {
+                (0..7841)
+                    .map(|x| {
+                        let h = (x * 3813 + row * 6337) as u16;
+                        if h & 0x7c00 == 0x7c00 { h & !0x0400 } else { h }
+                    })
+                    .collect()
+            })
+            .collect();
+        let widened: Vec<Vec<_>> = half
+            .iter()
+            .map(|row| row.iter().copied().map(f16_to_f32_soft).collect())
+            .collect();
+        let half: Vec<_> = half.iter().map(Vec::as_slice).collect();
+        let widened: Vec<_> = widened.iter().map(Vec::as_slice).collect();
+        for width in (1..=65).chain([7680, 7841]) {
+            let mut expected = vec![0.0; width];
+            let mut actual = vec![0.0; width];
+            filter_v_row_f16_scalar_t(ScalarToken, &half, &mut expected, &weights);
+            filter_v_row_f32_wasm128_t(token, &widened, &mut actual, &weights);
+            let diff = expected
+                .iter()
+                .zip(&actual)
+                .position(|(a, b)| a.to_bits() != b.to_bits());
+            assert_eq!(diff, None, "row width {width}");
+        }
+    }
 }
