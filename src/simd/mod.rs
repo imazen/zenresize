@@ -11,6 +11,7 @@
 pub(crate) mod exact;
 mod opaque;
 pub(crate) use opaque::rgba8 as rgba8_is_opaque;
+pub(crate) mod gray_alpha;
 mod output;
 mod rgb;
 pub(crate) use output::encode_i16_output;
@@ -100,8 +101,8 @@ pub(crate) fn f32_to_u8_row(input: &[f32], output: &mut [u8]) {
     archmage::attuned!(f32_to_u8_row(input, output))
 }
 
-/// Encode RGB with the scalar path's two roundings at every tier.
-pub(crate) fn f32_to_rgb8_row(input: &[f32], output: &mut [u8]) {
+/// Encode bytes with the scalar path's two roundings at every tier.
+pub(crate) fn f32_to_u8_row_exact(input: &[f32], output: &mut [u8]) {
     #[cfg(target_arch = "x86_64")]
     {
         use archmage::SimdToken;
@@ -148,6 +149,23 @@ pub(crate) fn premultiply_alpha_row(row: &mut [f32]) {
 /// Unpremultiply alpha in-place on RGBA f32 row.
 pub(crate) fn unpremultiply_alpha_row(row: &mut [f32]) {
     archmage::attuned!(unpremultiply_alpha_row(row))
+}
+
+/// Alpha handling for the packed gray/alpha and RGBA layouts.
+pub(crate) fn premultiply_row(row: &mut [f32], channels: usize) {
+    if channels == 2 {
+        gray_alpha::premultiply(row);
+    } else {
+        premultiply_alpha_row(row);
+    }
+}
+
+pub(crate) fn unpremultiply_row(row: &mut [f32], channels: usize) {
+    if channels == 2 {
+        gray_alpha::unpremultiply::<false>(row);
+    } else {
+        unpremultiply_alpha_row(row);
+    }
 }
 
 /// Integer horizontal filter: u8 input → u8 output via i16 weights.

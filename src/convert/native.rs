@@ -47,6 +47,12 @@ impl NativeRows {
             || !input.packing().is_full()
             || !output.packing().is_full()
             || !(same_color || native_transfer_change)
+            || (input.order() == ChannelOrder::GrayAlpha
+                && [&config.input, &config.output].into_iter().any(|format| {
+                    !matches!(format.transfer(), Some(Transfer::Linear | Transfer::Srgb))
+                        || (format.transfer() == Some(Transfer::Srgb)
+                            && format.alpha() == AlphaMode::Premultiplied)
+                }))
         {
             return None;
         }
@@ -99,7 +105,8 @@ impl NativeRows {
             input: input.sample(),
             output: output.sample(),
             output_plan,
-            exact_u8: input.sample() != SampleType::U8
+            exact_u8: input.order() == ChannelOrder::GrayAlpha
+                || input.sample() != SampleType::U8
                 || config.input.transfer() != config.output.transfer(),
             scratch,
         })
