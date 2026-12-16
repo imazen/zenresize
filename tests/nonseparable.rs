@@ -192,3 +192,19 @@ fn matches_gegl_scale_size_for_opaque_srgb() {
         assert_eq!(witness, expected, "{filter:?} {width}×{height}");
     }
 }
+
+#[test]
+fn two_channel_transparent_input_discards_hidden_gray() {
+    let mut cfg = ResizeConfig::builder(12, 11, 9, 7).build();
+    cfg.input = PixelFormat::GRAYA8_SRGB;
+    cfg.output = PixelFormat::RGBAF32_LINEAR;
+    let input = [255u8, 0].repeat(12 * 11);
+    for filter in FILTERS {
+        let src = PixelView::from_bytes(&input, 12, 11, &cfg.input).unwrap();
+        let mut output = [f32::NAN; 9 * 7 * 4];
+        let dst = PixelViewMut::from_samples(&mut output, 9, 7, &cfg.output).unwrap();
+        let mut resize = NonSeparableResize::try_new(&cfg, filter, LIMITS).unwrap();
+        resize.resize_into(src, dst, &Unstoppable).unwrap();
+        assert!(output.into_iter().all(|v| v == 0.0));
+    }
+}
