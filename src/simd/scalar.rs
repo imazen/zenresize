@@ -5,7 +5,7 @@ use crate::weights::{F32WeightTable, I16_PRECISION, I16WeightTable};
 use archmage::ScalarToken;
 
 /// Horizontal convolution: filter one row of f32 pixels, scalar fallback.
-pub(crate) fn filter_h_row_f32_scalar(
+pub(crate) fn filter_h_row_f32_scalar_t(
     _token: ScalarToken,
     input: &[f32],
     output: &mut [f32],
@@ -55,7 +55,7 @@ pub(crate) fn filter_h_row_f32_scalar(
 }
 
 /// Vertical convolution: combine rows into one output row, scalar fallback.
-pub(crate) fn filter_v_row_f32_scalar(
+pub(crate) fn filter_v_row_f32_scalar_t(
     _token: ScalarToken,
     rows: &[&[f32]],
     output: &mut [f32],
@@ -79,7 +79,7 @@ pub(crate) fn filter_v_row_f32_scalar(
 }
 
 /// Convert u8 → f32 (divide by 255), scalar fallback.
-pub(crate) fn u8_to_f32_row_scalar(_token: ScalarToken, input: &[u8], output: &mut [f32]) {
+pub(crate) fn u8_to_f32_row_scalar_t(_token: ScalarToken, input: &[u8], output: &mut [f32]) {
     debug_assert_eq!(input.len(), output.len());
     for (inp, out) in input.iter().zip(output.iter_mut()) {
         *out = *inp as f32 * (1.0 / 255.0);
@@ -87,7 +87,7 @@ pub(crate) fn u8_to_f32_row_scalar(_token: ScalarToken, input: &[u8], output: &m
 }
 
 /// Convert f32 → u8 (multiply by 255, round, clamp), scalar fallback.
-pub(crate) fn f32_to_u8_row_scalar(_token: ScalarToken, input: &[f32], output: &mut [u8]) {
+pub(crate) fn f32_to_u8_row_scalar_t(_token: ScalarToken, input: &[f32], output: &mut [u8]) {
     debug_assert_eq!(input.len(), output.len());
     for (inp, out) in input.iter().zip(output.iter_mut()) {
         *out = (*inp * 255.0 + 0.5).clamp(0.0, 255.0) as u8;
@@ -95,7 +95,7 @@ pub(crate) fn f32_to_u8_row_scalar(_token: ScalarToken, input: &[f32], output: &
 }
 
 /// Premultiply alpha in-place, scalar fallback.
-pub(crate) fn premultiply_alpha_row_scalar(_token: ScalarToken, row: &mut [f32]) {
+pub(crate) fn premultiply_alpha_row_scalar_t(_token: ScalarToken, row: &mut [f32]) {
     for pixel in row.as_chunks_mut::<4>().0 {
         let a = pixel[3];
         pixel[0] *= a;
@@ -105,7 +105,7 @@ pub(crate) fn premultiply_alpha_row_scalar(_token: ScalarToken, row: &mut [f32])
 }
 
 /// Unpremultiply alpha in-place, scalar fallback.
-pub(crate) fn unpremultiply_alpha_row_scalar(_token: ScalarToken, row: &mut [f32]) {
+pub(crate) fn unpremultiply_alpha_row_scalar_t(_token: ScalarToken, row: &mut [f32]) {
     for pixel in row.as_chunks_mut::<4>().0 {
         let a = pixel[3];
         if a > 1.0 / 1024.0 {
@@ -118,7 +118,7 @@ pub(crate) fn unpremultiply_alpha_row_scalar(_token: ScalarToken, row: &mut [f32
 }
 
 /// Integer horizontal convolution: u8 input → u8 output, scalar fallback.
-pub(crate) fn filter_h_u8_i16_scalar(
+pub(crate) fn filter_h_u8_i16_scalar_t(
     _token: ScalarToken,
     input: &[u8],
     output: &mut [u8],
@@ -145,7 +145,7 @@ pub(crate) fn filter_h_u8_i16_scalar(
 
 /// Integer horizontal convolution: u8 input → i16 output (unclamped), scalar fallback.
 /// For sRGB path with i16 intermediate: preserves Lanczos ringing without [0,255] clamp.
-pub(crate) fn filter_h_u8_to_i16_scalar(
+pub(crate) fn filter_h_u8_to_i16_scalar_t(
     _token: ScalarToken,
     input: &[u8],
     output: &mut [i16],
@@ -172,7 +172,7 @@ pub(crate) fn filter_h_u8_to_i16_scalar(
 
 /// 4-row batch horizontal convolution: u8 input → i16 output (unclamped), scalar fallback.
 #[allow(dead_code)]
-pub(crate) fn filter_h_u8_to_i16_4rows_scalar(
+pub(crate) fn filter_h_u8_to_i16_4rows_scalar_t(
     _token: ScalarToken,
     in0: &[u8],
     in1: &[u8],
@@ -185,15 +185,15 @@ pub(crate) fn filter_h_u8_to_i16_4rows_scalar(
     weights: &I16WeightTable,
 ) {
     let ch = 4;
-    filter_h_u8_to_i16_scalar(_token, in0, out0, weights, ch);
-    filter_h_u8_to_i16_scalar(_token, in1, out1, weights, ch);
-    filter_h_u8_to_i16_scalar(_token, in2, out2, weights, ch);
-    filter_h_u8_to_i16_scalar(_token, in3, out3, weights, ch);
+    filter_h_u8_to_i16_scalar_t(_token, in0, out0, weights, ch);
+    filter_h_u8_to_i16_scalar_t(_token, in1, out1, weights, ch);
+    filter_h_u8_to_i16_scalar_t(_token, in2, out2, weights, ch);
+    filter_h_u8_to_i16_scalar_t(_token, in3, out3, weights, ch);
 }
 
 /// 4-row batch horizontal convolution, scalar fallback.
-/// Just calls filter_h_u8_i16_scalar 4 times.
-pub(crate) fn filter_h_u8_i16_4rows_scalar(
+/// Just calls filter_h_u8_i16_scalar_t 4 times.
+pub(crate) fn filter_h_u8_i16_4rows_scalar_t(
     _token: ScalarToken,
     in0: &[u8],
     in1: &[u8],
@@ -206,14 +206,14 @@ pub(crate) fn filter_h_u8_i16_4rows_scalar(
     weights: &I16WeightTable,
 ) {
     let ch = 4;
-    filter_h_u8_i16_scalar(_token, in0, out0, weights, ch);
-    filter_h_u8_i16_scalar(_token, in1, out1, weights, ch);
-    filter_h_u8_i16_scalar(_token, in2, out2, weights, ch);
-    filter_h_u8_i16_scalar(_token, in3, out3, weights, ch);
+    filter_h_u8_i16_scalar_t(_token, in0, out0, weights, ch);
+    filter_h_u8_i16_scalar_t(_token, in1, out1, weights, ch);
+    filter_h_u8_i16_scalar_t(_token, in2, out2, weights, ch);
+    filter_h_u8_i16_scalar_t(_token, in3, out3, weights, ch);
 }
 
 /// Batch vertical filter for all output rows, scalar fallback.
-pub(crate) fn filter_v_all_u8_i16_scalar(
+pub(crate) fn filter_v_all_u8_i16_scalar_t(
     _token: ScalarToken,
     intermediate: &[u8],
     output: &mut [u8],
@@ -275,7 +275,7 @@ pub(crate) fn filter_v_all_u8_i16_scalar(
 /// Processes column tiles of width `tile_width` to improve L1 cache reuse
 /// across consecutive output rows that share overlapping input row windows.
 #[allow(dead_code)]
-pub(crate) fn filter_v_all_u8_i16_tiled_scalar(
+pub(crate) fn filter_v_all_u8_i16_tiled_scalar_t(
     _token: ScalarToken,
     intermediate: &[u8],
     output: &mut [u8],
@@ -343,7 +343,7 @@ pub(crate) fn filter_v_all_u8_i16_tiled_scalar(
 
 /// Integer horizontal convolution: i16 input → i16 output, scalar fallback.
 /// For linear-light i12 path (values 0-4095).
-pub(crate) fn filter_h_i16_i16_scalar(
+pub(crate) fn filter_h_i16_i16_scalar_t(
     _token: ScalarToken,
     input: &[i16],
     output: &mut [i16],
@@ -370,7 +370,7 @@ pub(crate) fn filter_h_i16_i16_scalar(
 
 /// Batch vertical filter for all output rows (i16 intermediate → i16 output), scalar fallback.
 /// For linear-light i12 path (values 0-4095).
-pub(crate) fn filter_v_all_i16_i16_scalar(
+pub(crate) fn filter_v_all_i16_i16_scalar_t(
     _token: ScalarToken,
     intermediate: &[i16],
     output: &mut [i16],
@@ -579,7 +579,7 @@ pub(crate) fn filter_v_all_i16_i16_tiled_scalar(
 ///
 /// For sRGB gamma i16 streaming path (Path 0). Accumulates weighted u8 rows
 /// into i32, rounds with 14-bit precision, clamps to [0, 255].
-pub(crate) fn filter_v_row_u8_i16_scalar(
+pub(crate) fn filter_v_row_u8_i16_scalar_t(
     _token: ScalarToken,
     rows: &[&[u8]],
     output: &mut [u8],
@@ -602,7 +602,7 @@ pub(crate) fn filter_v_row_u8_i16_scalar(
 ///
 /// Accumulates weighted signed i16 rows into i32 and rounds with 14-bit
 /// precision. Preserves signed intermediates without clamping.
-pub(crate) fn filter_v_row_i16_scalar(
+pub(crate) fn filter_v_row_i16_scalar_t(
     _token: ScalarToken,
     rows: &[&[i16]],
     output: &mut [i16],
@@ -657,7 +657,7 @@ pub(crate) fn filter_v_row_i16_scalar(
 }
 
 /// Premultiply alpha on RGBA u8 row: input → output, scalar fallback.
-pub(crate) fn premultiply_u8_row_scalar(_token: ScalarToken, input: &[u8], output: &mut [u8]) {
+pub(crate) fn premultiply_u8_row_scalar_t(_token: ScalarToken, input: &[u8], output: &mut [u8]) {
     debug_assert_eq!(input.len(), output.len());
     for (inp, out) in input
         .as_chunks::<4>()
@@ -675,7 +675,7 @@ pub(crate) fn premultiply_u8_row_scalar(_token: ScalarToken, input: &[u8], outpu
 }
 
 /// Unpremultiply alpha in-place on RGBA u8 row, scalar fallback.
-pub(crate) fn unpremultiply_u8_row_scalar(_token: ScalarToken, row: &mut [u8]) {
+pub(crate) fn unpremultiply_u8_row_scalar_t(_token: ScalarToken, row: &mut [u8]) {
     for pixel in row.as_chunks_mut::<4>().0 {
         let a = pixel[3];
         if a == 0 {
@@ -787,7 +787,7 @@ pub(super) fn f16_to_f32_soft(h: u16) -> f32 {
 // ============================================================================
 
 /// Bulk convert f32 → f16 row, scalar fallback.
-pub(crate) fn f32_to_f16_row_scalar(_token: ScalarToken, input: &[f32], output: &mut [u16]) {
+pub(crate) fn f32_to_f16_row_scalar_t(_token: ScalarToken, input: &[f32], output: &mut [u16]) {
     debug_assert_eq!(input.len(), output.len());
     for (inp, out) in input.iter().zip(output.iter_mut()) {
         *out = f32_to_f16_soft(*inp);
@@ -795,7 +795,7 @@ pub(crate) fn f32_to_f16_row_scalar(_token: ScalarToken, input: &[f32], output: 
 }
 
 /// Bulk convert f16 → f32 row, scalar fallback.
-pub(crate) fn f16_to_f32_row_scalar(_token: ScalarToken, input: &[u16], output: &mut [f32]) {
+pub(crate) fn f16_to_f32_row_scalar_t(_token: ScalarToken, input: &[u16], output: &mut [f32]) {
     debug_assert_eq!(input.len(), output.len());
     for (inp, out) in input.iter().zip(output.iter_mut()) {
         *out = f16_to_f32_soft(*inp);
@@ -808,7 +808,7 @@ pub(crate) fn f16_to_f32_row_scalar(_token: ScalarToken, input: &[u16], output: 
 
 /// Horizontal convolution: f32 input → f16 (u16) output, scalar fallback.
 /// Accumulates in f32, converts result to f16 for storage.
-pub(crate) fn filter_h_row_f32_to_f16_scalar(
+pub(crate) fn filter_h_row_f32_to_f16_scalar_t(
     _token: ScalarToken,
     input: &[f32],
     output: &mut [u16],
@@ -834,7 +834,7 @@ pub(crate) fn filter_h_row_f32_to_f16_scalar(
 
 /// Streaming V-filter: f16 rows → f32 output via f32 weights, scalar fallback.
 /// Converts each f16 element to f32, accumulates weighted sum.
-pub(crate) fn filter_v_row_f16_scalar(
+pub(crate) fn filter_v_row_f16_scalar_t(
     _token: ScalarToken,
     rows: &[&[u16]],
     output: &mut [f32],
@@ -857,7 +857,7 @@ pub(crate) fn filter_v_row_f16_scalar(
 
 /// Batch V-filter for fullframe: f16 intermediate → f32 output, scalar fallback.
 /// Reads f16 (u16) intermediate, accumulates in f32 per output row.
-pub(crate) fn filter_v_all_f16_scalar(
+pub(crate) fn filter_v_all_f16_scalar_t(
     _token: ScalarToken,
     intermediate: &[u16],
     output: &mut [f32],
@@ -884,7 +884,7 @@ pub(crate) fn filter_v_all_f16_scalar(
 }
 
 /// Convert sRGB u8 → linear f32 using LUT.
-pub(crate) fn srgb_u8_to_linear_f32_scalar(
+pub(crate) fn srgb_u8_to_linear_f32_scalar_t(
     _token: ScalarToken,
     input: &[u8],
     output: &mut [f32],
@@ -895,7 +895,7 @@ pub(crate) fn srgb_u8_to_linear_f32_scalar(
 }
 
 /// Convert linear f32 → sRGB u8 using LUT.
-pub(crate) fn linear_f32_to_srgb_u8_scalar(
+pub(crate) fn linear_f32_to_srgb_u8_scalar_t(
     _token: ScalarToken,
     input: &[f32],
     output: &mut [u8],
@@ -1011,7 +1011,7 @@ fn srgb_from_linear_scalar_ext(v: f32) -> f32 {
     )
 }
 
-pub(crate) fn srgb_to_linear_row_scalar(
+pub(crate) fn srgb_to_linear_row_scalar_t(
     _token: ScalarToken,
     row: &mut [f32],
     channels: usize,
@@ -1020,7 +1020,7 @@ pub(crate) fn srgb_to_linear_row_scalar(
     tf_row_inplace_scalar(row, channels, has_alpha, srgb_to_linear_scalar_ext);
 }
 
-pub(crate) fn srgb_from_linear_row_scalar(
+pub(crate) fn srgb_from_linear_row_scalar_t(
     _token: ScalarToken,
     row: &mut [f32],
     channels: usize,
@@ -1029,7 +1029,7 @@ pub(crate) fn srgb_from_linear_row_scalar(
     tf_row_inplace_scalar(row, channels, has_alpha, srgb_from_linear_scalar_ext);
 }
 
-pub(crate) fn bt709_to_linear_row_scalar(
+pub(crate) fn bt709_to_linear_row_scalar_t(
     _token: ScalarToken,
     row: &mut [f32],
     channels: usize,
@@ -1038,7 +1038,7 @@ pub(crate) fn bt709_to_linear_row_scalar(
     tf_row_inplace_scalar(row, channels, has_alpha, crate::fastmath::bt709_to_linear);
 }
 
-pub(crate) fn bt709_from_linear_row_scalar(
+pub(crate) fn bt709_from_linear_row_scalar_t(
     _token: ScalarToken,
     row: &mut [f32],
     channels: usize,
@@ -1047,7 +1047,7 @@ pub(crate) fn bt709_from_linear_row_scalar(
     tf_row_inplace_scalar(row, channels, has_alpha, crate::fastmath::bt709_from_linear);
 }
 
-pub(crate) fn pq_to_linear_row_scalar(
+pub(crate) fn pq_to_linear_row_scalar_t(
     _token: ScalarToken,
     row: &mut [f32],
     channels: usize,
@@ -1056,7 +1056,7 @@ pub(crate) fn pq_to_linear_row_scalar(
     tf_row_inplace_scalar(row, channels, has_alpha, crate::fastmath::pq_to_linear);
 }
 
-pub(crate) fn pq_from_linear_row_scalar(
+pub(crate) fn pq_from_linear_row_scalar_t(
     _token: ScalarToken,
     row: &mut [f32],
     channels: usize,
@@ -1065,7 +1065,7 @@ pub(crate) fn pq_from_linear_row_scalar(
     tf_row_inplace_scalar(row, channels, has_alpha, crate::fastmath::pq_from_linear);
 }
 
-pub(crate) fn hlg_to_linear_row_scalar(
+pub(crate) fn hlg_to_linear_row_scalar_t(
     _token: ScalarToken,
     row: &mut [f32],
     channels: usize,
@@ -1074,7 +1074,7 @@ pub(crate) fn hlg_to_linear_row_scalar(
     tf_row_inplace_scalar(row, channels, has_alpha, crate::fastmath::hlg_to_linear);
 }
 
-pub(crate) fn hlg_from_linear_row_scalar(
+pub(crate) fn hlg_from_linear_row_scalar_t(
     _token: ScalarToken,
     row: &mut [f32],
     channels: usize,
@@ -1102,7 +1102,7 @@ mod tests {
             .collect();
         let mut output = vec![0.0f32; width as usize * channels];
 
-        filter_h_row_f32_scalar(ScalarToken, &input, &mut output, &weights, channels);
+        filter_h_row_f32_scalar_t(ScalarToken, &input, &mut output, &weights, channels);
 
         for i in 0..input.len() {
             assert!(
@@ -1121,7 +1121,7 @@ mod tests {
         let row: Vec<f32> = (0..width).map(|i| i as f32).collect();
         let mut output = vec![0.0f32; width];
 
-        filter_v_row_f32_scalar(ScalarToken, &[&row], &mut output, &[1.0]);
+        filter_v_row_f32_scalar_t(ScalarToken, &[&row], &mut output, &[1.0]);
 
         for i in 0..width {
             assert!(
@@ -1141,7 +1141,7 @@ mod tests {
         let row_b: Vec<f32> = vec![3.0; width];
         let mut output = vec![0.0f32; width];
 
-        filter_v_row_f32_scalar(ScalarToken, &[&row_a, &row_b], &mut output, &[0.5, 0.5]);
+        filter_v_row_f32_scalar_t(ScalarToken, &[&row_a, &row_b], &mut output, &[0.5, 0.5]);
 
         for v in &output {
             assert!((*v - 2.0).abs() < 1e-6);
@@ -1159,7 +1159,7 @@ mod tests {
         let input = vec![0.5f32; in_width as usize * channels];
         let mut output = vec![0.0f32; out_width as usize * channels];
 
-        filter_h_row_f32_scalar(ScalarToken, &input, &mut output, &weights, channels);
+        filter_h_row_f32_scalar_t(ScalarToken, &input, &mut output, &weights, channels);
 
         for (i, &v) in output.iter().enumerate() {
             assert!(
@@ -1184,7 +1184,7 @@ mod integer_vertical_tests {
                 .map(|x| [i16::MIN, -1, 0, i16::MAX][x % 4])
                 .collect();
             let mut out = vec![0; width];
-            filter_v_row_i16_scalar(ScalarToken, &[&data], &mut out, &[1 << I16_PRECISION]);
+            filter_v_row_i16_scalar_t(ScalarToken, &[&data], &mut out, &[1 << I16_PRECISION]);
             assert_eq!(out, data);
             crate::simd::filter_v_row_i16(&[&data], &mut out, &[1 << I16_PRECISION]);
             assert_eq!(out, data);
@@ -1203,7 +1203,7 @@ mod integer_vertical_tests {
                     .collect();
                 let rows: Vec<&[i16]> = data.iter().map(|row| &row[..width]).collect();
                 let mut output = vec![0i16; width];
-                filter_v_row_i16_scalar(ScalarToken, &rows, &mut output, &weights);
+                filter_v_row_i16_scalar_t(ScalarToken, &rows, &mut output, &weights);
                 let mut dispatched = vec![0i16; width];
                 crate::simd::filter_v_row_i16(&rows, &mut dispatched, &weights);
                 for x in 0..width {
@@ -1278,7 +1278,7 @@ mod float_horizontal_tests {
                             }
                         }
                         let mut actual = vec![17.0f32; expected.len()];
-                        filter_h_row_f32_scalar(ScalarToken, &input, &mut actual, &weights, ch);
+                        filter_h_row_f32_scalar_t(ScalarToken, &input, &mut actual, &weights, ch);
                         assert_eq!(
                             actual.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
                             expected.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),

@@ -1,11 +1,12 @@
 //! Fused Q14 intermediate narrowing and straight-alpha output.
 use archmage::prelude::*;
+#[cfg(any(target_arch = "x86_64", target_arch = "wasm32"))]
 use magetypes::simd::generic::{i32x4 as I32x4, i32x8 as I32x8};
 
 #[cfg(target_arch = "x86_64")]
-use encode_vector_v3 as encode_output_v3;
+use encode_vector_v3_t as encode_output_v3_t;
 #[cfg(target_arch = "wasm32")]
-use encode_vector_wasm128 as encode_output_wasm128;
+use encode_vector_wasm128_t as encode_output_wasm128_t;
 
 #[cfg_attr(target_arch = "x86_64", inline(never))]
 #[cfg_attr(not(target_arch = "x86_64"), inline(always))]
@@ -16,7 +17,7 @@ pub(crate) fn encode_i16_output(input: &[i16], output: &mut [u8], premul: bool) 
         }
         return;
     }
-    archmage::incant!(encode_output(input, output), [v3, neon, wasm128, scalar]);
+    archmage::attuned!(encode_output(input, output));
 }
 
 // One predictable branch per four pixels, rather than per alpha lane. This
@@ -37,8 +38,7 @@ fn opaque_row(input: &[i16]) -> bool {
 // Integer numerators are exact in f32. Below the 255 saturation boundary, the
 // quotient's rounding error is less than 1/(2*a), for every positive i16 a.
 // Truncation therefore agrees with integer floor. Test the entire i16 domain.
-#[magetypes(v3, wasm128)]
-#[allow(dead_code)] // The macro also emits a scalar vector model; dispatch uses the integer scalar body.
+#[attune(_v3_t, _wasm128_t)]
 fn encode_vector(token: Token, input: &[i16], output: &mut [u8]) {
     debug_assert_eq!(input.len(), output.len());
     debug_assert_eq!(input.len() % 4, 0);
@@ -103,7 +103,7 @@ fn encode_vector(token: Token, input: &[i16], output: &mut [u8]) {
 
 // Scalar has integer division and no vector packing overhead. Keep its cheap
 // zero/opaque cases fused into the same input/output traversal as correction.
-fn encode_output_scalar(_token: ScalarToken, input: &[i16], output: &mut [u8]) {
+fn encode_output_scalar_t(_token: ScalarToken, input: &[i16], output: &mut [u8]) {
     debug_assert_eq!(input.len(), output.len());
     debug_assert_eq!(input.len() % 4, 0);
     if opaque_row(input) {
@@ -152,9 +152,8 @@ fn encode_pixel_integer(src: &[i16; 4], dst: &mut [u8; 4]) {
 // This differs from AVX2's interleaved packing: doing an extra alpha divide
 // and per-pixel shuffles regressed the first ARM benchmark. Only the three
 // color planes need division; alpha narrows directly from its signed source.
-#[cfg(target_arch = "aarch64")]
-#[archmage::arcane]
-fn encode_output_neon(token: NeonToken, input: &[i16], output: &mut [u8]) {
+#[archmage::attune(wrap)]
+fn encode_output_neon_t(token: NeonToken, input: &[i16], output: &mut [u8]) {
     debug_assert_eq!(input.len(), output.len());
     debug_assert_eq!(input.len() % 4, 0);
     // Match the existing NEON algorithm's scalar short-row path. Routing a
@@ -217,8 +216,7 @@ fn encode_output_neon(token: NeonToken, input: &[i16], output: &mut [u8]) {
     }
 }
 
-#[cfg(target_arch = "aarch64")]
-#[archmage::rite]
+#[archmage::attune(neon)]
 fn widen_positive_neon(_token: NeonToken, values: int16x8_t) -> [uint32x4_t; 2] {
     let positive = vmaxq_s16(values, vdupq_n_s16(0));
     [
@@ -227,8 +225,7 @@ fn widen_positive_neon(_token: NeonToken, values: int16x8_t) -> [uint32x4_t; 2] 
     ]
 }
 
-#[cfg(target_arch = "aarch64")]
-#[archmage::rite]
+#[archmage::attune(neon)]
 fn divide_group_neon(_token: NeonToken, color: uint32x4_t, alpha: uint32x4_t) -> uint32x4_t {
     let numerator = vaddq_u32(vmulq_u32(color, vdupq_n_u32(255)), vshrq_n_u32::<1>(alpha));
     let denominator = vmaxq_u32(alpha, vdupq_n_u32(1));
@@ -239,8 +236,7 @@ fn divide_group_neon(_token: NeonToken, color: uint32x4_t, alpha: uint32x4_t) ->
     vbslq_u32(vceqq_u32(alpha, vdupq_n_u32(0)), vdupq_n_u32(0), result)
 }
 
-#[cfg(target_arch = "aarch64")]
-#[archmage::rite]
+#[archmage::attune(neon)]
 fn narrow_two_groups_neon(_token: NeonToken, low: uint32x4_t, high: uint32x4_t) -> uint8x8_t {
     vqmovn_u16(vcombine_u16(vqmovn_u32(low), vqmovn_u32(high)))
 }
