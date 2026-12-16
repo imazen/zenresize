@@ -1382,6 +1382,7 @@ mod validate_tests {
             PixelFormat::BGRA8_SRGB,
             PixelFormat::BGRX8_SRGB,
             PixelFormat::GRAY8_SRGB,
+            PixelFormat::GRAYA8_SRGB,
             PixelFormat::RGB16_SRGB,
             PixelFormat::RGBA16_SRGB,
             PixelFormat::GRAY16_SRGB,
@@ -1414,7 +1415,6 @@ mod validate_tests {
         let rejected = [
             PixelFormat::RGBF16_LINEAR,
             PixelFormat::RGBAF16_LINEAR,
-            PixelFormat::GRAYA8_SRGB,
             PixelFormat::OKLAB_F32,
             PixelFormat::OKLABA_F32,
             PixelFormat::RGB16_BT2100_HLG_1000,
