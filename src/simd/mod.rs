@@ -151,6 +151,19 @@ pub(crate) fn unpremultiply_alpha_row(row: &mut [f32]) {
     archmage::attuned!(unpremultiply_alpha_row(row))
 }
 
+/// Unpremultiply and encode a linear RGBA f32 row when NEON is active.
+#[cfg(target_arch = "aarch64")]
+#[inline]
+pub(crate) fn try_unpremultiply_encode_srgb_neon(row: &mut [f32], dst: &mut [u8]) -> bool {
+    use archmage::SimdToken;
+
+    let Some(token) = archmage::NeonToken::summon() else {
+        return false;
+    };
+    neon::unpremultiply_encode_srgb_neon_t(token, row, dst);
+    true
+}
+
 /// Alpha handling for the packed gray/alpha and RGBA layouts.
 pub(crate) fn premultiply_row(row: &mut [f32], channels: usize) {
     if channels == 2 {
@@ -680,5 +693,97 @@ pub mod __bench_kernels {
     }
     pub fn srgb_u8_to_linear_premultiply_f32(i: &[u8], o: &mut [f32]) {
         super::srgb_u8_to_linear_premultiply_f32(i, o)
+    }
+}
+
+#[cfg(all(test, target_arch = "aarch64"))]
+mod neon_resize_exact {
+    extern crate alloc;
+
+    use super::*;
+    use alloc::{vec, vec::Vec};
+    use archmage::{NeonToken, ScalarToken, SimdToken};
+
+    #[test]
+    fn f16_vertical_blocks_match_scalar_tap_order() {
+        let Some(neon) = NeonToken::summon() else {
+            panic!("aarch64 tests require baseline NEON");
+        };
+        let finite: Vec<_> = (0..=u16::MAX).filter(|v| v & 0x7c00 != 0x7c00).collect();
+        let rows: Vec<Vec<_>> = (0..7)
+            .map(|t| {
+                (0..finite.len())
+                    .map(|x| finite[(x + t * 7219) % finite.len()])
+                    .collect()
+            })
+            .collect();
+        let rows: Vec<_> = rows.iter().map(Vec::as_slice).collect();
+        let weights = [0.77, -0.25, 0.19, 0.13, -0.06, 0.18, 0.04];
+        for width in (0..=33).chain([7679, 7680, finite.len()]) {
+            let mut expected = vec![0.; width];
+            let mut actual = vec![0.; width];
+            filter_v_row_f16_scalar_t(ScalarToken, &rows, &mut expected, &weights);
+            filter_v_row_f16_neon_t(neon, &rows, &mut actual, &weights);
+            let diff = expected
+                .iter()
+                .zip(&actual)
+                .position(|(a, b)| a.to_bits() != b.to_bits());
+            assert_eq!(diff, None, "row width {width}");
+        }
+    }
+
+    #[test]
+    fn srgb_unpremultiply_matches_existing_encoder_at_lut_boundaries() {
+        let neon = NeonToken::summon().expect("aarch64 baseline NEON");
+        let threshold = linear_srgb::UNPREMUL_ALPHA_THRESHOLD;
+        let alphas = [
+            -0.0,
+            -0.1,
+            f32::NAN,
+            f32::INFINITY,
+            threshold.next_down(),
+            threshold,
+            threshold.next_up(),
+            1.0 / 255.0,
+            0.5,
+            127.0 / 255.0,
+            0.999_999_94,
+            1.0,
+            1.25,
+        ];
+        let pixels: Vec<f32> = alphas
+            .into_iter()
+            .flat_map(|alpha| {
+                (0..4096).flat_map(move |code| {
+                    let center = (code as f32 + 0.5) / 4095.0 * alpha;
+                    [center.next_down(), center, center.next_up(), alpha]
+                })
+            })
+            .chain([
+                0.05,
+                -1.,
+                f32::INFINITY,
+                0.25,
+                0.2,
+                0.3,
+                0.4,
+                0.,
+                0.3,
+                0.1,
+                9.0,
+                threshold,
+            ])
+            .collect();
+        let mut actual = vec![0; pixels.len()];
+        let mut expected = vec![0; pixels.len()];
+        linear_srgb::default::unpremultiply_linear_to_srgb_u8_rgba_slice(&pixels, &mut expected);
+        neon::unpremultiply_encode_srgb_neon_t(neon, &mut pixels.clone(), &mut actual);
+        let diff = expected.iter().zip(&actual).position(|(a, b)| a != b);
+        assert_eq!(
+            diff,
+            None,
+            "first byte mismatch: {:?}",
+            diff.map(|i| (&pixels[i / 4 * 4..i / 4 * 4 + 4], expected[i], actual[i]))
+        );
     }
 }

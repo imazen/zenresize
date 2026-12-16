@@ -2514,10 +2514,12 @@ impl<B: Background> StreamingResize<B> {
         alpha_is_last: bool,
         needs_premul: bool,
     ) {
-        // Fused path: unpremultiply + sRGB LUT encode in a single pass.
-        // Now safe because linear-srgb uses the same 1/1024 alpha threshold
-        // as zenresize's SIMD unpremultiply.
+        // The sRGB encoder clears colors at and below the 1/1024 alpha threshold.
         if needs_premul && tf == Transfer::Srgb && channels == 4 {
+            #[cfg(target_arch = "aarch64")]
+            if simd::try_unpremultiply_encode_srgb_neon(src, dst) {
+                return;
+            }
             linear_srgb::default::unpremultiply_linear_to_srgb_u8_rgba_slice(src, dst);
             return;
         }
