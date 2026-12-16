@@ -21,6 +21,7 @@ avx512 = ["archmage/avx512", "magetypes/avx512", "zenpixels-convert?/avx512"]
 bench-simd-competitors = ["pic-scale/sse", "pic-scale/avx", "pic-scale/rdm"]
 pretty-safe = []
 convert = ["dep:zenpixels-convert", "dep:bytemuck", "dep:how-far"]
+nonseparable = ["convert"]
 
 [lints.rust]
 unexpected_cfgs = { level = "allow", check-cfg = ['cfg(feature, values("avx512", "bench-simd-competitors", "pretty-safe"))'] }
@@ -45,6 +46,7 @@ zenblend = { version = "0.1.0", default-features = false }
 # zennode = { version = "0.1.0", default-features = false, features = ["derive"], optional = true }
 
 [dev-dependencies]
+archmage = { version = "0.9.33", features = ["std", "macros", "testable_dispatch"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 linear-srgb = "0.7.1"
 colorutils-rs = "0.7"
@@ -65,7 +67,6 @@ zenbench = { version = "0.1.12", features = ["criterion-compat"] }
 # `testable_dispatch` lets benches/tier_isolation.rs disable the baseline SIMD
 # token (NEON on aarch64) so the scalar arm is real rather than a second
 # measurement of the SIMD path.
-archmage = { version = "0.9.33", features = ["std", "macros", "testable_dispatch"] }
 resize = "0.8"
 palette = "0.7"
 

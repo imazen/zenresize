@@ -39,6 +39,11 @@ mod convert;
 #[cfg(feature = "convert")]
 pub use convert::{ConvertResizeError, ConvertResizeLimits, ConvertedResize};
 
+#[cfg(feature = "nonseparable")]
+mod nonseparable;
+#[cfg(feature = "nonseparable")]
+pub use nonseparable::{NonSeparableFilter, NonSeparableResize};
+
 pub(crate) mod blur;
 pub(crate) mod color;
 pub mod composite;
