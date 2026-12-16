@@ -1255,7 +1255,9 @@ impl<B: Background> StreamingResize<B> {
                 let i16_h_weights = self.i16_h_weights.as_ref().unwrap();
                 let out_row_len = self.config.out_width as usize * self.channels;
 
-                let src = if self.needs_premul {
+                // Premultiply by 255 is an exact identity for the u8 kernel.
+                // Check only the active pixels, excluding row padding and crop margins.
+                let src = if self.needs_premul && !simd::rgba8_is_opaque(pixel_data) {
                     simd::premultiply_u8_row(pixel_data, &mut self.temp_v_output_u8[..pixel_len]);
                     &self.temp_v_output_u8[..]
                 } else {

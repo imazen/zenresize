@@ -7,6 +7,8 @@
 //! - Fallback: Scalar
 #![allow(clippy::too_many_arguments)]
 
+mod opaque;
+pub(crate) use opaque::rgba8 as rgba8_is_opaque;
 mod output;
 mod rgb;
 pub(crate) use output::encode_i16_output;
