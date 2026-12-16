@@ -1,7 +1,7 @@
 #![cfg(feature = "convert")]
 
 use core::sync::atomic::{AtomicUsize, Ordering};
-use how_far::{Stop, StopReason, Unstoppable};
+use how_far::{AsStopReason, Stop, StopReason, Unstoppable};
 use zenpixels::{PixelFormat, PixelView, PixelViewMut};
 use zenresize::{
     ConvertResizeError, ConvertResizeLimits, ConvertedResize, Filter, ResizeConfig, StreamingResize,
@@ -121,11 +121,23 @@ fn untrusted_resource_budgets_are_checked_before_allocation() {
     ));
 }
 
-struct StopAfterFew(AtomicUsize);
+struct StopAfter {
+    limit: usize,
+    checks: AtomicUsize,
+}
 
-impl Stop for StopAfterFew {
+impl StopAfter {
+    fn new(limit: usize) -> Self {
+        Self {
+            limit,
+            checks: AtomicUsize::new(0),
+        }
+    }
+}
+
+impl Stop for StopAfter {
     fn check(&self) -> Result<(), StopReason> {
-        if self.0.fetch_add(1, Ordering::Relaxed) < 4 {
+        if self.checks.fetch_add(1, Ordering::Relaxed) < self.limit {
             Ok(())
         } else {
             Err(StopReason::Cancelled)
@@ -148,7 +160,7 @@ fn cancelled_conversion_can_reuse_the_plan() {
     let mut resizer = ConvertedResize::try_new(&config, LIMITS).unwrap();
     let (src, dst) = views(&input, &mut output, &config);
     let err = resizer
-        .resize_into(src, dst, &StopAfterFew(AtomicUsize::new(0)))
+        .resize_into(src, dst, &StopAfter::new(4))
         .unwrap_err();
     assert!(matches!(
         err.error(),
@@ -405,4 +417,63 @@ fn wasm_cache_budget_follows_the_selected_pipeline() {
             .error(),
         ConvertResizeError::Limit
     ));
+}
+
+#[test]
+fn native_and_converted_output_cancel_mid_drain_and_retry_exactly() {
+    const INPUT_WIDTH: u32 = 7;
+    const OUTPUT_WIDTH: u32 = 2051;
+    const OUTPUT_HEIGHT: u32 = 256;
+    const SENTINEL: u8 = 0xa5;
+    let input = [255; INPUT_WIDTH as usize * 3];
+    for output_format in [PixelFormat::RGB8_SRGB, PixelFormat::RGBA8_SRGB] {
+        let config = ResizeConfig::builder(INPUT_WIDTH, 1, OUTPUT_WIDTH, OUTPUT_HEIGHT)
+            .input(PixelFormat::RGB8_SRGB)
+            .output(output_format)
+            .filter(Filter::Box)
+            .build();
+        let row_len = OUTPUT_WIDTH as usize * config.output.layout().bytes_per_pixel();
+        let stride = row_len + 11;
+        let mut output = vec![SENTINEL; stride * OUTPUT_HEIGHT as usize];
+        let mut resizer = ConvertedResize::try_new(&config, LIMITS).unwrap();
+        let run = |resizer: &mut ConvertedResize, dest: &mut [u8], stop: &dyn Stop| {
+            let source = PixelView::from_bytes(&input, INPUT_WIDTH, 1, &config.input).unwrap();
+            let view = PixelViewMut::new(dest, OUTPUT_WIDTH, OUTPUT_HEIGHT, stride, &config.output)
+                .unwrap();
+            resizer.resize_into(source, view, stop)
+        };
+
+        let cancelled = run(&mut resizer, &mut output, &StopAfter::new(0)).unwrap_err();
+        assert_eq!(
+            cancelled.error().as_stop_reason(),
+            Some(StopReason::Cancelled)
+        );
+        assert!(output.iter().all(|&sample| sample == SENTINEL));
+
+        let cancelled = run(&mut resizer, &mut output, &StopAfter::new(12)).unwrap_err();
+        assert!(matches!(
+            cancelled.error(),
+            ConvertResizeError::Stopped(StopReason::Cancelled)
+        ));
+        assert!(output[..row_len].iter().all(|&sample| sample == 255));
+        assert!(
+            output[output.len() - stride..]
+                .iter()
+                .all(|&sample| sample == SENTINEL)
+        );
+
+        let mut reference = vec![SENTINEL; output.len()];
+        run(
+            &mut ConvertedResize::try_new(&config, LIMITS).unwrap(),
+            &mut reference,
+            &Unstoppable,
+        )
+        .unwrap();
+        run(&mut resizer, &mut output, &StopAfter::new(usize::MAX)).unwrap();
+        assert_eq!(output, reference);
+        assert!(output.chunks_exact(stride).all(|row| {
+            row[..row_len].iter().all(|&sample| sample == 255)
+                && row[row_len..].iter().all(|&sample| sample == SENTINEL)
+        }));
+    }
 }

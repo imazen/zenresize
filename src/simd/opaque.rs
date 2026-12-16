@@ -73,28 +73,80 @@ fn scan_rgba8(_token: Token, row: &[u8]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::rgba8;
+    use super::*;
     use crate::simd;
     #[cfg(not(feature = "std"))]
     use alloc::{vec, vec::Vec};
-    use archmage::testing::{CompileTimePolicy, for_each_token_permutation};
+
+    type Scan<'a> = dyn Fn(&[u8]) -> bool + 'a;
+    type Premultiply<'a> = dyn Fn(&[u8], &mut [u8]) + 'a;
+
+    fn check_each_opaque_tier(mut check: impl FnMut(&Scan<'_>, &Premultiply<'_>)) {
+        // Use explicit tokens so other unit tests keep their normal dispatch.
+        check(&rgba8, &simd::premultiply_u8_row);
+        check(&scalar, &|input, output| {
+            simd::premultiply_u8_row_scalar_t(ScalarToken, input, output);
+        });
+        #[cfg(target_arch = "x86_64")]
+        if let Some(token) = X64V3Token::summon() {
+            check(&|row| scan_rgba8_v3_t(token, row), &|input, output| {
+                simd::premultiply_u8_row_v3_t(token, input, output);
+            });
+        }
+        #[cfg(all(target_arch = "x86_64", feature = "avx512"))]
+        if let Some(token) = X64V4Token::summon() {
+            check(&|row| scan_rgba8_v4_t(token, row), &|input, output| {
+                simd::premultiply_u8_row_v3_t(token.v3(), input, output);
+            });
+        }
+        #[cfg(target_arch = "aarch64")]
+        if let Some(token) = NeonToken::summon() {
+            check(&|row| scan_rgba8_neon_t(token, row), &|input, output| {
+                simd::premultiply_u8_row_neon_t(token, input, output);
+            });
+        }
+        #[cfg(target_arch = "wasm32")]
+        if let Some(token) = Wasm128Token::summon() {
+            check(&|row| scan_rgba8_wasm128_t(token, row), &|input, output| {
+                simd::premultiply_u8_row_wasm128_t(token, input, output);
+            });
+        }
+    }
+
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
+    #[test]
+    fn opacity_tier_checks_preserve_parallel_integer_dispatch() {
+        // The integer horizontal test determines its expected saturation
+        // from this token and can run alongside the opacity tests. Sample
+        // from a second thread while each tier check is active.
+        let expected = X64V3Token::summon().is_some();
+        check_each_opaque_tier(|_, _| {
+            let observed = std::thread::spawn(|| X64V3Token::summon().is_some())
+                .join()
+                .unwrap();
+            assert_eq!(
+                observed, expected,
+                "opacity check changed another thread's V3 dispatch"
+            );
+        });
+    }
 
     #[test]
     fn opaque_alpha_is_identity_in_the_existing_row_kernels() {
         let mut rgba: Vec<u8> = (0..=u8::MAX)
             .flat_map(|v| [v, v.wrapping_mul(13), 255 - v, 255])
             .collect();
-        let _ = for_each_token_permutation(CompileTimePolicy::Fail, |_| {
-            assert!(rgba8(&rgba));
+        check_each_opaque_tier(|scan, premultiply| {
+            assert!(scan(&rgba));
             for alpha in (3..rgba.len()).step_by(4) {
                 rgba[alpha] = 254;
-                assert!(!rgba8(&rgba), "missed alpha at byte {alpha}");
+                assert!(!scan(&rgba), "missed alpha at byte {alpha}");
                 rgba[alpha] = 255;
             }
             for n in [1, 3, 7, 15, 17, 255, 256] {
                 let src = &rgba[..n * 4];
                 let mut bytes = vec![0; src.len()];
-                simd::premultiply_u8_row(src, &mut bytes);
+                premultiply(src, &mut bytes);
                 assert_eq!(src, bytes, "{n} pixels");
             }
         });

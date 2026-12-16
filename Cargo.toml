@@ -60,6 +60,7 @@ zenlayout = "0.2"
 
 # Native-only: benchmark dependencies that don't compile for wasm32
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+how-far-really = "0.1.0"
 tango-bench = "0.7"
 pic-scale = { version = "0.7", default-features = false, features = ["colorspaces"] }
 pic-scale-safe = "0.1"
@@ -74,6 +75,10 @@ palette = "0.7"
 # profile_coz.rs gates its counter calls on the same cfg.
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 coz = "0.1.3"
+
+[[example]]
+name = "typed_cancel_latency"
+required-features = ["convert"]
 
 [[bench]]
 name = "tier_isolation"
