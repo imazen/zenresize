@@ -1,6 +1,7 @@
 //! Bounded color conversion and row caching for the non-separable samplers.
 
 mod kernels;
+mod sigmoid;
 
 use alloc::vec::Vec;
 
@@ -15,7 +16,7 @@ use crate::convert::{
     working_format,
 };
 
-use kernels::{Ewa, EwaPhases, Sigmoid, SigmoidMemo};
+use kernels::{Ewa, EwaPhases, NoHaloGrid, Sigmoid, SigmoidMemo};
 
 /// A halo-suppressing two-dimensional sampler.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,6 +59,7 @@ pub struct NonSeparableResize {
     cache: Vec<[f32; 4]>,
     sigmoid: Option<Vec<[f32; 4]>>,
     row: Vec<[f32; 4]>,
+    nohalo_grid: Option<NoHaloGrid>,
     capacity: usize,
     estimated_bytes: u64,
 }
@@ -130,7 +132,7 @@ impl NonSeparableResize {
         } else {
             1
         };
-        let bytes = (cache_pixels as u128 * cache_copies + u128::from(ow)) * 16
+        let mut bytes = (cache_pixels as u128 * cache_copies + u128::from(ow)) * 16
             + 16 * 1024
             + core::mem::size_of::<EwaPhases>() as u128
             + core::mem::size_of::<SigmoidMemo>() as u128;
@@ -140,6 +142,21 @@ impl NonSeparableResize {
         {
             return Err(at!(ConvertResizeError::Limit));
         }
+
+        let nohalo_grid =
+            if filter == NonSeparableFilter::NoHalo && scale_x <= 0.5 && scale_y <= 0.5 {
+                let (first, columns) = NoHaloGrid::span(scale_x, ow);
+                let grid_bytes = NoHaloGrid::bytes(columns);
+                let byte_limit = u128::from(limits.max_working_bytes).min(isize::MAX as u128);
+                if bytes + grid_bytes <= byte_limit {
+                    bytes += grid_bytes;
+                    Some(NoHaloGrid::new(first, columns)?)
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
 
         let working = working_format(&config.output, config.linear)?;
         let policy = conversion_policy().with_accelerators(
@@ -177,6 +194,7 @@ impl NonSeparableResize {
                 None
             },
             row: alloc(ow as usize)?,
+            nohalo_grid,
             capacity,
             estimated_bytes: bytes as u64,
         })
@@ -208,6 +226,9 @@ impl NonSeparableResize {
 
         let mut next = 0;
         let mut phases = EwaPhases::new();
+        if let Some(grid) = &mut self.nohalo_grid {
+            grid.reset();
+        }
         let mut sigmoid_memo = SigmoidMemo::new();
         for oy in 0..dest.height() {
             check_stop(stop)?;
@@ -236,7 +257,10 @@ impl NonSeparableResize {
                 },
                 y,
                 &mut self.row,
-                &mut phases,
+                kernels::RowCaches {
+                    phases: &mut phases,
+                    nohalo: self.nohalo_grid.as_mut(),
+                },
                 stop,
             )?;
             convert_strips(

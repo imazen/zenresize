@@ -1,13 +1,15 @@
 //! Nohalo subdivision and local bicubic reconstruction from Racette's thesis.
 //! LoHalo uses sigmoidized Mitchell reconstruction. Both share the EWA sampler.
 
+use alloc::vec::Vec;
+
 use archmage::prelude::*;
 use how_far::Stop;
 use magetypes::simd::{
     backends::{F32x4Backend, F64x4Backend},
     generic::{f32x4, f64x4},
 };
-use whereat::At;
+use whereat::{At, at};
 
 use super::{NonSeparableFilter, Rows, Sampling};
 use crate::convert::{ConvertResizeError, check_stop};
@@ -17,16 +19,21 @@ pub(super) struct RowSources<'a> {
     pub(super) sigmoid: Rows<'a>,
 }
 
+pub(super) struct RowCaches<'a> {
+    pub(super) phases: &'a mut EwaPhases,
+    pub(super) nohalo: Option<&'a mut NoHaloGrid>,
+}
+
 pub(super) fn render(
     sampling: &Sampling,
     sources: RowSources<'_>,
     y: f64,
     output: &mut [[f32; 4]],
-    phases: &mut EwaPhases,
+    caches: RowCaches<'_>,
     stop: &dyn Stop,
 ) -> Result<(), At<ConvertResizeError>> {
     attuned!(
-        render_row(sampling, sources, y, output, phases, stop),
+        render_row(sampling, sources, y, output, caches, stop),
         [_v4(cfg(avx512)), _v3, _neon, _wasm128, _scalar]
     )
 }
@@ -38,13 +45,16 @@ fn render_row(
     sources: RowSources<'_>,
     y: f64,
     output: &mut [[f32; 4]],
-    phases: &mut EwaPhases,
+    caches: RowCaches<'_>,
     stop: &dyn Stop,
 ) -> Result<(), At<ConvertResizeError>> {
     let RowSources {
         linear: src,
         sigmoid,
     } = sources;
+    if let Some(grid) = caches.nohalo {
+        return grid.render(token, &src, sampling, y as f32, output, stop);
+    }
     let mut mitchell = matches!(sampling.filter, NonSeparableFilter::LoHalo)
         .then(|| MitchellRow::new(&sigmoid, y as f32));
     let mut nohalo = FineWindow::new(token);
@@ -64,17 +74,12 @@ fn render_row(
                     reuse_fine.then_some(&mut nohalo),
                 ),
                 NonSeparableFilter::LoHalo => {
-                    let [r, g, b, a] = mitchell.as_mut().unwrap().sample(token, x as f32);
-                    [
-                        sampling.sigmoid.forward(r),
-                        sampling.sigmoid.forward(g),
-                        sampling.sigmoid.forward(b),
-                        a,
-                    ]
+                    let pixel = mitchell.as_mut().unwrap().sample(token, x as f32);
+                    sampling.sigmoid.forward_rgba(token, pixel)
                 }
             };
             *out = if let Some(ewa) = sampling.ewa {
-                let avg = phases.average(token, &ewa, &src, x, y, stop)?;
+                let avg = caches.phases.average(token, &ewa, &src, x, y, stop)?;
                 core::array::from_fn(|c| ewa.theta * up[c] + (1.0 - ewa.theta) * avg[c])
             } else {
                 up
@@ -263,6 +268,149 @@ impl<T: F32x4Backend> FineWindow<T> {
     }
 }
 
+/// A ring of fine-grid values and bounded Hermite corners for strong
+/// upscales. Both grids depend on the input alone, so neighbouring output
+/// rows and tiles share them even when their interpolation phases differ.
+pub(super) struct NoHaloGrid {
+    columns: usize,
+    first: isize,
+    fine: Vec<[f32; 4]>,
+    corners: Vec<[[f32; 4]; 4]>,
+    fine_tags: [Option<isize>; 4],
+    corner_tags: [Option<isize>; 2],
+}
+
+impl NoHaloGrid {
+    pub(super) fn span(scale_x: f64, out_width: u32) -> (isize, usize) {
+        let first = libm::floorf(2.0 * ((0.5 * scale_x - 0.5) as f32)) as isize;
+        let last =
+            libm::floorf(2.0 * (((f64::from(out_width) - 0.5) * scale_x - 0.5) as f32)) as isize;
+        (first, (last - first + 2) as usize)
+    }
+
+    pub(super) fn bytes(columns: usize) -> u128 {
+        (columns as u128 + 2) * 4 * size_of::<[f32; 4]>() as u128
+            + columns as u128 * 2 * size_of::<[[f32; 4]; 4]>() as u128
+    }
+
+    pub(super) fn new(first: isize, columns: usize) -> Result<Self, At<ConvertResizeError>> {
+        Ok(Self {
+            columns,
+            first,
+            fine: bytemuck::allocation::try_zeroed_vec((columns + 2) * 4)
+                .map_err(|_| at!(ConvertResizeError::Allocation))?,
+            corners: bytemuck::allocation::try_zeroed_vec(columns * 2)
+                .map_err(|_| at!(ConvertResizeError::Allocation))?,
+            fine_tags: [None; 4],
+            corner_tags: [None; 2],
+        })
+    }
+
+    pub(super) fn reset(&mut self) {
+        self.fine_tags.fill(None);
+        self.corner_tags.fill(None);
+    }
+
+    #[cfg_attr(not(target_arch = "wasm32"), inline(always))]
+    fn render<T: F32x4Backend>(
+        &mut self,
+        token: T,
+        src: &Rows<'_>,
+        sampling: &Sampling,
+        y: f32,
+        output: &mut [[f32; 4]],
+        stop: &dyn Stop,
+    ) -> Result<(), At<ConvertResizeError>> {
+        let fy = 2.0 * y;
+        let y0 = libm::floorf(fy);
+        let u = fy - y0;
+        let y0 = y0 as isize;
+        let fine_width = self.columns + 2;
+        for row in y0 - 1..=y0 + 2 {
+            let slot = row.rem_euclid(4) as usize;
+            if self.fine_tags[slot] == Some(row) {
+                continue;
+            }
+            let line = &mut self.fine[slot * fine_width..][..fine_width];
+            for (tile, block) in line.chunks_mut(32).enumerate() {
+                check_stop(stop)?;
+                let x = self.first - 1 + (tile * 32) as isize;
+                for (i, pixel) in block.iter_mut().enumerate() {
+                    *pixel = nohalo_fine(token, src, x + i as isize, row).to_array();
+                }
+            }
+            self.fine_tags[slot] = Some(row);
+        }
+
+        for row in y0..=y0 + 1 {
+            let slot = row.rem_euclid(2) as usize;
+            if self.corner_tags[slot] == Some(row) {
+                continue;
+            }
+            let rows: [&[[f32; 4]]; 3] = core::array::from_fn(|r| {
+                let start = (row - 1 + r as isize).rem_euclid(4) as usize * fine_width;
+                &self.fine[start..start + fine_width]
+            });
+            let line = &mut self.corners[slot * self.columns..][..self.columns];
+            for (tile, block) in line.chunks_mut(32).enumerate() {
+                check_stop(stop)?;
+                let x = tile * 32;
+                for (i, corner) in block.iter_mut().enumerate() {
+                    let stencil = rows.map(|p| {
+                        let three = p[x + i..][..3].as_chunks::<3>().0[0];
+                        three.map(|pixel| f32x4::from_array_t(token, pixel))
+                    });
+                    *corner = lbb_corner(token, stencil).map(f32x4::to_array);
+                }
+            }
+            self.corner_tags[slot] = Some(row);
+        }
+
+        let top = (y0.rem_euclid(2) as usize) * self.columns;
+        let bottom = self.columns - top;
+        let hy = hermite(u);
+        for (tile, dest) in output.chunks_mut(32).enumerate() {
+            check_stop(stop)?;
+            for (i, pixel) in dest.iter_mut().enumerate() {
+                let x = ((tile * 32 + i) as f64 + 0.5) * sampling.scale_x - 0.5;
+                let fx = 2.0 * x as f32;
+                let x0 = libm::floorf(fx);
+                let t = fx - x0;
+                let col = (x0 as isize - self.first) as usize;
+                if sampling.bounded_srgb && t == 0.0 && u == 0.0 {
+                    *pixel = (f32x4::zero_t(token)
+                        + f32x4::from_array_t(token, self.corners[top + col][0]))
+                    .to_array();
+                } else {
+                    *pixel = evaluate_hermite(token, hermite(t), hy, |cx, cy| {
+                        let start = [top, bottom][cy];
+                        self.corners[start + col + cx].map(|v| f32x4::from_array_t(token, v))
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[inline(always)]
+fn evaluate_hermite<T: F32x4Backend>(
+    token: T,
+    hx: [f32; 4],
+    hy: [f32; 4],
+    mut corner: impl FnMut(usize, usize) -> [f32x4<T>; 4],
+) -> [f32; 4] {
+    let mut acc = f32x4::zero_t(token);
+    for (cy, wy) in [(0usize, (hy[0], hy[1])), (1, (hy[2], hy[3]))] {
+        for (cx, wx) in [(0usize, (hx[0], hx[1])), (1, (hx[2], hx[3]))] {
+            let [z, dx, dy, dxy] = corner(cx, cy);
+            let [wx0, wx1, wy0, wy1] = [wx.0, wx.1, wy.0, wy.1].map(|v| f32x4::splat_t(token, v));
+            acc += z * wx0 * wy0 + dx * wx1 * wy0 + dy * wx0 * wy1 + dxy * wx1 * wy1;
+        }
+    }
+    acc.to_array()
+}
+
 /// Nohalo-LBB at input position (x, y), pixel centres at integers.
 #[cfg_attr(not(target_arch = "wasm32"), inline(always))]
 fn nohalo_lbb<T: F32x4Backend>(
@@ -298,18 +446,10 @@ fn nohalo_lbb<T: F32x4Backend>(
         })
     };
 
-    let hx = hermite(t);
-    let hy = hermite(u);
-    let mut acc = f32x4::zero_t(token);
-    for (cy, wy) in [(0usize, (hy[0], hy[1])), (1, (hy[2], hy[3]))] {
-        for (cx, wx) in [(0usize, (hx[0], hx[1])), (1, (hx[2], hx[3]))] {
-            let corners = core::array::from_fn(|r| core::array::from_fn(|c| f[cy + r][cx + c]));
-            let [z, dx, dy, dxy] = lbb_corner(token, corners);
-            let [wx0, wx1, wy0, wy1] = [wx.0, wx.1, wy.0, wy.1].map(|v| f32x4::splat_t(token, v));
-            acc += z * wx0 * wy0 + dx * wx1 * wy0 + dy * wx0 * wy1 + dxy * wx1 * wy1;
-        }
-    }
-    acc.to_array()
+    evaluate_hermite(token, hermite(t), hermite(u), |cx, cy| {
+        let corners = core::array::from_fn(|r| core::array::from_fn(|c| f[cy + r][cx + c]));
+        lbb_corner(token, corners)
+    })
 }
 
 // =============================================================================
@@ -340,6 +480,27 @@ impl Sigmoid {
         } else {
             0.5 + 0.5 * libm::tanhf(0.5 * LOHALO_CONTRAST * (q - 0.5)) / self.limit
         }
+    }
+
+    #[cfg_attr(not(target_arch = "wasm32"), inline(always))]
+    fn forward_rgba<T: F32x4Backend>(&self, token: T, pixel: [f32; 4]) -> [f32; 4] {
+        let v = |n| f32x4::splat_t(token, n);
+        let [r, g, b, a] = pixel;
+        if !r.is_finite() || !g.is_finite() || !b.is_finite() {
+            return [self.forward(r), self.forward(g), self.forward(b), a];
+        }
+        let q = f32x4::from_array_t(token, pixel);
+        let bounded = q.max(v(0.0)).min(v(1.0));
+        let tanh = super::sigmoid::tanh_small(token, v(0.5 * LOHALO_CONTRAST) * (bounded - v(0.5)));
+        let result = v(0.5) + v(0.5) * tanh / v(self.limit);
+        let result = f32x4::blend(q.simd_lt(v(0.0)), q * v(self.edge_slope), result);
+        let result = f32x4::blend(
+            q.simd_gt(v(1.0)),
+            v(1.0) + (q - v(1.0)) * v(self.edge_slope),
+            result,
+        );
+        let [r, g, b, _] = result.to_array();
+        [r, g, b, a]
     }
 
     pub(super) fn inverse(&self, p: f32) -> f32 {

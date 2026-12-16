@@ -215,3 +215,41 @@ fn two_channel_transparent_input_discards_hidden_gray() {
         assert!(output.into_iter().all(|v| v == 0.0));
     }
 }
+
+#[test]
+fn nohalo_shared_grid_respects_budget_and_retry() {
+    let (iw, ih, ow, oh) = (37, 19, 77, 43);
+    let format = PixelFormat::RGBA8_SRGB;
+    let cfg = ResizeConfig::builder(iw, ih, ow, oh)
+        .format(format.clone())
+        .build();
+    let mut cached = NonSeparableResize::try_new(&cfg, NonSeparableFilter::NoHalo, LIMITS).unwrap();
+    let tight =
+        ConvertResizeLimits::new(2_000_000, cached.estimated_working_bytes() - 1, 100_000_000);
+    let mut streamed =
+        NonSeparableResize::try_new(&cfg, NonSeparableFilter::NoHalo, tight).unwrap();
+    assert!(streamed.estimated_working_bytes() < cached.estimated_working_bytes());
+    let input: Vec<_> = (0..iw * ih * 4)
+        .map(|i| (i * 29 + i / 7 * 113) as u8)
+        .collect();
+    let source = || PixelView::from_bytes(&input, iw, ih, &format).unwrap();
+    let mut actual = vec![0; (ow * oh * 4) as usize];
+    let dst = PixelViewMut::from_bytes(&mut actual, ow, oh, &format).unwrap();
+    assert!(
+        cached
+            .resize_into(source(), dst, &StopAfterRows(AtomicUsize::new(0)))
+            .is_err()
+    );
+    let dst = PixelViewMut::from_bytes(&mut actual, ow, oh, &format).unwrap();
+    cached.resize_into(source(), dst, &Unstoppable).unwrap();
+
+    let mut expected = vec![0; actual.len()];
+    let dst = PixelViewMut::from_bytes(&mut expected, ow, oh, &format).unwrap();
+    streamed.resize_into(source(), dst, &Unstoppable).unwrap();
+    assert_eq!(actual, expected);
+
+    actual.fill(0);
+    let dst = PixelViewMut::from_bytes(&mut actual, ow, oh, &format).unwrap();
+    cached.resize_into(source(), dst, &Unstoppable).unwrap();
+    assert_eq!(actual, expected);
+}
