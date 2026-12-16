@@ -1303,6 +1303,13 @@ impl<B: Background> StreamingResize<B> {
         // Fused path: sRGB u8 → linear premultiplied f32 in a single pass
         // when channels == 4, needs_premul, and sRGB transfer.
         let tf = self.config.effective_input_transfer();
+        if tf == Transfer::Linear && self.channels == 3 {
+            self.check_ring_buffer().at()?;
+            let slot = self.cache_write_idx % self.cache_size;
+            simd::rgb8_to_f16_row(pixel_data, &mut self.v_cache[slot][..pixel_len]);
+            self.commit_f32_cache_row();
+            return Ok(());
+        }
         if tf == Transfer::Srgb && self.needs_premul && self.channels == 4 {
             linear_srgb::default::srgb_u8_to_linear_premultiply_rgba_slice(
                 pixel_data,
@@ -2443,12 +2450,12 @@ impl<B: Background> StreamingResize<B> {
     ) {
         match tf {
             Transfer::Srgb => color::linear_f32_to_srgb_u8(src, dst, channels, alpha_is_last),
-            Transfer::Linear => simd::f32_to_u8_row(src, dst),
             t if t.is_bt709_curve() => {
                 Bt709.linear_f32_to_u8(src, dst, &(), channels, alpha_is_last, false)
             }
             Transfer::Pq => Pq.linear_f32_to_u8(src, dst, &(), channels, alpha_is_last, false),
             Transfer::Hlg(_) => Hlg.linear_f32_to_u8(src, dst, &(), channels, alpha_is_last, false),
+            _ if channels == 3 => simd::f32_to_rgb8_row(src, dst),
             _ => simd::f32_to_u8_row(src, dst),
         }
     }
@@ -2528,7 +2535,8 @@ impl<B: Background> StreamingResize<B> {
         let in_row_len = self.config.resize_in_width() as usize * self.channels;
         let out_row_len = self.config.out_width as usize * self.channels;
 
-        // Step 1: V-filter from f16 v_cache into temp_v_output (f32, in_width-wide)
+        // Step 1: V-filter from f16 v_cache into temp_v_output (f32, in_width-wide).
+        let rgb8 = self.channels == 3 && self.config.output.layout().sample() == SampleType::U8;
         with_v_rows(
             &self.v_cache,
             self.cache_size,
@@ -2537,12 +2545,16 @@ impl<B: Background> StreamingResize<B> {
             resize_in_h,
             in_row_len,
             |rows| {
-                let output = &mut self.temp_v_output[..in_row_len];
+                let dst = &mut self.temp_v_output[..in_row_len];
                 #[cfg(feature = "convert")]
                 if EXACT {
-                    return simd::exact::filter_v(rows, output, weights);
+                    return simd::exact::filter_v(rows, dst, weights);
                 }
-                simd::filter_v_row_f16(rows, output, weights);
+                if rgb8 {
+                    simd::filter_v_row_f16_exact(rows, dst, weights);
+                } else {
+                    simd::filter_v_row_f16(rows, dst, weights);
+                }
             },
         );
 
@@ -2804,10 +2816,14 @@ impl<B: Background> StreamingResize<B> {
             &mut self.v_cache[cache_slot][..pixel_len],
         );
 
+        self.commit_f32_cache_row();
+        Ok(())
+    }
+
+    fn commit_f32_cache_row(&mut self) {
         self.cache_write_idx += 1;
         self.input_rows_received += 1;
         self.eagerly_capture_orient_rows();
-        Ok(())
     }
 
     /// Internal: cache i16 row from `linearized_row_i16` into the i16 ring buffer (I16Linear path).
