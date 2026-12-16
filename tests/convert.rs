@@ -159,3 +159,38 @@ fn cancelled_conversion_can_reuse_the_plan() {
     resizer.resize_into(src, dst, &Unstoppable).unwrap();
     assert!(output.iter().all(|&v| v == 255));
 }
+
+#[test]
+fn converted_integer_output_matches_forced_scalar() {
+    use archmage::testing::{CompileTimePolicy, for_each_token_permutation};
+
+    let mut cfg = ResizeConfig::builder(223, 73, 116, 51)
+        .filter(Filter::Lanczos)
+        .build();
+    cfg.input = PixelFormat::BGRA8_SRGB;
+    cfg.output = PixelFormat::RGBA16_SRGB;
+    let mut state = 0x2e52_391bu32;
+    let input: Vec<_> = (0..223 * 73 * 4)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state as u8
+        })
+        .collect();
+    let mut reference: Vec<u16> = Vec::new();
+    let report = for_each_token_permutation(CompileTimePolicy::Fail, |_| {
+        let mut result = vec![0u16; 116 * 51 * 4];
+        let (src, dst) = views(&input, bytemuck::cast_slice_mut(&mut result), &cfg);
+        ConvertedResize::try_new(&cfg, LIMITS)
+            .unwrap()
+            .resize_into(src, dst, &Unstoppable)
+            .unwrap();
+        if reference.is_empty() {
+            reference = result;
+        } else if let Some(i) = reference.iter().zip(&result).position(|(r, a)| r != a) {
+            panic!("sample {i}: expected {}, got {}", reference[i], result[i]);
+        }
+    });
+    eprintln!("{report}");
+}

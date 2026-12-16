@@ -2211,6 +2211,15 @@ impl<B: Background> StreamingResize<B> {
         if !self.orient.is_identity() {
             return None;
         }
+        self.next_premul_linear_row::<false>()
+    }
+
+    #[cfg(feature = "convert")]
+    pub(crate) fn next_output_row_premul_linear_exact(&mut self) -> Option<&[f32]> {
+        self.next_premul_linear_row::<true>()
+    }
+
+    fn next_premul_linear_row<const EXACT: bool>(&mut self) -> Option<&[f32]> {
         assert_eq!(
             self.path,
             StreamingPath::F32,
@@ -2220,7 +2229,7 @@ impl<B: Background> StreamingResize<B> {
         if !self.can_produce_next_output() {
             return None;
         }
-        self.produce_next_f32_raw();
+        self.produce_next_f32_raw::<EXACT>();
         self.apply_mask_f32();
         let row_len = self.config.out_width as usize * self.channels;
         Some(&self.temp_output_f32[..row_len])
@@ -2253,7 +2262,7 @@ impl<B: Background> StreamingResize<B> {
         if !self.can_produce_next_output() {
             return None;
         }
-        self.produce_next_f32_raw();
+        self.produce_next_f32_raw::<false>();
         self.apply_mask_f32();
         let row_len = self.config.out_width as usize * self.channels;
 
@@ -2446,7 +2455,7 @@ impl<B: Background> StreamingResize<B> {
     /// V-filter → H-filter one output row into `temp_output_f32` (premultiplied linear).
     /// Does NOT apply composite or unpremultiply. Increments `output_rows_produced`.
     /// Caller must check `can_produce_next_output` first.
-    fn produce_next_f32_raw(&mut self) {
+    fn produce_next_f32_raw<const EXACT: bool>(&mut self) {
         let out_y = self.output_rows_produced;
 
         let left = self.v_weights.left[out_y as usize];
@@ -2464,12 +2473,29 @@ impl<B: Background> StreamingResize<B> {
             tap_count,
             resize_in_h,
             in_row_len,
-            |rows| simd::filter_v_row_f16(rows, &mut self.temp_v_output[..in_row_len], weights),
+            |rows| {
+                let output = &mut self.temp_v_output[..in_row_len];
+                #[cfg(feature = "convert")]
+                if EXACT {
+                    return simd::exact::filter_v(rows, output, weights);
+                }
+                simd::filter_v_row_f16(rows, output, weights);
+            },
         );
 
         // Step 2: H-filter from temp_v_output into temp_output_f32 (out_width-wide)
         // temp_v_output has h_padding zeros beyond in_row_len for SIMD safety
         let h_weights = self.h_weights.as_ref().unwrap();
+        #[cfg(feature = "convert")]
+        if EXACT {
+            simd::exact::filter_h(
+                &self.temp_v_output,
+                &mut self.temp_output_f32[..out_row_len],
+                h_weights,
+            );
+            self.output_rows_produced += 1;
+            return;
+        }
         simd::filter_h_row_f32(
             &self.temp_v_output,
             &mut self.temp_output_f32[..out_row_len],
@@ -2519,7 +2545,7 @@ impl<B: Background> StreamingResize<B> {
     /// Produce one f32 output row through composite, but skip unpremultiply.
     /// Used by callers that fuse unpremultiply with encoding.
     fn produce_next_f32_composited(&mut self) {
-        self.produce_next_f32_raw();
+        self.produce_next_f32_raw::<false>();
 
         let out_y = self.output_rows_produced - 1; // raw already incremented
         let out_row_len = self.config.out_width as usize * self.channels;
