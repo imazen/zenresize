@@ -1337,6 +1337,8 @@ pub(crate) fn linear_f32_to_srgb_u8_wasm128_t(
 mod cache_tests {
     extern crate alloc;
 
+    use archmage::SimdToken;
+
     use super::*;
     use alloc::{vec, vec::Vec};
 
@@ -1383,6 +1385,42 @@ mod cache_tests {
                 "input {:#010x}",
                 v.to_bits()
             );
+        }
+    }
+
+    #[test]
+    fn vertical_cache_matches_scalar_half_filter() {
+        use crate::simd::scalar::{f16_to_f32_soft, filter_v_row_f16_scalar_t};
+        use archmage::ScalarToken;
+
+        let token = Wasm128Token::summon().expect("run with SIMD128");
+        let weights = [0.7, -0.2, 0.4, 0.125, -0.025];
+        let half: Vec<Vec<_>> = (0..weights.len())
+            .map(|row| {
+                (0..7841)
+                    .map(|x| {
+                        let h = (x * 3813 + row * 6337) as u16;
+                        if h & 0x7c00 == 0x7c00 { h & !0x0400 } else { h }
+                    })
+                    .collect()
+            })
+            .collect();
+        let widened: Vec<Vec<_>> = half
+            .iter()
+            .map(|row| row.iter().copied().map(f16_to_f32_soft).collect())
+            .collect();
+        let half: Vec<_> = half.iter().map(Vec::as_slice).collect();
+        let widened: Vec<_> = widened.iter().map(Vec::as_slice).collect();
+        for width in (1..=65).chain([7680, 7841]) {
+            let mut expected = vec![0.0; width];
+            let mut actual = vec![0.0; width];
+            filter_v_row_f16_scalar_t(ScalarToken, &half, &mut expected, &weights);
+            filter_v_row_f32_wasm128_t(token, &widened, &mut actual, &weights);
+            let diff = expected
+                .iter()
+                .zip(&actual)
+                .position(|(a, b)| a.to_bits() != b.to_bits());
+            assert_eq!(diff, None, "row width {width}");
         }
     }
 }

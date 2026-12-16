@@ -94,6 +94,7 @@ pub(super) fn filter_f16(input: &[f32], output: &mut [u16], weights: &F32WeightT
 }
 
 /// Normalize directly into the half-precision streaming cache.
+#[cfg(any(not(target_arch = "wasm32"), test))]
 pub(crate) fn u8_to_f16(input: &[u8], output: &mut [u16]) {
     attuned!(
         normalize_u8_to_f16(input, output),
@@ -115,6 +116,7 @@ fn normalize_u8_to_f16(token: Token, input: &[u8], output: &mut [u16]) {
     normalize_u8_to_f16_v3_t(token.v3(), input_tail, output_tail);
 }
 
+#[cfg(any(not(target_arch = "wasm32"), test))]
 #[attune(_*_t)]
 fn normalize_u8_to_f16(token: Token, input: &[u8], output: &mut [u16]) {
     use magetypes::simd::generic::f32x8;

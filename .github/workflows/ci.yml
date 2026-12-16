@@ -121,6 +121,7 @@ jobs:
           cargo test --target wasm32-wasip1 --test magic_paths
           cargo test --target wasm32-wasip1 --test rgb8_exact
           cargo test --target wasm32-wasip1 --test rgba8_q14_exact
+          cargo test --target wasm32-wasip1 --lib simd::wasm128::cache_tests
           cargo test --target wasm32-wasip1 --lib fused_integer_output_matches_exact_division -- --test-threads=1
           cargo test --target wasm32-wasip1 --lib packed_i12_lut_matches_every_signed_input_and_tail
         env:
