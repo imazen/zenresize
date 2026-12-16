@@ -126,6 +126,8 @@ fn render_lohalo<T: F32x8Backend + F32x8FromHalves + F64x4Backend>(
         sigmoid,
     } = sources;
     let mut mitchell = MitchellRow::new(&sigmoid, y as f32);
+    let exact_double = sampling.scale_x == 0.5 && output.len() <= 1 << 23;
+    let doubled_weights = exact_double.then(|| mitchell.double_weights(token));
     let mut finish = |x, up: [f32; 4]| -> Result<[f32; 4], At<ConvertResizeError>> {
         if let Some(ewa) = sampling.ewa {
             let avg = if let Some(row) = ellipse_row.as_ref().filter(|_| x >= 0.0) {
@@ -147,7 +149,11 @@ fn render_lohalo<T: F32x8Backend + F32x8FromHalves + F64x4Backend>(
         let width = pairs.len() * 2;
         for (i, pair) in pairs.iter_mut().enumerate() {
             let x = [x_at(2 * i), x_at(2 * i + 1)];
-            let pixels = mitchell.sample_pair(token, x.map(|v| v as f32));
+            let pixels = if let Some(weights) = &doubled_weights {
+                mitchell.sample_double(token, tile * 16 + i, weights)
+            } else {
+                mitchell.sample_pair(token, x.map(|v| v as f32))
+            };
             let [left, right] = sampling.sigmoid.forward_pair(token, pixels);
             pair[0] = finish(x[0], left)?;
             pair[1] = finish(x[1], right)?;
@@ -865,6 +871,63 @@ impl<'a> MitchellRow<'a> {
         let columns: [usize; 4] =
             core::array::from_fn(|i| (x0 as isize - 1 + i as isize).clamp(0, width - 1) as usize);
         (columns, xy)
+    }
+
+    #[inline]
+    fn double_weights<T: F32x8Backend + F32x8FromHalves>(
+        &mut self,
+        token: T,
+    ) -> [[f32x8<T>; 4]; 4] {
+        let (_, left) = self.stencil(-0.25);
+        let (_, right) = self.stencil(0.25);
+        core::array::from_fn(|j| {
+            core::array::from_fn(|i| {
+                f32x8::from_halves_t(
+                    token,
+                    f32x4::splat_t(token, left[j][i]),
+                    f32x4::splat_t(token, right[j][i]),
+                )
+            })
+        })
+    }
+
+    /// At exactly 2× successive outputs share adjacent source pixels at
+    /// every tap. Load the pair together and use the same two phase tables.
+    #[cfg_attr(not(target_arch = "wasm32"), inline(always))]
+    fn sample_double<T: F32x8Backend + F32x8FromHalves>(
+        &self,
+        token: T,
+        source_x: usize,
+        weights: &[[f32x8<T>; 4]; 4],
+    ) -> f32x8<T> {
+        let mut acc = f32x8::zero_t(token);
+        let width = self.rows[0].len();
+        if source_x >= 2 && source_x + 2 < width {
+            let first = (source_x - 2) * 4;
+            for (&row, weight_row) in self.rows.iter().zip(weights) {
+                let samples: &[f32] = bytemuck::cast_slice(row);
+                let samples = &samples[first..first + 20];
+                for (i, &weight) in weight_row.iter().enumerate() {
+                    let pair = samples[i * 4..].first_chunk::<8>().unwrap();
+                    acc += f32x8::load_t(token, pair) * weight;
+                }
+            }
+        } else {
+            let cols: [usize; 5] = core::array::from_fn(|i| {
+                (source_x as isize - 2 + i as isize).clamp(0, width as isize - 1) as usize
+            });
+            for (&row, weight_row) in self.rows.iter().zip(weights) {
+                for (i, &weight) in weight_row.iter().enumerate() {
+                    let pair = f32x8::from_halves_t(
+                        token,
+                        f32x4::from_array_t(token, row[cols[i]]),
+                        f32x4::from_array_t(token, row[cols[i + 1]]),
+                    );
+                    acc += pair * weight;
+                }
+            }
+        }
+        acc
     }
 
     #[cfg_attr(not(target_arch = "wasm32"), inline(always))]
