@@ -10,6 +10,11 @@ mod v4_downscale;
 #[cfg(all(target_arch = "x86_64", feature = "avx512"))]
 pub(crate) use v4_downscale::RgbDownscale;
 
+#[cfg(target_arch = "x86_64")]
+mod upscale;
+#[cfg(target_arch = "x86_64")]
+pub(crate) use upscale::RgbUpscale;
+
 #[inline(always)]
 fn filter<T: F32x4Backend, O>(
     token: T,

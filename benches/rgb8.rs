@@ -10,6 +10,7 @@ fn bench_rgb(suite: &mut Suite) {
         (3840, 2160, 960, 540),
         (3840, 2160, 1920, 1080),
         (960, 540, 1920, 1080),
+        (1920, 1080, 3840, 2160),
     ] {
         suite.group(format!("{in_w}x{in_h}_to_{out_w}x{out_h}"), |group| {
             for (label, format, channels) in [
