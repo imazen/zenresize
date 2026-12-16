@@ -901,6 +901,60 @@ pub(crate) fn f16_to_f32_row_wasm128_t(_token: Wasm128Token, input: &[u16], outp
     }
 }
 
+/// Round to the f16 lattice without packing and re-expanding the row.
+#[archmage::attune(wrap)]
+pub(crate) fn round_to_f16_values_wasm128_t(
+    token: Wasm128Token,
+    input: &[f32],
+    output: &mut [f32],
+) {
+    round_cache_values(token, input, output);
+}
+
+#[archmage::attune(wasm128, import_intrinsics)]
+fn round_cache_values(_token: Wasm128Token, input: &[f32], output: &mut [f32]) {
+    let sign_mask = i32x4_splat(i32::MIN);
+    let round_mask = i32x4_splat(!0x1fff);
+    let one = i32x4_splat(1);
+    let infinity = i32x4_splat(0x7f80_0000);
+    let (input, input_tail) = input.as_chunks::<4>();
+    let (output, output_tail) = output.as_chunks_mut::<4>();
+    for (src, dst) in input.iter().zip(output) {
+        let bits = v128_load(src);
+        let sign = v128_and(bits, sign_mask);
+        let magnitude = v128_and(bits, v128_not(sign_mask));
+
+        // Add one less than half an f16 ULP, plus the last retained bit.
+        // This rounds ties to even, including carries into the exponent.
+        let odd = v128_and(u32x4_shr(magnitude, 13), one);
+        let normal = v128_and(
+            i32x4_add(magnitude, i32x4_add(i32x4_splat(0x0fff), odd)),
+            round_mask,
+        );
+
+        // The spacing immediately above 0.5 is the f16 subnormal quantum.
+        let half = f32x4_splat(0.5);
+        let subnormal = f32x4_sub(f32x4_add(magnitude, half), half);
+        let rounded = v128_bitselect(
+            subnormal,
+            normal,
+            i32x4_lt(magnitude, i32x4_splat(0x3880_0000)),
+        );
+
+        // Preserve the high payload bits and keep a payload when truncation
+        // would otherwise turn a NaN into infinity.
+        let payload = i32x4_max(v128_and(magnitude, round_mask), i32x4_splat(0x7f80_2000));
+        let overflow = v128_bitselect(payload, infinity, i32x4_gt(magnitude, infinity));
+        let rounded = v128_bitselect(
+            overflow,
+            rounded,
+            i32x4_ge(magnitude, i32x4_splat(0x477f_f000)),
+        );
+        v128_store(dst, v128_or(rounded, sign));
+    }
+    super::round_to_f16_values_scalar_t(archmage::ScalarToken, input_tail, output_tail);
+}
+
 /// Bulk convert f32 → f16 row using wasm128 SIMD.
 /// Processes 4 f32 values at a time.
 #[archmage::attune(wrap)]
@@ -1277,4 +1331,58 @@ pub(crate) fn linear_f32_to_srgb_u8_wasm128_t(
     has_alpha: bool,
 ) {
     crate::color::linear_f32_to_srgb_u8_impl(input, output, channels, has_alpha);
+}
+
+#[cfg(test)]
+mod cache_tests {
+    extern crate alloc;
+
+    use super::*;
+    use alloc::{vec, vec::Vec};
+
+    #[test]
+    fn cache_rounding_matches_half_bits_and_boundary_values() {
+        use crate::simd::scalar::{f16_to_f32_soft, f32_to_f16_soft};
+
+        let token = Wasm128Token::summon().expect("run with SIMD128");
+        let mut input: Vec<f32> = (0..=u16::MAX).map(f16_to_f32_soft).collect();
+        for half in 0..0x7bff {
+            let a = f16_to_f32_soft(half);
+            let b = f16_to_f32_soft(half + 1);
+            let midpoint = (a + b) * 0.5;
+            input.extend([
+                midpoint.next_down(),
+                midpoint,
+                midpoint.next_up(),
+                -midpoint.next_down(),
+                -midpoint,
+                -midpoint.next_up(),
+            ]);
+        }
+        let overflow = 65520.0f32;
+        input.extend([
+            overflow.next_down(),
+            overflow,
+            overflow.next_up(),
+            f32::from_bits(0x7f80_0001),
+        ]);
+        let mut state = 0x372c_8241u32;
+        for _ in 0..65537 {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            input.push(f32::from_bits(state));
+        }
+        let mut output = vec![0.0; input.len()];
+        round_to_f16_values_wasm128_t(token, &input, &mut output);
+        for (&v, observed) in input.iter().zip(output) {
+            let expected = f16_to_f32_soft(f32_to_f16_soft(v));
+            assert_eq!(
+                observed.to_bits(),
+                expected.to_bits(),
+                "input {:#010x}",
+                v.to_bits()
+            );
+        }
+    }
 }

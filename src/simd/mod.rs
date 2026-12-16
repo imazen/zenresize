@@ -19,6 +19,7 @@ pub(crate) use output::encode_i16_output;
 pub(crate) use rgb::RgbDownscale;
 #[cfg(target_arch = "x86_64")]
 pub(crate) use rgb::RgbUpscale;
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) use rgb::u8_to_f16 as rgb8_to_f16_row;
 
 mod scalar;
@@ -53,6 +54,19 @@ mod wasm128;
 use wasm128::*;
 
 use crate::weights::{F32WeightTable, I16WeightTable};
+
+/// Widen half-rounded values into the WASM row cache.
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn round_to_f16_values(input: &[f32], output: &mut [f32]) {
+    archmage::attuned!(round_to_f16_values(input, output))
+}
+
+#[cfg(target_arch = "wasm32")]
+fn round_to_f16_values_scalar_t(_: archmage::ScalarToken, input: &[f32], output: &mut [f32]) {
+    for (&src, dst) in input.iter().zip(output) {
+        *dst = scalar::f16_to_f32_soft(scalar::f32_to_f16_soft(src));
+    }
+}
 
 /// Horizontally filter one row of f32 pixels.
 pub(crate) fn filter_h_row_f32(

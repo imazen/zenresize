@@ -366,7 +366,8 @@ fn estimate(
     // Coefficient build temporaries, padded/expanded tables and row handles.
     let tables = (dw * ht + dh * vt) * 64 + (dw + dh) * 64;
     let row_samples = sw.max(dw) * 4 + ht * 4 + 128;
-    let cache = (vt + 2) * (2 * row_samples + 64);
+    let cache_sample_bytes = core::mem::size_of::<crate::streaming::FloatCacheSample>() as u128;
+    let cache = (vt + 2) * (cache_sample_bytes * row_samples + 64);
     // Input and output staging plus scratch for streaming and conversion.
     let scratch = row_samples * 80 + 16 * 1024;
     let bytes =

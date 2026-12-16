@@ -49,6 +49,13 @@ use whereat::{At, ResultAtExt, at};
 use zenpixels::{AlphaMode, SampleType, Transfer};
 
 // Sixteen half-float samples cover the widest enabled bulk converter.
+// WASM has no f16 arithmetic. Store the same half-rounded values widened
+// once at ingress, rather than decoding the same samples for every tap.
+#[cfg(target_arch = "wasm32")]
+pub(crate) type FloatCacheSample = f32;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) type FloatCacheSample = u16;
+
 const RGB_F16_ROW_ALIGN: usize = 16;
 const GRAY_ALPHA_F16_ROW_ALIGN: usize = 64;
 
@@ -337,7 +344,7 @@ pub struct StreamingResize<B: Background = NoBackground> {
     /// Ring buffer of input rows (f16 stored as u16, linearized + premultiplied).
     /// Each row is `in_width * channels + h_padding` wide (zero-padded for V-filter SIMD).
     /// Empty when i16 path is active.
-    v_cache: Vec<Vec<u16>>,
+    v_cache: Vec<Vec<FloatCacheSample>>,
     /// Which ring buffer slot to write the next input row into.
     cache_write_idx: usize,
     /// Total number of cache slots.
@@ -580,13 +587,15 @@ impl<B: Background> StreamingResize<B> {
         let in_row_len = resize_in_w as usize * self.channels;
         let v_cache_row_len = if self.channels == 2 {
             (in_row_len + h_padding).next_multiple_of(GRAY_ALPHA_F16_ROW_ALIGN)
+        } else if cfg!(target_arch = "wasm32") {
+            (in_row_len + h_padding).next_multiple_of(32)
         } else {
             in_row_len + h_padding
         };
         let out_row_len = self.config.out_width as usize * self.channels;
 
         self.v_cache = (0..self.cache_size)
-            .map(|_| vec![0u16; v_cache_row_len])
+            .map(|_| vec![FloatCacheSample::default(); v_cache_row_len])
             .collect();
         self.temp_input_f32 = vec![0.0f32; v_cache_row_len];
         self.temp_v_output = vec![0.0f32; v_cache_row_len];
@@ -860,13 +869,15 @@ impl<B: Background> StreamingResize<B> {
                 let h_padding = h_weights.max_taps * channels;
                 let align = if channels == 2 {
                     GRAY_ALPHA_F16_ROW_ALIGN
+                } else if cfg!(target_arch = "wasm32") {
+                    32
                 } else {
                     RGB_F16_ROW_ALIGN
                 };
                 let v_cache_row_len = (in_row_len + h_padding).next_multiple_of(align);
 
                 let v_cache = (0..cache_size)
-                    .map(|_| vec![0u16; v_cache_row_len])
+                    .map(|_| vec![FloatCacheSample::default(); v_cache_row_len])
                     .collect();
 
                 Self {
@@ -1350,6 +1361,7 @@ impl<B: Background> StreamingResize<B> {
         // Fused path: sRGB u8 → linear premultiplied f32 in a single pass
         // when channels == 4, needs_premul, and sRGB transfer.
         let tf = self.config.effective_input_transfer();
+        #[cfg(not(target_arch = "wasm32"))]
         if tf == Transfer::Linear && self.channels == 3 {
             self.check_ring_buffer().at()?;
             let slot = self.cache_write_idx % self.cache_size;
@@ -1709,7 +1721,11 @@ impl<B: Background> StreamingResize<B> {
 
         self.check_ring_buffer().at()?;
         let slot = self.cache_write_idx % self.cache_size;
-        self.v_cache[slot][..row.len()].copy_from_slice(row);
+        let dst = &mut self.v_cache[slot][..row.len()];
+        #[cfg(target_arch = "wasm32")]
+        simd::f16_to_f32_row(row, dst);
+        #[cfg(not(target_arch = "wasm32"))]
+        dst.copy_from_slice(row);
         self.cache_write_idx += 1;
         self.input_rows_received += 1;
         Ok(())
@@ -2626,9 +2642,10 @@ impl<B: Background> StreamingResize<B> {
         let in_row_len = self.config.resize_in_width() as usize * self.channels;
         let out_row_len = self.config.out_width as usize * self.channels;
 
-        // Step 1: V-filter from f16 v_cache into temp_v_output (f32, in_width-wide).
-        let rgb8 = self.uses_exact_rgb8_vertical();
-        let v_row_len = self.f16_active_len(in_row_len);
+        // Step 1: V-filter the cached samples before the horizontal pass.
+        let v_row_len = self.float_cache_active_len(in_row_len);
+        #[cfg(not(target_arch = "wasm32"))]
+        let exact_packed_vertical = self.uses_exact_rgb8_vertical() || self.channels == 2;
         with_v_rows(
             &self.v_cache,
             self.cache_size,
@@ -2638,14 +2655,19 @@ impl<B: Background> StreamingResize<B> {
             v_row_len,
             |rows| {
                 let dst = &mut self.temp_v_output[..v_row_len];
-                #[cfg(feature = "convert")]
-                if EXACT && self.channels != 2 {
-                    return simd::exact::filter_v(rows, &mut dst[..in_row_len], weights);
-                }
-                if rgb8 || self.channels == 2 {
-                    simd::filter_v_row_f16_exact(rows, dst, weights);
-                } else {
-                    simd::filter_v_row_f16(rows, dst, weights);
+                #[cfg(target_arch = "wasm32")]
+                simd::filter_v_row_f32(rows, dst, weights);
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    #[cfg(feature = "convert")]
+                    if EXACT && self.channels != 2 {
+                        return simd::exact::filter_v(rows, &mut dst[..in_row_len], weights);
+                    }
+                    if exact_packed_vertical {
+                        simd::filter_v_row_f16_exact(rows, dst, weights);
+                    } else {
+                        simd::filter_v_row_f16(rows, dst, weights);
+                    }
                 }
             },
         );
@@ -2946,9 +2968,11 @@ impl<B: Background> StreamingResize<B> {
 
     // RGB8 uses identical arithmetic in its vector lanes and scalar remainder.
     // The existing f32 input buffer keeps zeroed spare lanes after conversion.
-    fn f16_active_len(&self, logical_len: usize) -> usize {
+    fn float_cache_active_len(&self, logical_len: usize) -> usize {
         if self.channels == 2 {
             logical_len.next_multiple_of(GRAY_ALPHA_F16_ROW_ALIGN)
+        } else if cfg!(target_arch = "wasm32") {
+            logical_len.next_multiple_of(32)
         } else if self.uses_exact_rgb8_vertical() {
             logical_len.next_multiple_of(RGB_F16_ROW_ALIGN)
         } else {
@@ -2956,18 +2980,20 @@ impl<B: Background> StreamingResize<B> {
         }
     }
 
-    /// Internal: convert f32 → f16 and cache the row into the f16 ring buffer.
+    /// Round input values to half precision and cache the row.
     #[track_caller]
     fn push_row_internal(&mut self) -> Result<(), At<StreamingError>> {
         self.check_ring_buffer().at()?;
 
         let cache_slot = self.cache_write_idx % self.cache_size;
         let pixel_len = self.config.resize_in_width() as usize * self.channels;
-        let store_len = self.f16_active_len(pixel_len);
-        simd::f32_to_f16_row(
-            &self.temp_input_f32[..store_len],
-            &mut self.v_cache[cache_slot][..store_len],
-        );
+        let store_len = self.float_cache_active_len(pixel_len);
+        let input = &self.temp_input_f32[..store_len];
+        let output = &mut self.v_cache[cache_slot][..store_len];
+        #[cfg(target_arch = "wasm32")]
+        simd::round_to_f16_values(input, output);
+        #[cfg(not(target_arch = "wasm32"))]
+        simd::f32_to_f16_row(input, output);
 
         self.commit_f32_cache_row();
         Ok(())
