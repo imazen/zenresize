@@ -90,6 +90,7 @@ pub use zenblend::mask::{
 
 pub use resize::{
     resize_3ch, resize_4ch, resize_gray8, resize_hfirst_streaming, resize_hfirst_streaming_f32,
+    resize_rgba8, resize_rgba8_to_fit,
 };
 
 pub use transfer::{Bt709, Hlg, NoTransfer, Pq, Srgb, TransferCurve};
