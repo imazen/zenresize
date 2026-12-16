@@ -115,30 +115,54 @@ pub(crate) fn premultiply_alpha_row_neon_t(token: NeonToken, row: &mut [f32]) {
 /// untouched below the threshold exactly as the branch did.
 #[archmage::attune(wrap)]
 pub(crate) fn unpremultiply_alpha_row_neon_t(token: NeonToken, row: &mut [f32]) {
-    const PX: usize = 4;
-    let full = row.len() / (PX * 4) * (PX * 4);
-    let (body, tail) = row.split_at_mut(full);
-    let thresh = vdupq_n_f32(1.0 / 1024.0);
+    unpremultiply_rgba_neon_t::<false>(token, row);
+}
+
+#[archmage::attune(wrap)]
+pub(super) fn unpremultiply_encode_srgb_neon_t(token: NeonToken, row: &mut [f32], dst: &mut [u8]) {
+    unpremultiply_rgba_neon_t::<true>(token, row);
+    linear_srgb::default::linear_to_srgb_u8_rgba_slice(row, dst);
+}
+
+#[archmage::attune(wrap)]
+fn unpremultiply_rgba_neon_t<const CLEAR_TRANSPARENT: bool>(token: NeonToken, row: &mut [f32]) {
+    let (body, tail) = row.as_chunks_mut::<16>();
+    let thresh = vdupq_n_f32(linear_srgb::UNPREMUL_ALPHA_THRESHOLD);
     let one = vdupq_n_f32(1.0);
-    for block in body.as_chunks_mut::<{ PX * 4 }>().0 {
+    let zero = vdupq_n_f32(0.0);
+    for block in body {
         let p = vld4q_f32(block);
-        // Select on the RESULT, not on the multiplier: below the threshold the
-        // scalar branch leaves the channel completely untouched, and `c * 1.0`
-        // — while equal for every finite value — is not guaranteed to preserve
-        // a NaN payload. Selecting the original lane is unconditionally exact.
         let live = vcgtq_f32(p.3, thresh);
         let inv = vdivq_f32(one, p.3);
+        // Select the result so inactive lanes keep their original bits
+        // for f32 output, or encode to zero for the sRGB byte path.
+        let fallback = if CLEAR_TRANSPARENT {
+            [zero; 3]
+        } else {
+            [p.0, p.1, p.2]
+        };
         vst4q_f32(
             block,
             float32x4x4_t(
-                vbslq_f32(live, vmulq_f32(p.0, inv), p.0),
-                vbslq_f32(live, vmulq_f32(p.1, inv), p.1),
-                vbslq_f32(live, vmulq_f32(p.2, inv), p.2),
+                vbslq_f32(live, vmulq_f32(p.0, inv), fallback[0]),
+                vbslq_f32(live, vmulq_f32(p.1, inv), fallback[1]),
+                vbslq_f32(live, vmulq_f32(p.2, inv), fallback[2]),
                 p.3,
             ),
         );
     }
-    if !tail.is_empty() {
+    if CLEAR_TRANSPARENT {
+        for [r, g, b, a] in tail.as_chunks_mut::<4>().0 {
+            if *a > linear_srgb::UNPREMUL_ALPHA_THRESHOLD {
+                let inv = 1.0 / *a;
+                *r *= inv;
+                *g *= inv;
+                *b *= inv;
+            } else {
+                [*r, *g, *b] = [0.0; 3];
+            }
+        }
+    } else if !tail.is_empty() {
         super::wide_kernels::unpremultiply_alpha_row_impl_neon_t(token, tail);
     }
 }
