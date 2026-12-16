@@ -303,12 +303,6 @@ impl ConvertedResize {
 
 fn conversion_policy() -> ConvertPolicy {
     ConvertPolicy::working_linear()
-        .with_accelerators(
-            Accelerators::LAYOUT
-                .with_strip_simd()
-                .with_srgb()
-                .with_f16(),
-        )
         .with_icc_substitution(false)
         .with_hlg_rendering(HlgRendering::REFERENCE_1000_NIT)
         .with_alpha(AlphaPolicy::CompositeOnto(zenpixels::Color::BLACK))
