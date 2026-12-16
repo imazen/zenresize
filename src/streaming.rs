@@ -1462,27 +1462,11 @@ impl<B: Background> StreamingResize<B> {
             StreamingPath::F32,
             "push_row_f32 requires f32 path"
         );
-        if self.finished {
-            return Err(at!(StreamingError::AlreadyFinished));
-        }
-        let source_row_len = self.source_in_width as usize * self.channels;
-        if row.len() < source_row_len {
-            return Err(at!(StreamingError::InputTooShort));
-        }
-
-        // Vertical crop
-        if self.has_crop {
-            let src_y = self.source_row_index;
-            self.source_row_index += 1;
-            if src_y < self.crop_y_start || src_y >= self.crop_y_end {
-                return Ok(());
-            }
-        }
-
-        let pixel_len = self.config.resize_in_width() as usize * self.channels;
-        let crop_offset_f32 = self.crop_x_offset; // same element offset for f32
-        self.temp_input_f32[..pixel_len]
-            .copy_from_slice(&row[crop_offset_f32..crop_offset_f32 + pixel_len]);
+        let Some(row) = self.typed_input_row(row)? else {
+            return Ok(());
+        };
+        let pixel_len = row.len();
+        self.temp_input_f32[..pixel_len].copy_from_slice(row);
 
         if self.needs_premul {
             simd::premultiply_alpha_row(&mut self.temp_input_f32[..pixel_len]);
@@ -1542,27 +1526,10 @@ impl<B: Background> StreamingResize<B> {
     /// Returns [`StreamingError::InputTooShort`] if `row` is shorter than required.
     /// Returns [`StreamingError::RingBufferOverflow`] if output was not drained.
     pub fn push_row_u16(&mut self, row: &[u16]) -> Result<(), At<StreamingError>> {
-        if self.finished {
-            return Err(at!(StreamingError::AlreadyFinished));
-        }
-        // See the note in `push_row`: enforce the full source width strictly,
-        // never `min(stride)`, so a small `in_stride` cannot bypass the check.
-        let source_row_len = self.source_in_width as usize * self.channels;
-        if row.len() < source_row_len {
-            return Err(at!(StreamingError::InputTooShort));
-        }
-
-        // Vertical crop
-        if self.has_crop {
-            let src_y = self.source_row_index;
-            self.source_row_index += 1;
-            if src_y < self.crop_y_start || src_y >= self.crop_y_end {
-                return Ok(());
-            }
-        }
-
-        let pixel_len = self.config.resize_in_width() as usize * self.channels;
-        let pixel_data = &row[self.crop_x_offset..self.crop_x_offset + pixel_len];
+        let Some(pixel_data) = self.typed_input_row(row)? else {
+            return Ok(());
+        };
+        let pixel_len = pixel_data.len();
 
         match self.config.effective_input_transfer() {
             Transfer::Srgb => {
@@ -1628,6 +1595,47 @@ impl<B: Background> StreamingResize<B> {
         }
 
         self.push_row_internal().at()
+    }
+
+    fn typed_input_row<'a, T>(
+        &mut self,
+        row: &'a [T],
+    ) -> Result<Option<&'a [T]>, At<StreamingError>> {
+        if self.finished {
+            return Err(at!(StreamingError::AlreadyFinished));
+        }
+        if row.len() < self.source_in_width as usize * self.channels {
+            return Err(at!(StreamingError::InputTooShort));
+        }
+        if self.has_crop {
+            let src_y = self.source_row_index;
+            self.source_row_index += 1;
+            if src_y < self.crop_y_start || src_y >= self.crop_y_end {
+                return Ok(None);
+            }
+        }
+        let len = self.config.resize_in_width() as usize * self.channels;
+        Ok(Some(&row[self.crop_x_offset..self.crop_x_offset + len]))
+    }
+
+    #[cfg(feature = "convert")]
+    pub(crate) fn push_row_native_f16(&mut self, row: &[u16]) -> Result<(), At<StreamingError>> {
+        let Some(row) = self.typed_input_row(row)? else {
+            return Ok(());
+        };
+        if self.needs_premul {
+            let work = &mut self.temp_input_f32[..row.len()];
+            simd::f16_to_f32_row(row, work);
+            simd::premultiply_alpha_row(work);
+            return self.push_row_internal();
+        }
+
+        self.check_ring_buffer().at()?;
+        let slot = self.cache_write_idx % self.cache_size;
+        self.v_cache[slot][..row.len()].copy_from_slice(row);
+        self.cache_write_idx += 1;
+        self.input_rows_received += 1;
+        Ok(())
     }
 
     /// Push one row of i16 data directly into the i16 ring buffer.
@@ -2219,6 +2227,61 @@ impl<B: Background> StreamingResize<B> {
         self.next_premul_linear_row::<true>()
     }
 
+    #[cfg(feature = "convert")]
+    pub(crate) fn next_native_float_row(&mut self) -> Option<&[f32]> {
+        if !self.can_produce_next_output() {
+            return None;
+        }
+        self.produce_next_f32_raw::<true>();
+        let len = self.output_row_len();
+        let row = &mut self.temp_output_f32[..len];
+        if self.needs_premul {
+            for [r, g, b, a] in row.as_chunks_mut::<4>().0 {
+                // Preserve conversion semantics for all positive alpha, including subnormals.
+                if *a > 0.0 {
+                    *r /= *a;
+                    *g /= *a;
+                    *b /= *a;
+                } else {
+                    [*r, *g, *b] = [0.0; 3];
+                }
+            }
+        }
+        Some(row)
+    }
+
+    #[cfg(feature = "convert")]
+    pub(crate) fn next_native_u8(&mut self) -> Option<&[u8]> {
+        let len = self.next_native_float_row()?.len();
+        Self::encode_output_u8(
+            &self.temp_output_f32[..len],
+            &mut self.output_buf_u8[..len],
+            self.config.effective_output_transfer(),
+            self.channels,
+            self.alpha_is_last,
+        );
+        Some(&self.output_buf_u8[..len])
+    }
+
+    #[cfg(feature = "convert")]
+    pub(crate) fn native_output_transfer(&self) -> Transfer {
+        self.config.effective_output_transfer()
+    }
+
+    #[cfg(feature = "convert")]
+    pub(crate) fn encode_native_u16(&self, tf: Transfer, dst: &mut [u16]) {
+        let src = &self.temp_output_f32[..dst.len()];
+        if tf == Transfer::Srgb {
+            if self.channels == 4 && self.alpha_is_last {
+                linear_srgb::default::linear_to_srgb_u16_rgba_slice(src, dst);
+            } else {
+                linear_srgb::default::linear_to_srgb_u16_slice(src, dst);
+            }
+        } else {
+            Self::encode_output_u16(src, dst, tf, self.channels, self.alpha_is_last);
+        }
+    }
+
     fn next_premul_linear_row<const EXACT: bool>(&mut self) -> Option<&[f32]> {
         assert_eq!(
             self.path,
@@ -2492,6 +2555,7 @@ impl<B: Background> StreamingResize<B> {
                 &self.temp_v_output,
                 &mut self.temp_output_f32[..out_row_len],
                 h_weights,
+                self.channels,
             );
             self.output_rows_produced += 1;
             return;

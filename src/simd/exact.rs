@@ -12,7 +12,21 @@ pub(crate) fn filter_v(rows: &[&[u16]], output: &mut [f32], weights: &[f32]) {
     );
 }
 
-pub(crate) fn filter_h(input: &[f32], output: &mut [f32], weights: &F32WeightTable) {
+pub(crate) fn filter_h(
+    input: &[f32],
+    output: &mut [f32],
+    weights: &F32WeightTable,
+    channels: usize,
+) {
+    if channels != 4 {
+        return super::scalar::filter_h_row_f32_scalar(
+            ScalarToken,
+            input,
+            output,
+            weights,
+            channels,
+        );
+    }
     attuned!(
         horizontal(input, output, weights),
         [_v4(cfg(avx512)), _v3, _neon, _wasm128, _scalar]
@@ -23,7 +37,7 @@ pub(crate) fn filter_h(input: &[f32], output: &mut [f32], weights: &F32WeightTab
 fn vertical(token: Token, rows: &[&[u16]], output: &mut [f32], weights: &[f32]) {
     const HALF: u32 = HalfConvert::new().all_floats().normalize().bits();
 
-    let pixels = output.as_chunks_mut::<4>().0;
+    let (pixels, tail) = output.as_chunks_mut::<4>();
     for (x, pixel) in pixels.iter_mut().enumerate() {
         let mut sum = f32x4::zero_t(token);
         for (&row, &weight) in rows.iter().zip(weights) {
@@ -31,6 +45,12 @@ fn vertical(token: Token, rows: &[&[u16]], output: &mut [f32], weights: &[f32]) 
             sum += src * f32x4::splat_t(token, weight);
         }
         sum.store(pixel);
+    }
+    let offset = pixels.len() * 4;
+    for (x, dst) in tail.iter_mut().enumerate() {
+        *dst = rows.iter().zip(weights).fold(0.0, |sum, (row, weight)| {
+            sum + super::scalar::f16_to_f32_soft(row[offset + x]) * weight
+        });
     }
 }
 

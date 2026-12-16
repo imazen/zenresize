@@ -194,3 +194,183 @@ fn converted_integer_output_matches_forced_scalar() {
     });
     eprintln!("{report}");
 }
+
+#[test]
+fn same_semantics_swizzles_match_native_rgba() {
+    let width = 39;
+    let height = 13;
+    let out_width = 21;
+    let out_height = 8;
+    let rgba: Vec<u8> = (0..width * height * 4)
+        .map(|n| (n ^ (n >> 3)) as u8)
+        .collect();
+    let mut bgra = rgba.clone();
+    for px in bgra.as_chunks_mut::<4>().0 {
+        px.swap(0, 2);
+    }
+    for linear in [true, false] {
+        let mut config = ResizeConfig::builder(width, height, out_width, out_height)
+            .format(PixelFormat::RGBA8_SRGB)
+            .filter(Filter::Lanczos)
+            .build();
+        config.linear = linear;
+        let mut expected = vec![0; (out_width * out_height * 4) as usize];
+        let (source, dest) = views(&rgba, &mut expected, &config);
+        ConvertedResize::try_new(&config, LIMITS)
+            .unwrap()
+            .resize_into(source, dest, &Unstoppable)
+            .unwrap();
+        for px in expected.as_chunks_mut::<4>().0 {
+            px.swap(0, 2);
+        }
+        config.output = PixelFormat::BGRA8_SRGB;
+        for input in [&rgba[..], &bgra[..]] {
+            let mut result = vec![0; expected.len()];
+            let (source, dest) = views(input, &mut result, &config);
+            ConvertedResize::try_new(&config, LIMITS)
+                .unwrap()
+                .resize_into(source, dest, &Unstoppable)
+                .unwrap();
+            assert_eq!(result, expected);
+            config.input = PixelFormat::BGRA8_SRGB;
+        }
+    }
+}
+
+#[test]
+fn native_wide_samples_are_exact_across_tiers_with_padded_rows() {
+    use archmage::testing::{CompileTimePolicy, for_each_token_permutation};
+    use zenpixels::{SampleLayout, SampleType};
+
+    let (width, height, ow, oh) = (29, 17, 16, 9);
+    for format in [
+        PixelFormat::RGBA16_SRGB,
+        PixelFormat::RGBAF16_LINEAR,
+        PixelFormat::RGBAF32_LINEAR,
+        PixelFormat::RGBF32_LINEAR,
+        PixelFormat::GRAY8_SRGB
+            .with_layout(SampleLayout::new(
+                SampleType::U16,
+                zenpixels::ChannelOrder::Gray,
+            ))
+            .unwrap(),
+    ] {
+        let config = ResizeConfig::builder(width, height, ow, oh)
+            .format(format.clone())
+            .filter(Filter::Lanczos)
+            .build();
+        let bytes = format.layout().bytes_per_pixel();
+        let sample_bytes = format.layout().sample().byte_size();
+        let input_stride = width as usize * bytes + sample_bytes;
+        let output_stride = ow as usize * bytes + sample_bytes;
+        let mut source = vec![0xa9; input_stride * height as usize];
+        for (y, row) in source.chunks_exact_mut(input_stride).enumerate() {
+            for (x, sample) in row[..width as usize * bytes]
+                .chunks_exact_mut(format.layout().sample().byte_size())
+                .enumerate()
+            {
+                let n = ((y * 17 + x * 53) % 257) as u16;
+                match format.layout().sample() {
+                    SampleType::U16 => sample.copy_from_slice(&(n * 255).to_ne_bytes()),
+                    SampleType::F16 => sample.copy_from_slice(
+                        &zenpixels::F16Sample::from_f32(f32::from(n) / 256.0)
+                            .to_bits()
+                            .to_ne_bytes(),
+                    ),
+                    SampleType::F32 => {
+                        sample.copy_from_slice(&(f32::from(n) / 256.0).to_ne_bytes())
+                    }
+                    _ => unreachable!(),
+                }
+            }
+        }
+        let input = PixelView::new(&source, width, height, input_stride, &config.input).unwrap();
+        let mut expected = Vec::new();
+        let report = for_each_token_permutation(CompileTimePolicy::Fail, |_| {
+            let mut output = vec![0xad; output_stride * oh as usize];
+            let output_view =
+                PixelViewMut::new(&mut output, ow, oh, output_stride, &config.output).unwrap();
+            ConvertedResize::try_new(&config, LIMITS)
+                .unwrap()
+                .resize_into(input.clone(), output_view, &Unstoppable)
+                .unwrap();
+            for row in output.chunks_exact(output_stride) {
+                assert!(row[ow as usize * bytes..].iter().all(|&byte| byte == 0xad));
+            }
+            if expected.is_empty() {
+                expected = output;
+            } else if let Some(i) = expected.iter().zip(&output).position(|(a, b)| a != b) {
+                panic!(
+                    "{format:?}, byte {i}: expected {}, got {}",
+                    expected[i], output[i]
+                );
+            }
+        });
+        eprintln!("{report}");
+    }
+}
+
+#[test]
+fn bulk_display_p3_conversion_keeps_the_scalar_witness() {
+    use archmage::testing::{CompileTimePolicy, for_each_token_permutation};
+
+    let (width, height, ow, oh) = (1051, 11, 633, 7);
+    for (input_fmt, output_fmt, witness) in [
+        (
+            PixelFormat::RGBA8_DISPLAY_P3,
+            PixelFormat::RGBA8_SRGB,
+            0x6938_9832_725c_c974_u64,
+        ),
+        (
+            PixelFormat::RGBA16_DISPLAY_P3,
+            PixelFormat::RGBA16_SRGB,
+            0x1eca_9e7f_6f47_b895_u64,
+        ),
+    ] {
+        let mut config = ResizeConfig::builder(width, height, ow, oh)
+            .filter(Filter::Lanczos)
+            .build();
+        config.input = input_fmt;
+        config.output = output_fmt;
+        let mut state = 0x27c9_bdb5_u32;
+        let samples: Vec<u32> = (0..width * height * 4)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                state
+            })
+            .collect();
+        let input_u8;
+        let input_u16;
+        let input = if config.input_sample_type() == zenpixels::SampleType::U8 {
+            input_u8 = samples.iter().map(|&v| v as u8).collect::<Vec<_>>();
+            input_u8.as_slice()
+        } else {
+            input_u16 = samples.iter().map(|&v| v as u16).collect::<Vec<_>>();
+            bytemuck::cast_slice(&input_u16)
+        };
+        let report = for_each_token_permutation(CompileTimePolicy::Fail, |_| {
+            let mut output = vec![0; (ow * oh) as usize * config.output.layout().bytes_per_pixel()];
+            let (source, dest) = views(input, &mut output, &config);
+            ConvertedResize::try_new(&config, LIMITS)
+                .unwrap()
+                .resize_into(source, dest, &Unstoppable)
+                .unwrap();
+            if cfg!(target_endian = "big")
+                && config.output_sample_type() == zenpixels::SampleType::U16
+            {
+                for sample in output.as_chunks_mut::<2>().0 {
+                    sample.swap(0, 1);
+                }
+            }
+            let hash = output
+                .iter()
+                .fold(0xcbf2_9ce4_8422_2325_u64, |hash, &byte| {
+                    (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3)
+                });
+            assert_eq!(hash, witness, "{:?}", config.output_sample_type());
+        });
+        eprintln!("{report}");
+    }
+}

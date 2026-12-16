@@ -6,9 +6,12 @@ use core::fmt;
 use how_far::{Stop, StopReason};
 use whereat::{At, at};
 use zenpixels::{AlphaMode, HlgRendering, PixelFormat, PixelView, PixelViewMut};
-use zenpixels_convert::{AlphaPolicy, ConvertPolicy, RowPlan};
+use zenpixels_convert::{Accelerators, AlphaPolicy, ConvertPolicy, RowPlan};
 
 use crate::{ResizeConfig, StreamingResize};
+
+mod native;
+use native::NativeRows;
 
 const CONVERT_PIXELS: usize = 1024;
 
@@ -87,23 +90,33 @@ struct Edges {
     input_row: Vec<f32>,
 }
 
+#[expect(
+    clippy::large_enum_variant,
+    reason = "Keep fixed-size row plans inline without another allocation"
+)]
+enum Rows {
+    Native(NativeRows),
+    Convert(Edges),
+}
+
 /// A reusable streaming resize with zenpixels conversion at its boundaries.
 ///
-/// Native matching byte layouts use the existing path selector. Other layouts
-/// convert through premultiplied linear RGBA in bounded strips. Source and
+/// Compatible layouts use native typed streaming and reorder channels at the
+/// output when required. Other routes convert through premultiplied linear
+/// RGBA in bounded strips. Source and
 /// destination dimensions and formats come from `ResizeConfig`.
 pub struct ConvertedResize {
     config: ResizeConfig,
     stream: StreamingResize,
-    edges: Option<Edges>,
+    rows: Rows,
     estimated_bytes: u64,
 }
 
 impl ConvertedResize {
     /// Prepare the resizer, its conversion routes and its bounded scratch.
     ///
-    /// The views supply byte strides at execution. Cropping and filter
-    /// filters come from the config. Padding and full-frame post filters are
+    /// The views supply byte strides at execution. Cropping and filters come
+    /// from the config. Padding and full-frame post filters are
     /// unavailable on the converted streaming path.
     ///
     /// Conversion uses the output RGB primaries when present, clamps only at
@@ -128,14 +141,22 @@ impl ConvertedResize {
         let mut working_config = config.clone();
         working_config.in_stride = 0;
         working_config.out_stride = 0;
-        let direct = config.input == config.output
-            && [
-                PixelFormat::GRAY8_SRGB,
-                PixelFormat::RGB8_SRGB,
-                PixelFormat::RGBA8_SRGB,
-            ]
-            .contains(&config.input);
-        if !direct {
+        let native = NativeRows::configuration(config).is_some_and(|(input, output)| {
+            let mut native_config = working_config.clone();
+            native_config.input = input;
+            native_config.output = output;
+            if config.input_sample_type() != config.output_sample_type()
+                || config.input.transfer() != config.output.transfer()
+            {
+                native_config.linear = true;
+            }
+            if native_config.validate().is_err() {
+                return false;
+            }
+            working_config = native_config;
+            true
+        });
+        if !native {
             let mut working = PixelFormat::RGBAF32_LINEAR;
             if let Some(primaries) = config.output.primaries() {
                 working = working
@@ -153,13 +174,15 @@ impl ConvertedResize {
             .validate()
             .map_err(|why| at!(ConvertResizeError::Config).at_str(why))?;
         let estimated_bytes = estimate(&working_config, limits)?;
-        let edges = if direct {
-            None
+        let rows = if native {
+            Rows::Native(NativeRows::new(config)?)
         } else {
-            let policy = ConvertPolicy::working_linear()
-                .with_icc_substitution(false)
-                .with_hlg_rendering(HlgRendering::REFERENCE_1000_NIT)
-                .with_alpha(AlphaPolicy::CompositeOnto(zenpixels::Color::BLACK));
+            let policy = conversion_policy().with_accelerators(
+                Accelerators::LAYOUT
+                    .with_strip_simd()
+                    .with_srgb()
+                    .with_f16(),
+            );
             let input = RowPlan::build(&config.input, &working_config.input, &policy, None)
                 .map_err(|why| at!(ConvertResizeError::Conversion).at_data(|| why))?;
             let output = RowPlan::build(&working_config.output, &config.output, &policy, None)
@@ -169,7 +192,7 @@ impl ConvertedResize {
                 .ok_or(at!(ConvertResizeError::Limit))?;
             let input_row = bytemuck::allocation::try_zeroed_vec(samples)
                 .map_err(|_| at!(ConvertResizeError::Allocation))?;
-            Some(Edges {
+            Rows::Convert(Edges {
                 input,
                 output,
                 input_row,
@@ -180,7 +203,7 @@ impl ConvertedResize {
         Ok(Self {
             config: config.clone(),
             stream,
-            edges,
+            rows,
             estimated_bytes,
         })
     }
@@ -215,22 +238,21 @@ impl ConvertedResize {
         for y in 0..input.height() {
             check_stop(stop)?;
             let row = input.row(y);
-            if let Some(edges) = &mut self.edges {
-                convert_strips(
-                    &edges.input,
-                    row,
-                    bytemuck::cast_slice_mut(&mut edges.input_row),
-                    self.config.input.layout().bytes_per_pixel(),
-                    16,
-                    stop,
-                )?;
-                self.stream
-                    .push_row_linear_f32(&edges.input_row)
-                    .map_err(|why| at!(ConvertResizeError::Stream).at_data(|| why))?;
-            } else {
-                self.stream
-                    .push_row(row)
-                    .map_err(|why| at!(ConvertResizeError::Stream).at_data(|| why))?;
+            match &mut self.rows {
+                Rows::Native(native) => native.push(&mut self.stream, row)?,
+                Rows::Convert(edges) => {
+                    convert_strips(
+                        &edges.input,
+                        row,
+                        bytemuck::cast_slice_mut(&mut edges.input_row),
+                        self.config.input.layout().bytes_per_pixel(),
+                        16,
+                        stop,
+                    )?;
+                    self.stream
+                        .push_row_linear_f32(&edges.input_row)
+                        .map_err(|why| at!(ConvertResizeError::Stream).at_data(|| why))?;
+                }
             }
             self.drain(&mut output, &mut out_y, stop)?;
         }
@@ -251,7 +273,7 @@ impl ConvertedResize {
         while *y < output.height() {
             check_stop(stop)?;
             let dst = output.row_mut(*y);
-            if let Some(edges) = &self.edges {
+            if let Rows::Convert(edges) = &self.rows {
                 let Some(row) = self.stream.next_output_row_premul_linear_exact() else {
                     break;
                 };
@@ -263,13 +285,33 @@ impl ConvertedResize {
                     self.config.output.layout().bytes_per_pixel(),
                     stop,
                 )?;
-            } else if !self.stream.next_output_row_into(dst) {
+            } else if let Rows::Native(native) = &mut self.rows
+                && !native.drain(
+                    &mut self.stream,
+                    dst,
+                    self.config.output.layout().bytes_per_pixel(),
+                    stop,
+                )?
+            {
                 break;
             }
             *y += 1;
         }
         Ok(())
     }
+}
+
+fn conversion_policy() -> ConvertPolicy {
+    ConvertPolicy::working_linear()
+        .with_accelerators(
+            Accelerators::LAYOUT
+                .with_strip_simd()
+                .with_srgb()
+                .with_f16(),
+        )
+        .with_icc_substitution(false)
+        .with_hlg_rendering(HlgRendering::REFERENCE_1000_NIT)
+        .with_alpha(AlphaPolicy::CompositeOnto(zenpixels::Color::BLACK))
 }
 
 fn check_stop(stop: &dyn Stop) -> Result<(), At<ConvertResizeError>> {
