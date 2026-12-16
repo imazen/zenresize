@@ -18,10 +18,11 @@ pub(super) fn render(
     sigmoid: Rows<'_>,
     y: f64,
     output: &mut [[f32; 4]],
+    phases: &mut EwaPhases,
     stop: &dyn Stop,
 ) -> Result<(), At<ConvertResizeError>> {
     attuned!(
-        render_row(sampling, src, sigmoid, y, output, stop),
+        render_row(sampling, src, sigmoid, y, output, phases, stop),
         [_v4(cfg(avx512)), _v3, _neon, _wasm128, _scalar]
     )
 }
@@ -34,37 +35,43 @@ fn render_row(
     sigmoid: Rows<'_>,
     y: f64,
     output: &mut [[f32; 4]],
+    phases: &mut EwaPhases,
     stop: &dyn Stop,
 ) -> Result<(), At<ConvertResizeError>> {
-    for (ox, out) in output.iter_mut().enumerate() {
-        if ox.is_multiple_of(32) {
-            check_stop(stop)?;
+    let mut mitchell = matches!(sampling.filter, NonSeparableFilter::LoHalo)
+        .then(|| MitchellRow::new(&sigmoid, y as f32));
+    for (tile, dest) in output.chunks_mut(32).enumerate() {
+        check_stop(stop)?;
+        for (col, out) in dest.iter_mut().enumerate() {
+            let ox = tile * 32 + col;
+            let x = (ox as f64 + 0.5) * sampling.scale_x - 0.5;
+            let up = match sampling.filter {
+                NonSeparableFilter::NoHalo => {
+                    nohalo_lbb(token, &src, x as f32, y as f32, sampling.bounded_srgb)
+                }
+                NonSeparableFilter::LoHalo => {
+                    let [r, g, b, a] = mitchell.as_mut().unwrap().sample(token, x as f32);
+                    [
+                        sampling.sigmoid.forward(r),
+                        sampling.sigmoid.forward(g),
+                        sampling.sigmoid.forward(b),
+                        a,
+                    ]
+                }
+            };
+            *out = if let Some(ewa) = sampling.ewa {
+                let avg = phases.average(token, &ewa, &src, x, y, stop)?;
+                core::array::from_fn(|c| ewa.theta * up[c] + (1.0 - ewa.theta) * avg[c])
+            } else {
+                up
+            };
         }
-        let x = (ox as f64 + 0.5) * sampling.scale_x - 0.5;
-        let up = match sampling.filter {
-            NonSeparableFilter::NoHalo => nohalo_lbb(token, &src, x as f32, y as f32),
-            NonSeparableFilter::LoHalo => {
-                let [r, g, b, a] = mitchell_tensor(token, &sigmoid, x as f32, y as f32);
-                [
-                    sampling.sigmoid.forward(r),
-                    sampling.sigmoid.forward(g),
-                    sampling.sigmoid.forward(b),
-                    a,
-                ]
-            }
-        };
-        *out = if let Some(ewa) = sampling.ewa {
-            let avg = ewa.average(token, &src, x, y, stop)?;
-            core::array::from_fn(|c| ewa.theta * up[c] + (1.0 - ewa.theta) * avg[c])
-        } else {
-            up
-        };
     }
     Ok(())
 }
 
 /// Edge-clamped pixel read.
-#[inline]
+#[inline(always)]
 fn px(src: &Rows<'_>, x: isize, y: isize) -> [f32; 4] {
     let xi = x.clamp(0, src.width as isize - 1) as usize;
     let yi = y.clamp(0, src.height as isize - 1) as usize;
@@ -76,69 +83,78 @@ fn px(src: &Rows<'_>, x: isize, y: isize) -> [f32; 4] {
 // =============================================================================
 
 /// The argument closest to zero if both have the same sign, else 0.
-#[inline]
-fn minmod(s: f32, t: f32) -> f32 {
-    if s * t > 0.0 {
-        if s.abs() <= t.abs() { s } else { t }
-    } else {
-        0.0
-    }
+#[inline(always)]
+fn minmod<T: F32x4Backend>(token: T, s: f32x4<T>, t: f32x4<T>) -> f32x4<T> {
+    let zero = f32x4::zero_t(token);
+    let nearest = f32x4::blend(s.abs().simd_le(t.abs()), s, t);
+    f32x4::blend((s * t).simd_gt(zero), nearest, zero)
 }
 
-/// Horizontal minmod slope at original pixel (i, j).
-#[inline]
-fn slope_x(src: &Rows<'_>, i: isize, j: isize) -> [f32; 4] {
-    let (l, c, r) = (px(src, i - 1, j), px(src, i, j), px(src, i + 1, j));
-    core::array::from_fn(|k| minmod(r[k] - c[k], c[k] - l[k]))
+#[inline(always)]
+fn pixel<T: F32x4Backend>(token: T, src: &Rows<'_>, i: isize, j: isize) -> f32x4<T> {
+    f32x4::from_array_t(token, px(src, i, j))
 }
 
-/// Vertical minmod slope at original pixel (i, j).
-#[inline]
-fn slope_y(src: &Rows<'_>, i: isize, j: isize) -> [f32; 4] {
-    let (u, c, d) = (px(src, i, j - 1), px(src, i, j), px(src, i, j + 1));
-    core::array::from_fn(|k| minmod(d[k] - c[k], c[k] - u[k]))
+#[inline(always)]
+fn slope_x<T: F32x4Backend>(token: T, src: &Rows<'_>, i: isize, j: isize) -> f32x4<T> {
+    let (l, c, r) = (
+        pixel(token, src, i - 1, j),
+        pixel(token, src, i, j),
+        pixel(token, src, i + 1, j),
+    );
+    minmod(token, r - c, c - l)
+}
+
+#[inline(always)]
+fn slope_y<T: F32x4Backend>(token: T, src: &Rows<'_>, i: isize, j: isize) -> f32x4<T> {
+    let (u, c, d) = (
+        pixel(token, src, i, j - 1),
+        pixel(token, src, i, j),
+        pixel(token, src, i, j + 1),
+    );
+    minmod(token, d - c, c - u)
 }
 
 /// Value of the once-subdivided grid at fine index (p, q); original pixel
 /// (i, j) sits at fine index (2i, 2j). Racette 2012, eq. 4.6–4.8.
-fn nohalo_fine(src: &Rows<'_>, p: isize, q: isize) -> [f32; 4] {
+#[inline(always)]
+fn nohalo_fine<T: F32x4Backend>(token: T, src: &Rows<'_>, p: isize, q: isize) -> f32x4<T> {
     let (i, j) = (p.div_euclid(2), q.div_euclid(2));
+    let half = f32x4::splat_t(token, 0.5);
+    let quarter = f32x4::splat_t(token, 0.25);
     match (p.rem_euclid(2), q.rem_euclid(2)) {
-        (0, 0) => px(src, i, j),
+        (0, 0) => pixel(token, src, i, j),
         (1, 0) => {
-            let (a, b) = (px(src, i, j), px(src, i + 1, j));
-            let (ma, mb) = (slope_x(src, i, j), slope_x(src, i + 1, j));
-            core::array::from_fn(|k| 0.5 * (a[k] + b[k]) + 0.25 * (ma[k] - mb[k]))
+            let (a, b) = (pixel(token, src, i, j), pixel(token, src, i + 1, j));
+            let (ma, mb) = (slope_x(token, src, i, j), slope_x(token, src, i + 1, j));
+            half * (a + b) + quarter * (ma - mb)
         }
         (0, 1) => {
-            let (a, b) = (px(src, i, j), px(src, i, j + 1));
-            let (ma, mb) = (slope_y(src, i, j), slope_y(src, i, j + 1));
-            core::array::from_fn(|k| 0.5 * (a[k] + b[k]) + 0.25 * (ma[k] - mb[k]))
+            let (a, b) = (pixel(token, src, i, j), pixel(token, src, i, j + 1));
+            let (ma, mb) = (slope_y(token, src, i, j), slope_y(token, src, i, j + 1));
+            half * (a + b) + quarter * (ma - mb)
         }
         _ => {
-            let z = [
-                px(src, i, j),
-                px(src, i + 1, j),
-                px(src, i, j + 1),
-                px(src, i + 1, j + 1),
+            let [a, b, c, d] = [
+                pixel(token, src, i, j),
+                pixel(token, src, i + 1, j),
+                pixel(token, src, i, j + 1),
+                pixel(token, src, i + 1, j + 1),
             ];
-            let mx = [
-                slope_x(src, i, j),
-                slope_x(src, i + 1, j),
-                slope_x(src, i, j + 1),
-                slope_x(src, i + 1, j + 1),
+            let [ax, bx, cx, dx] = [
+                slope_x(token, src, i, j),
+                slope_x(token, src, i + 1, j),
+                slope_x(token, src, i, j + 1),
+                slope_x(token, src, i + 1, j + 1),
             ];
-            let my = [
-                slope_y(src, i, j),
-                slope_y(src, i + 1, j),
-                slope_y(src, i, j + 1),
-                slope_y(src, i + 1, j + 1),
+            let [ay, by, cy, dy] = [
+                slope_y(token, src, i, j),
+                slope_y(token, src, i + 1, j),
+                slope_y(token, src, i, j + 1),
+                slope_y(token, src, i + 1, j + 1),
             ];
-            core::array::from_fn(|k| {
-                0.25 * (z[0][k] + z[1][k] + z[2][k] + z[3][k])
-                    + 0.125 * (mx[0][k] - mx[1][k] + mx[2][k] - mx[3][k])
-                    + 0.125 * (my[0][k] + my[1][k] - my[2][k] - my[3][k])
-            })
+            let eighth = f32x4::splat_t(token, 0.125);
+            quarter * (a + b + c + d) + eighth * (ax - bx + cx - dx) + eighth * (ay + by - cy - dy)
         }
     }
 }
@@ -157,27 +173,32 @@ fn nohalo_fine(src: &Rows<'_>, p: isize, q: isize) -> [f32; 4] {
 /// eight are enforced. They never cross: `|dx|, |dy| ≤ (M - m) / 2` for
 /// centred differences inside the block, and `≤ 3·min(z - m, M - z)` after
 /// the clamp.
-#[inline]
-fn lbb_corner(n: [[f32; 3]; 3]) -> [f32; 4] {
+#[inline(always)]
+fn lbb_corner<T: F32x4Backend>(token: T, n: [[f32x4<T>; 3]; 3]) -> [f32x4<T>; 4] {
     let z = n[1][1];
     let mut m = z;
     let mut big_m = z;
-    for row in &n {
-        for &v in row {
+    for row in n {
+        for v in row {
             m = m.min(v);
             big_m = big_m.max(v);
         }
     }
+    let half = f32x4::splat_t(token, 0.5);
+    let quarter = f32x4::splat_t(token, 0.25);
+    let three = f32x4::splat_t(token, 3.0);
+    let nine = f32x4::splat_t(token, 9.0);
     let lo = z - m;
     let hi = big_m - z;
-    let d3 = 3.0 * lo.min(hi);
-    let dx = (0.5 * (n[1][2] - n[1][0])).clamp(-d3, d3);
-    let dy = (0.5 * (n[2][1] - n[0][1])).clamp(-d3, d3);
-    let dxy = 0.25 * (n[2][2] - n[0][2] - n[2][0] + n[0][0]);
-    let sum = 3.0 * (dx + dy).abs();
-    let diff = 3.0 * (dx - dy).abs();
-    let lower = (sum - 9.0 * lo).max(diff - 9.0 * hi);
-    let upper = (9.0 * lo - diff).min(9.0 * hi - sum);
+    let d3 = three * lo.min(hi);
+    let neg = f32x4::zero_t(token) - d3;
+    let dx = (half * (n[1][2] - n[1][0])).max(neg).min(d3);
+    let dy = (half * (n[2][1] - n[0][1])).max(neg).min(d3);
+    let dxy = quarter * (n[2][2] - n[0][2] - n[2][0] + n[0][0]);
+    let sum = three * (dx + dy).abs();
+    let diff = three * (dx - dy).abs();
+    let lower = (sum - nine * lo).max(diff - nine * hi);
+    let upper = (nine * lo - diff).min(nine * hi - sum);
     [z, dx, dy, dxy.max(lower).min(upper)]
 }
 
@@ -195,7 +216,13 @@ fn hermite(t: f32) -> [f32; 4] {
 }
 
 /// Nohalo-LBB at input position (x, y), pixel centres at integers.
-fn nohalo_lbb<T: F32x4Backend>(token: T, src: &Rows<'_>, x: f32, y: f32) -> [f32; 4] {
+fn nohalo_lbb<T: F32x4Backend>(
+    token: T,
+    src: &Rows<'_>,
+    x: f32,
+    y: f32,
+    bounded_srgb: bool,
+) -> [f32; 4] {
     // Fine grid coordinates: original pixel i is fine index 2i.
     let fx = 2.0 * x;
     let fy = 2.0 * y;
@@ -204,11 +231,17 @@ fn nohalo_lbb<T: F32x4Backend>(token: T, src: &Rows<'_>, x: f32, y: f32) -> [f32
     let (t, u) = (fx - x0, fy - y0);
     let (x0, y0) = (x0 as isize, y0 as isize);
 
+    if bounded_srgb && t == 0.0 && u == 0.0 {
+        // At a grid vertex, the Hermite derivatives and other corners have
+        // zero weight. This shortcut is safe for the bounded byte input.
+        return (f32x4::zero_t(token) + nohalo_fine(token, src, x0, y0)).to_array();
+    }
+
     // 4×4 fine block covering the 3×3 neighbourhoods of the 2×2 corners.
-    let mut f = [[[0.0f32; 4]; 4]; 4];
+    let mut f = [[f32x4::zero_t(token); 4]; 4];
     for (r, frow) in f.iter_mut().enumerate() {
         for (c, v) in frow.iter_mut().enumerate() {
-            *v = nohalo_fine(src, x0 - 1 + c as isize, y0 - 1 + r as isize);
+            *v = nohalo_fine(token, src, x0 - 1 + c as isize, y0 - 1 + r as isize);
         }
     }
 
@@ -217,11 +250,8 @@ fn nohalo_lbb<T: F32x4Backend>(token: T, src: &Rows<'_>, x: f32, y: f32) -> [f32
     let mut acc = f32x4::zero_t(token);
     for (cy, wy) in [(0usize, (hy[0], hy[1])), (1, (hy[2], hy[3]))] {
         for (cx, wx) in [(0usize, (hx[0], hx[1])), (1, (hx[2], hx[3]))] {
-            let corners = core::array::from_fn(|k| {
-                let n = core::array::from_fn(|r| core::array::from_fn(|c| f[cy + r][cx + c][k]));
-                f32x4::from_array_t(token, lbb_corner(n))
-            });
-            let [z, dx, dy, dxy] = f32x4::deinterleave_4ch(corners);
+            let corners = core::array::from_fn(|r| core::array::from_fn(|c| f[cy + r][cx + c]));
+            let [z, dx, dy, dxy] = lbb_corner(token, corners);
             let [wx0, wx1, wy0, wy1] = [wx.0, wx.1, wy.0, wy.1].map(|v| f32x4::splat_t(token, v));
             acc += z * wx0 * wy0 + dx * wx1 * wy0 + dy * wx0 * wy1 + dxy * wx1 * wy1;
         }
@@ -270,6 +300,33 @@ impl Sigmoid {
     }
 }
 
+/// Direct-mapped cache keyed by the exact decoded f32 sample. Repeated
+/// byte-derived levels avoid repeating the same inverse sigmoid.
+pub(super) struct SigmoidMemo {
+    keys: [u32; 1024],
+    values: [f32; 1024],
+}
+
+impl SigmoidMemo {
+    pub(super) fn new() -> Self {
+        Self {
+            keys: [u32::MAX; 1024],
+            values: [0.0; 1024],
+        }
+    }
+
+    #[inline]
+    pub(super) fn inverse(&mut self, sigmoid: &Sigmoid, value: f32) -> f32 {
+        let key = value.to_bits();
+        let slot = ((key ^ (key >> 16)).wrapping_mul(0x9e37_79b1) >> 22) as usize;
+        if self.keys[slot] != key {
+            self.keys[slot] = key;
+            self.values[slot] = sigmoid.inverse(value);
+        }
+        self.values[slot]
+    }
+}
+
 /// Mitchell-Netravali-family BC-spline kernel at distance `x` (support 2).
 #[inline]
 fn bc_cubic(b: f64, c: f64, x: f64) -> f64 {
@@ -290,26 +347,67 @@ fn bc_cubic(b: f64, c: f64, x: f64) -> f64 {
     }
 }
 
-/// Mitchell-Netravali (B = C = 1/3) tensor interpolation at (x, y).
-fn mitchell_tensor<T: F32x4Backend>(token: T, src: &Rows<'_>, x: f32, y: f32) -> [f32; 4] {
-    const THIRD: f64 = 1.0 / 3.0;
-    let x0 = libm::floorf(x);
-    let y0 = libm::floorf(y);
-    let (t, u) = ((x - x0) as f64, (y - y0) as f64);
-    let (x0, y0) = (x0 as isize, y0 as isize);
-    let wx: [f32; 4] =
-        core::array::from_fn(|i| bc_cubic(THIRD, THIRD, t - (i as f64 - 1.0)) as f32);
-    let wy: [f32; 4] =
-        core::array::from_fn(|i| bc_cubic(THIRD, THIRD, u - (i as f64 - 1.0)) as f32);
-    let mut acc = f32x4::zero_t(token);
-    for (r, &wr) in wy.iter().enumerate() {
-        for (c, &wc) in wx.iter().enumerate() {
-            let p = px(src, x0 - 1 + c as isize, y0 - 1 + r as isize);
-            let w = wr * wc;
-            acc += f32x4::from_array_t(token, p) * f32x4::splat_t(token, w);
+/// One row of Mitchell-Netravali tensor reconstruction. The y footprint
+/// is invariant across the row, and rational scales repeat x phases.
+struct MitchellRow<'a> {
+    rows: [&'a [[f32; 4]]; 4],
+    vertical: [f32; 4],
+    coefficients: [Option<(u32, [[f32; 4]; 4])>; 4],
+    replace: usize,
+}
+
+impl<'a> MitchellRow<'a> {
+    fn weights(fraction: f64) -> [f32; 4] {
+        const THIRD: f64 = 1.0 / 3.0;
+        core::array::from_fn(|i| bc_cubic(THIRD, THIRD, fraction - (i as f64 - 1.0)) as f32)
+    }
+
+    fn new(src: &Rows<'a>, y: f32) -> Self {
+        let y0 = libm::floorf(y);
+        let vertical = Self::weights((y - y0) as f64);
+        let rows = core::array::from_fn(|i| clamped_row(src, y0 as isize - 1 + i as isize));
+        Self {
+            rows,
+            vertical,
+            coefficients: [None; 4],
+            replace: 0,
         }
     }
-    acc.to_array()
+
+    #[inline]
+    fn sample<T: F32x4Backend>(&mut self, token: T, x: f32) -> [f32; 4] {
+        let x0 = libm::floorf(x);
+        let fraction = x - x0;
+        let key = fraction.to_bits();
+        let xy = if let Some((_, weights)) = self.coefficients.iter().flatten().find(|p| p.0 == key)
+        {
+            *weights
+        } else {
+            let horizontal = Self::weights(fraction as f64);
+            let weights = self.vertical.map(|v| horizontal.map(|h| v * h));
+            self.coefficients[self.replace] = Some((key, weights));
+            self.replace = (self.replace + 1) % self.coefficients.len();
+            weights
+        };
+
+        let width = self.rows[0].len() as isize;
+        let columns: [usize; 4] =
+            core::array::from_fn(|i| (x0 as isize - 1 + i as isize).clamp(0, width - 1) as usize);
+        let mut acc = f32x4::zero_t(token);
+        for (row, weights) in self.rows.iter().zip(xy) {
+            for (&col, weight) in columns.iter().zip(weights) {
+                acc += f32x4::from_array_t(token, row[col]) * f32x4::splat_t(token, weight);
+            }
+        }
+        acc.to_array()
+    }
+}
+
+#[inline(always)]
+fn clamped_row<'a>(src: &Rows<'a>, y: isize) -> &'a [[f32; 4]] {
+    let y = y.clamp(0, src.height as isize - 1) as usize;
+    let offset = y % src.capacity * src.width;
+    &src.pixels[offset..offset + src.width]
 }
 
 // =============================================================================
@@ -327,6 +425,135 @@ pub(super) struct Ewa {
     /// Upsampler blend weight, `1 / (sx * sy)`.
     pub(super) theta: f32,
     sampler: NonSeparableFilter,
+}
+
+const CACHED_TAPS: usize = 256;
+const CACHED_ROWS: usize = 16;
+
+/// A small cache keyed by the fractions and integer bounds of the ellipse.
+/// At common rational scales, only a handful of phases occur in each row.
+pub(super) struct EwaPhases {
+    entries: [EwaPhase; 4],
+    next: usize,
+}
+
+struct EwaPhase {
+    key: Option<PhaseKey>,
+    rows: [(i8, u8); CACHED_ROWS],
+    row_count: usize,
+    x_offsets: [i8; CACHED_TAPS],
+    weights: [f64; CACHED_TAPS],
+    total: f64,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct PhaseKey {
+    fraction: [u64; 2],
+    x: [i8; 2],
+    y: [i8; 2],
+}
+
+impl EwaPhases {
+    pub(super) fn new() -> Self {
+        Self {
+            entries: core::array::from_fn(|_| EwaPhase {
+                key: None,
+                rows: [(0, 0); CACHED_ROWS],
+                row_count: 0,
+                x_offsets: [0; CACHED_TAPS],
+                weights: [0.0; CACHED_TAPS],
+                total: 0.0,
+            }),
+            next: 0,
+        }
+    }
+
+    #[inline]
+    fn average<T: F64x4Backend>(
+        &mut self,
+        token: T,
+        ewa: &Ewa,
+        src: &Rows<'_>,
+        x: f64,
+        y: f64,
+        stop: &dyn Stop,
+    ) -> Result<[f32; 4], At<ConvertResizeError>> {
+        let rx = ewa.radius * ewa.sx;
+        let ry = ewa.radius * ewa.sy;
+        // The original scan handles deep footprints and samples centred
+        // outside the image. A cached stencil visits at most 256 taps.
+        if x < 0.0 || y < 0.0 || rx > 7.5 || ry > 7.5 {
+            return ewa.average(token, src, x, y, stop);
+        }
+        let cx = x as isize;
+        let cy = y as isize;
+        let key = PhaseKey {
+            fraction: [(x - cx as f64).to_bits(), (y - cy as f64).to_bits()],
+            x: [
+                (libm::ceil(x - rx) as isize - cx) as i8,
+                (libm::floor(x + rx) as isize - cx) as i8,
+            ],
+            y: [
+                (libm::ceil(y - ry) as isize - cy) as i8,
+                (libm::floor(y + ry) as isize - cy) as i8,
+            ],
+        };
+        let index = if let Some(hit) = self.entries.iter().position(|p| p.key == Some(key)) {
+            hit
+        } else {
+            let index = self.next;
+            self.next = (self.next + 1) % self.entries.len();
+            self.entries[index].prepare(ewa, key, cx, cy, x, y);
+            index
+        };
+        Ok(self.entries[index].sample(token, src, cx, cy))
+    }
+}
+
+impl EwaPhase {
+    #[cold]
+    fn prepare(&mut self, ewa: &Ewa, key: PhaseKey, cx: isize, cy: isize, x: f64, y: f64) {
+        self.key = Some(key);
+        self.row_count = 0;
+        self.total = 0.0;
+        let mut tap = 0;
+        let radius2 = ewa.radius * ewa.radius;
+        for oy in key.y[0]..=key.y[1] {
+            let dy = ((cy + isize::from(oy)) as f64 - y) / ewa.sy;
+            let start = tap;
+            for ox in key.x[0]..=key.x[1] {
+                let dx = ((cx + isize::from(ox)) as f64 - x) / ewa.sx;
+                let r2 = dx * dx + dy * dy;
+                if r2 < radius2 {
+                    let w = ewa.weight(libm::sqrt(r2));
+                    self.x_offsets[tap] = ox;
+                    self.weights[tap] = w;
+                    self.total += w;
+                    tap += 1;
+                }
+            }
+            self.rows[self.row_count] = (oy, (tap - start) as u8);
+            self.row_count += 1;
+        }
+    }
+
+    #[inline]
+    fn sample<T: F64x4Backend>(&self, token: T, src: &Rows<'_>, cx: isize, cy: isize) -> [f32; 4] {
+        let mut acc = f64x4::zero_t(token);
+        let mut tap = 0;
+        for &(oy, count) in &self.rows[..self.row_count] {
+            let row = clamped_row(src, cy + isize::from(oy));
+            let end = tap + usize::from(count);
+            for (&dx, &w) in self.x_offsets[tap..end].iter().zip(&self.weights[tap..end]) {
+                let x = (cx + isize::from(dx)).clamp(0, src.width as isize - 1) as usize;
+                acc += f64x4::from_array_t(token, row[x].map(f64::from)) * f64x4::splat_t(token, w);
+            }
+            tap = end;
+        }
+        (acc / f64x4::splat_t(token, self.total))
+            .to_array()
+            .map(|v| v as f32)
+    }
 }
 
 impl Ewa {
