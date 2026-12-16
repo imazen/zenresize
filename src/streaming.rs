@@ -323,6 +323,8 @@ pub struct StreamingResize<B: Background = NoBackground> {
 
     // === f32 path fields (empty when i16 path is active) ===
     h_weights: Option<F32WeightTable>,
+    #[cfg(all(target_arch = "x86_64", feature = "avx512"))]
+    rgb_downscale: Option<simd::RgbDownscale>,
     /// V-weights always allocated (used for scheduling even in i16 mode).
     v_weights: F32WeightTable,
     channels: usize,
@@ -832,6 +834,13 @@ impl<B: Background> StreamingResize<B> {
         match path {
             StreamingPath::F32 => {
                 let h_weights = F32WeightTable::new(resize_in_w, config.out_width, &filter);
+                #[cfg(all(target_arch = "x86_64", feature = "avx512"))]
+                let rgb_downscale =
+                    if channels == 3 && config.output_sample_type() == SampleType::U8 {
+                        simd::RgbDownscale::new(&h_weights, resize_in_w as usize)
+                    } else {
+                        None
+                    };
                 let h_padding = h_weights.max_taps * channels;
                 let v_cache_row_len = (in_row_len + h_padding).next_multiple_of(RGB_F16_ROW_ALIGN);
 
@@ -843,6 +852,8 @@ impl<B: Background> StreamingResize<B> {
                     config,
                     path,
                     h_weights: Some(h_weights),
+                    #[cfg(all(target_arch = "x86_64", feature = "avx512"))]
+                    rgb_downscale,
                     v_weights,
                     channels,
                     needs_premul,
@@ -912,6 +923,8 @@ impl<B: Background> StreamingResize<B> {
                     config,
                     path,
                     h_weights: None,
+                    #[cfg(all(target_arch = "x86_64", feature = "avx512"))]
+                    rgb_downscale: None,
                     v_weights,
                     channels,
                     needs_premul,
@@ -987,6 +1000,8 @@ impl<B: Background> StreamingResize<B> {
                     config,
                     path,
                     h_weights: None,
+                    #[cfg(all(target_arch = "x86_64", feature = "avx512"))]
+                    rgb_downscale: None,
                     v_weights,
                     channels,
                     needs_premul,
@@ -1255,7 +1270,9 @@ impl<B: Background> StreamingResize<B> {
                 let i16_h_weights = self.i16_h_weights.as_ref().unwrap();
                 let out_row_len = self.config.out_width as usize * self.channels;
 
-                let src = if self.needs_premul {
+                // Premultiply by 255 is an exact identity for the u8 kernel.
+                // Check only the active pixels, excluding row padding and crop margins.
+                let src = if self.needs_premul && !simd::rgba8_is_opaque(pixel_data) {
                     simd::premultiply_u8_row(pixel_data, &mut self.temp_v_output_u8[..pixel_len]);
                     &self.temp_v_output_u8[..]
                 } else {
@@ -2573,6 +2590,18 @@ impl<B: Background> StreamingResize<B> {
                 h_weights,
                 self.channels,
             );
+            self.output_rows_produced += 1;
+            return;
+        }
+        #[cfg(all(target_arch = "x86_64", feature = "avx512"))]
+        if let Some(plan) = &self.rgb_downscale
+            && plan.filter(
+                &self.temp_v_output,
+                &mut self.temp_input_f32,
+                &mut self.temp_output_f32[..out_row_len],
+                h_weights,
+            )
+        {
             self.output_rows_produced += 1;
             return;
         }
