@@ -6,8 +6,8 @@ use alloc::vec::Vec;
 use archmage::prelude::*;
 use how_far::Stop;
 use magetypes::simd::{
-    backends::{F32x4Backend, F64x4Backend},
-    generic::{f32x4, f64x4},
+    backends::{F32x4Backend, F32x8Backend, F64x4Backend},
+    generic::{F32x8FromHalves, f32x4, f32x8, f64x4},
 };
 use whereat::{At, at};
 
@@ -67,13 +67,19 @@ fn render_row(
     phases: &mut EwaPhases,
     stop: &dyn Stop,
 ) -> Result<(), At<ConvertResizeError>> {
-    let RowSources {
-        linear: src,
-        sigmoid,
-    } = sources;
+    let src = sources.linear;
     let ellipse_row = sampling.ewa.and_then(|ewa| EwaRow::new(&ewa, &src, y));
-    let mut mitchell = matches!(sampling.filter, NonSeparableFilter::LoHalo)
-        .then(|| MitchellRow::new(&sigmoid, y as f32));
+    if sampling.filter == NonSeparableFilter::LoHalo {
+        return render_lohalo(
+            token,
+            sampling,
+            sources,
+            y,
+            output,
+            (phases, ellipse_row),
+            stop,
+        );
+    }
     let mut nohalo = FineWindow::new(token);
     let reuse_fine = sampling.scale_x < 2.0;
     for (tile, dest) in output.chunks_mut(32).enumerate() {
@@ -81,20 +87,14 @@ fn render_row(
         for (col, out) in dest.iter_mut().enumerate() {
             let ox = tile * 32 + col;
             let x = (ox as f64 + 0.5) * sampling.scale_x - 0.5;
-            let up = match sampling.filter {
-                NonSeparableFilter::NoHalo => nohalo_lbb(
-                    token,
-                    &src,
-                    x as f32,
-                    y as f32,
-                    sampling.bounded_srgb,
-                    reuse_fine.then_some(&mut nohalo),
-                ),
-                NonSeparableFilter::LoHalo => {
-                    let pixel = mitchell.as_mut().unwrap().sample(token, x as f32);
-                    sampling.sigmoid.forward_rgba(token, pixel)
-                }
-            };
+            let up = nohalo_lbb(
+                token,
+                &src,
+                x as f32,
+                y as f32,
+                sampling.bounded_srgb,
+                reuse_fine.then_some(&mut nohalo),
+            );
             *out = if let Some(ewa) = sampling.ewa {
                 let avg = if let Some(row) = ellipse_row.as_ref().filter(|_| x >= 0.0) {
                     phases.average(token, &ewa, row, x)
@@ -105,6 +105,61 @@ fn render_row(
             } else {
                 up
             };
+        }
+    }
+    Ok(())
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), inline(always))]
+fn render_lohalo<T: F32x8Backend + F32x8FromHalves + F64x4Backend>(
+    token: T,
+    sampling: &Sampling,
+    sources: RowSources<'_>,
+    y: f64,
+    output: &mut [[f32; 4]],
+    ewa_state: (&mut EwaPhases, Option<EwaRow<'_>>),
+    stop: &dyn Stop,
+) -> Result<(), At<ConvertResizeError>> {
+    let (phases, ellipse_row) = ewa_state;
+    let RowSources {
+        linear: src,
+        sigmoid,
+    } = sources;
+    let mut mitchell = MitchellRow::new(&sigmoid, y as f32);
+    let mut finish = |x, up: [f32; 4]| -> Result<[f32; 4], At<ConvertResizeError>> {
+        if let Some(ewa) = sampling.ewa {
+            let avg = if let Some(row) = ellipse_row.as_ref().filter(|_| x >= 0.0) {
+                phases.average(token, &ewa, row, x)
+            } else {
+                ewa.average(token, &src, x, y, stop)?
+            };
+            Ok(core::array::from_fn(|c| {
+                ewa.theta * up[c] + (1.0 - ewa.theta) * avg[c]
+            }))
+        } else {
+            Ok(up)
+        }
+    };
+    for (tile, dest) in output.chunks_mut(32).enumerate() {
+        check_stop(stop)?;
+        let x_at = |i| ((tile * 32 + i) as f64 + 0.5) * sampling.scale_x - 0.5;
+        let (pairs, tail) = dest.as_chunks_mut::<2>();
+        let width = pairs.len() * 2;
+        for (i, pair) in pairs.iter_mut().enumerate() {
+            let x = [x_at(2 * i), x_at(2 * i + 1)];
+            let pixels = mitchell.sample_pair(token, x.map(|v| v as f32));
+            let [left, right] = sampling.sigmoid.forward_pair(token, pixels);
+            pair[0] = finish(x[0], left)?;
+            pair[1] = finish(x[1], right)?;
+        }
+        if let Some(pixel) = tail.first_mut() {
+            let x = x_at(width);
+            *pixel = finish(
+                x,
+                sampling
+                    .sigmoid
+                    .forward_rgba(token, mitchell.sample(token, x as f32)),
+            )?;
         }
     }
     Ok(())
@@ -677,6 +732,33 @@ impl Sigmoid {
         [r, g, b, a]
     }
 
+    #[cfg_attr(not(target_arch = "wasm32"), inline(always))]
+    fn forward_pair<T: F32x8Backend + F32x8FromHalves>(
+        &self,
+        token: T,
+        q: f32x8<T>,
+    ) -> [[f32; 4]; 2] {
+        let lanes = q.to_array();
+        if lanes.iter().any(|v| !v.is_finite()) {
+            return [
+                self.forward_rgba(token, q.low().to_array()),
+                self.forward_rgba(token, q.high().to_array()),
+            ];
+        }
+        let v = |n| f32x8::splat_t(token, n);
+        let bounded = q.max(v(0.0)).min(v(1.0));
+        let tanh = super::sigmoid::tanh_pair(token, v(0.5 * LOHALO_CONTRAST) * (bounded - v(0.5)));
+        let result = v(0.5) + v(0.5) * tanh / v(self.limit);
+        let result = f32x8::blend(q.simd_lt(v(0.0)), q * v(self.edge_slope), result);
+        let result = f32x8::blend(
+            q.simd_gt(v(1.0)),
+            v(1.0) + (q - v(1.0)) * v(self.edge_slope),
+            result,
+        );
+        let [r, g, b, _, rr, gg, bb, _] = result.to_array();
+        [[r, g, b, lanes[3]], [rr, gg, bb, lanes[7]]]
+    }
+
     pub(super) fn inverse(&self, p: f32) -> f32 {
         if p < 0.0 {
             p / self.edge_slope
@@ -764,7 +846,7 @@ impl<'a> MitchellRow<'a> {
 
     #[cfg_attr(not(target_arch = "wasm32"), inline(always))]
     #[cfg_attr(target_arch = "wasm32", inline)]
-    fn sample<T: F32x4Backend>(&mut self, token: T, x: f32) -> [f32; 4] {
+    fn stencil(&mut self, x: f32) -> ([usize; 4], [[f32; 4]; 4]) {
         let x0 = floor_index(x) as f32;
         let fraction = x - x0;
         let key = fraction.to_bits();
@@ -782,6 +864,38 @@ impl<'a> MitchellRow<'a> {
         let width = self.rows[0].len() as isize;
         let columns: [usize; 4] =
             core::array::from_fn(|i| (x0 as isize - 1 + i as isize).clamp(0, width - 1) as usize);
+        (columns, xy)
+    }
+
+    #[cfg_attr(not(target_arch = "wasm32"), inline(always))]
+    fn sample_pair<T: F32x8Backend + F32x8FromHalves>(
+        &mut self,
+        token: T,
+        x: [f32; 2],
+    ) -> f32x8<T> {
+        let [(left, lw), (right, rw)] = x.map(|v| self.stencil(v));
+        let mut acc = f32x8::zero_t(token);
+        for (j, row) in self.rows.iter().enumerate() {
+            for i in 0..4 {
+                let pixels = f32x8::from_halves_t(
+                    token,
+                    f32x4::from_array_t(token, row[left[i]]),
+                    f32x4::from_array_t(token, row[right[i]]),
+                );
+                let weights = f32x8::from_halves_t(
+                    token,
+                    f32x4::splat_t(token, lw[j][i]),
+                    f32x4::splat_t(token, rw[j][i]),
+                );
+                acc += pixels * weights;
+            }
+        }
+        acc
+    }
+
+    #[cfg_attr(not(target_arch = "wasm32"), inline(always))]
+    fn sample<T: F32x4Backend>(&mut self, token: T, x: f32) -> [f32; 4] {
+        let (columns, xy) = self.stencil(x);
         let mut acc = f32x4::zero_t(token);
         for (row, weights) in self.rows.iter().zip(xy) {
             for (&col, weight) in columns.iter().zip(weights) {
