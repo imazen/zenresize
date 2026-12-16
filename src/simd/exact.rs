@@ -19,7 +19,7 @@ pub(crate) fn filter_h(
     channels: usize,
 ) {
     if channels != 4 {
-        return super::scalar::filter_h_row_f32_scalar(
+        return super::scalar::filter_h_row_f32_scalar_t(
             ScalarToken,
             input,
             output,

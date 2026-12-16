@@ -106,8 +106,8 @@ mod tests {
         let mut expected = [0; 263];
         let mut float = [0.0; 263];
         let mut actual = [0; 263];
-        scalar::u8_to_f32_row_scalar(ScalarToken, &bytes, &mut float);
-        scalar::f32_to_f16_row_scalar(ScalarToken, &float, &mut expected);
+        scalar::u8_to_f32_row_scalar_t(ScalarToken, &bytes, &mut float);
+        scalar::f32_to_f16_row_scalar_t(ScalarToken, &float, &mut expected);
         u8_to_f16(&bytes, &mut actual);
         assert_eq!(actual, expected);
     }
@@ -135,14 +135,14 @@ mod tests {
                     let len = out_width as usize * 3;
                     let mut expected = vec![42.0; len + 3];
                     let mut expected_half = vec![42; len + 3];
-                    scalar::filter_h_row_f32_scalar(
+                    scalar::filter_h_row_f32_scalar_t(
                         ScalarToken,
                         &src[..src_len],
                         &mut expected,
                         &weights,
                         3,
                     );
-                    scalar::filter_h_row_f32_to_f16_scalar(
+                    scalar::filter_h_row_f32_to_f16_scalar_t(
                         ScalarToken,
                         &src[..src_len],
                         &mut expected_half,

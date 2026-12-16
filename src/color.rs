@@ -5,14 +5,14 @@
 
 /// Convert a row of sRGB u8 pixels to linear f32.
 ///
-/// Dispatches through archmage `incant!` for token-based SIMD dispatch.
+/// Dispatches through archmage `attuned!` for token-based SIMD dispatch.
 pub fn srgb_u8_to_linear_f32(input: &[u8], output: &mut [f32], channels: usize, has_alpha: bool) {
     crate::simd::srgb_u8_to_linear_f32(input, output, channels, has_alpha);
 }
 
 /// Convert a row of linear f32 pixels to sRGB u8.
 ///
-/// Dispatches through archmage `incant!` for token-based SIMD dispatch.
+/// Dispatches through archmage `attuned!` for token-based SIMD dispatch.
 pub fn linear_f32_to_srgb_u8(input: &[f32], output: &mut [u8], channels: usize, has_alpha: bool) {
     crate::simd::linear_f32_to_srgb_u8(input, output, channels, has_alpha);
 }
