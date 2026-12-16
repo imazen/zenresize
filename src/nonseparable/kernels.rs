@@ -194,6 +194,81 @@ fn nohalo_fine<T: F32x4Backend>(token: T, src: &Rows<'_>, p: isize, q: isize) ->
     }
 }
 
+/// Subdivide one complete fine row at the exact 2× geometry. Adjacent
+/// source columns share their limited slopes and their clamped row loads.
+#[cfg_attr(not(target_arch = "wasm32"), inline(always))]
+fn subdivide_row<T: F32x4Backend>(
+    token: T,
+    src: &Rows<'_>,
+    q: isize,
+    output: &mut [[f32; 4]],
+    stop: &dyn Stop,
+) -> Result<(), At<ConvertResizeError>> {
+    let y = q.div_euclid(2);
+    let half = f32x4::splat_t(token, 0.5);
+    let quarter = f32x4::splat_t(token, 0.25);
+    if q.rem_euclid(2) == 0 {
+        let row = clamped_row(src, y);
+        let read = |x: isize| {
+            let i = x.clamp(0, row.len() as isize - 1) as usize;
+            f32x4::from_array_t(token, row[i])
+        };
+        let (mut left, mut right) = (read(-1), read(0));
+        let mut slope = minmod(token, right - left, left - left);
+        for (tile, block) in output.chunks_mut(32).enumerate() {
+            check_stop(stop)?;
+            for (i, pair) in block.chunks_mut(2).enumerate() {
+                let next = read((tile * 16 + i + 1) as isize);
+                let right_slope = minmod(token, next - right, right - left);
+                pair[0] = left.to_array();
+                if let Some(midpoint) = pair.get_mut(1) {
+                    *midpoint =
+                        (half * (left + right) + quarter * (slope - right_slope)).to_array();
+                }
+                (left, right, slope) = (right, next, right_slope);
+            }
+        }
+        return Ok(());
+    }
+
+    let rows: [&[[f32; 4]]; 4] = core::array::from_fn(|r| clamped_row(src, y - 1 + r as isize));
+    let read = |x: isize| {
+        let i = x.clamp(0, src.width as isize - 1) as usize;
+        rows.map(|row| f32x4::from_array_t(token, row[i]))
+    };
+    let slopes = |l: [f32x4<T>; 4], c: [f32x4<T>; 4], r: [f32x4<T>; 4]| {
+        [
+            minmod(token, r[1] - c[1], c[1] - l[1]),
+            minmod(token, r[2] - c[2], c[2] - l[2]),
+            minmod(token, c[2] - c[1], c[1] - c[0]),
+            minmod(token, c[3] - c[2], c[2] - c[1]),
+        ]
+    };
+    let eighth = f32x4::splat_t(token, 0.125);
+    let (mut left, mut right) = (read(-1), read(0));
+    let mut slope = slopes(left, left, right);
+    for (tile, block) in output.chunks_mut(32).enumerate() {
+        check_stop(stop)?;
+        for (i, pair) in block.chunks_mut(2).enumerate() {
+            let next = read((tile * 16 + i + 1) as isize);
+            let right_slope = slopes(left, right, next);
+            let [_, a, c, _] = left;
+            let [_, b, d, _] = right;
+            let [ax, cx, ay, cy] = slope;
+            let [bx, dx, by, dy] = right_slope;
+            pair[0] = (half * (a + c) + quarter * (ay - cy)).to_array();
+            if let Some(midpoint) = pair.get_mut(1) {
+                *midpoint = (quarter * (a + b + c + d)
+                    + eighth * (ax - bx + cx - dx)
+                    + eighth * (ay + by - cy - dy))
+                    .to_array();
+            }
+            (left, right, slope) = (right, next, right_slope);
+        }
+    }
+    Ok(())
+}
+
 /// LBB value, x/y derivatives and cross derivative at the centre of a 3×3
 /// block `n[row][col]` (unit spacing), limited so the bicubic stays between
 /// the block's min `m` and max `M` (Racette 2012, §12.4.2).
@@ -341,6 +416,9 @@ impl NoHaloGrid {
         let y0 = libm::floorf(fy);
         let u = fy - y0;
         let y0 = y0 as isize;
+        // Exact quarter-pixel coordinates give a fine row starting at -2
+        // and the same horizontal Hermite phase for all output pixels.
+        let doubled = sampling.scale_x == 0.5 && output.len() <= 1 << 23;
         let fine_width = self.columns + 2;
         for row in y0 - 1..=y0 + 2 {
             let slot = row.rem_euclid(4) as usize;
@@ -348,11 +426,15 @@ impl NoHaloGrid {
                 continue;
             }
             let line = &mut self.fine[slot * fine_width..][..fine_width];
-            for (tile, block) in line.chunks_mut(32).enumerate() {
-                check_stop(stop)?;
-                let x = self.first - 1 + (tile * 32) as isize;
-                for (i, pixel) in block.iter_mut().enumerate() {
-                    *pixel = nohalo_fine(token, src, x + i as isize, row).to_array();
+            if doubled {
+                subdivide_row(token, src, row, line, stop)?;
+            } else {
+                for (tile, block) in line.chunks_mut(32).enumerate() {
+                    check_stop(stop)?;
+                    let x = self.first - 1 + (tile * 32) as isize;
+                    for (i, pixel) in block.iter_mut().enumerate() {
+                        *pixel = nohalo_fine(token, src, x + i as isize, row).to_array();
+                    }
                 }
             }
             self.fine_tags[slot] = Some(row);
@@ -385,9 +467,6 @@ impl NoHaloGrid {
         let top = (y0.rem_euclid(2) as usize) * self.columns;
         let bottom = self.columns - top;
         let hy = hermite(u);
-        // At 2×, all sample x coordinates have fine-grid fraction 1/2.
-        // Restrict the shortcut to widths where f32 represents each quarter pixel.
-        let doubled = sampling.scale_x == 0.5 && output.len() <= 1 << 23;
         let half = hermite(0.5);
         for (tile, dest) in output.chunks_mut(32).enumerate() {
             check_stop(stop)?;
