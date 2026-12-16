@@ -345,7 +345,7 @@ fn subdivide_row<T: F32x4Backend>(
 /// centred differences inside the block, and `≤ 3·min(z - m, M - z)` after
 /// the clamp.
 macro_rules! lbb_corner {
-    ($name:ident, $vec:ident, $backend:ident) => {
+    ($name:ident, $vec:ident, $backend:ident, $min:ident, $max:ident, $finite:literal) => {
         #[inline(always)]
         fn $name<T: $backend>(token: T, n: [[$vec<T>; 3]; 3]) -> [$vec<T>; 4] {
             let z = n[1][1];
@@ -353,8 +353,8 @@ macro_rules! lbb_corner {
             let mut big_m = z;
             for row in n {
                 for v in row {
-                    m = m.min(v);
-                    big_m = big_m.max(v);
+                    m = m.$min(v);
+                    big_m = big_m.$max(v);
                 }
             }
             let half = $vec::splat_t(token, 0.5);
@@ -363,26 +363,39 @@ macro_rules! lbb_corner {
             let nine = $vec::splat_t(token, 9.0);
             let lo = z - m;
             let hi = big_m - z;
-            let d3 = three * lo.min(hi);
+            let d3 = three * lo.$min(hi);
             let neg = -d3;
             let limit = |slope: $vec<T>| {
-                // Match f32::clamp, including unordered slopes after overflow.
-                let slope = $vec::blend(slope.simd_lt(neg), neg, slope);
-                $vec::blend(slope.simd_gt(d3), d3, slope)
+                if $finite {
+                    slope.max_fast(neg).min_fast(d3)
+                } else {
+                    // Match f32::clamp, including unordered slopes after overflow.
+                    let slope = $vec::blend(slope.simd_lt(neg), neg, slope);
+                    $vec::blend(slope.simd_gt(d3), d3, slope)
+                }
             };
             let dx = limit(half * (n[1][2] - n[1][0]));
             let dy = limit(half * (n[2][1] - n[0][1]));
             let dxy = quarter * (n[2][2] - n[0][2] - n[2][0] + n[0][0]);
             let sum = three * (dx + dy).abs();
             let diff = three * (dx - dy).abs();
-            let lower = (sum - nine * lo).max(diff - nine * hi);
-            let upper = (nine * lo - diff).min(nine * hi - sum);
-            [z, dx, dy, dxy.max(lower).min(upper)]
+            let lower = (sum - nine * lo).$max(diff - nine * hi);
+            let upper = (nine * lo - diff).$min(nine * hi - sum);
+            [z, dx, dy, dxy.$max(lower).$min(upper)]
         }
     };
 }
-lbb_corner!(lbb_corner, f32x4, F32x4Backend);
-lbb_corner!(lbb_corner_pair, f32x8, F32x8Backend);
+lbb_corner!(lbb_corner, f32x4, F32x4Backend, min, max, false);
+// The paired path receives bounded RGBA8 input and all stencil arithmetic
+// stays finite. Use the native extrema there.
+lbb_corner!(
+    lbb_corner_pair,
+    f32x8,
+    F32x8Backend,
+    min_fast,
+    max_fast,
+    true
+);
 
 /// Cubic Hermite basis at t: (value at 0, slope at 0, value at 1, slope at 1).
 #[inline]
