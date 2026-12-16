@@ -377,3 +377,32 @@ fn bulk_display_p3_conversion_keeps_the_scalar_witness() {
 
 #[path = "convert/gray_alpha.rs"]
 mod gray_alpha;
+
+#[cfg(target_arch = "wasm32")]
+#[test]
+fn wasm_cache_budget_follows_the_selected_pipeline() {
+    let config = || {
+        ResizeConfig::builder(1920, 1080, 960, 540)
+            .format(PixelFormat::RGBA8_SRGB)
+            .filter(Filter::Lanczos)
+    };
+    let q14 = config().srgb().build();
+    let linear = config().linear().build();
+    let limits = ConvertResizeLimits::new(4_000_000, 64 << 20, 1_000_000_000);
+    let q14_bytes = ConvertedResize::try_new(&q14, limits)
+        .unwrap()
+        .estimated_working_bytes();
+    let linear_bytes = ConvertedResize::try_new(&linear, limits)
+        .unwrap()
+        .estimated_working_bytes();
+    assert!(linear_bytes > q14_bytes);
+    let q14_budget = ConvertResizeLimits::new(4_000_000, q14_bytes, 1_000_000_000);
+    assert!(ConvertedResize::try_new(&q14, q14_budget).is_ok());
+    assert!(matches!(
+        ConvertedResize::try_new(&linear, q14_budget)
+            .err()
+            .unwrap()
+            .error(),
+        ConvertResizeError::Limit
+    ));
+}

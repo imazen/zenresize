@@ -1,14 +1,17 @@
 //! Separate multiply and add for converted RGBA rows before integer encoding.
 
 use archmage::prelude::*;
-use magetypes::{numerics::HalfConvert, simd::generic::f32x4};
+#[cfg(not(target_arch = "wasm32"))]
+use magetypes::numerics::HalfConvert;
+use magetypes::simd::generic::f32x4;
 
 use crate::weights::F32WeightTable;
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn filter_v(rows: &[&[u16]], output: &mut [f32], weights: &[f32]) {
     attuned!(
         vertical(rows, output, weights),
-        [_v4(cfg(avx512)), _v3, _neon, _wasm128, _scalar]
+        [_v4(cfg(avx512)), _v3, _neon, _scalar]
     );
 }
 
@@ -33,6 +36,7 @@ pub(crate) fn filter_h(
     );
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[attune(_*_t, +v4(cfg(avx512)))]
 fn vertical(token: Token, rows: &[&[u16]], output: &mut [f32], weights: &[f32]) {
     const HALF: u32 = HalfConvert::new().all_floats().normalize().bits();
