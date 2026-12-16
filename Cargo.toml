@@ -34,7 +34,7 @@ magetypes = { version = "0.9.33", default-features = false }
 linear-srgb = { version = "0.7.1", default-features = false, features = ["transfer"] }
 safe_unaligned_simd = "0.2.5"
 zenpixels = { version = ">=0.6.0, <0.7.0", default-features = false }
-zenpixels-convert = { version = "0.6.2", default-features = false, features = ["hdr-transfers"], optional = true }
+zenpixels-convert = { version = "0.6.2", default-features = false, features = ["hdr-transfers", "precise-portable"], optional = true }
 bytemuck = { version = "1", default-features = false, features = ["extern_crate_alloc"], optional = true }
 how-far = { version = "0.1.0", default-features = false, optional = true }
 imgref = "1.12"

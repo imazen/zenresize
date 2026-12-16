@@ -102,7 +102,7 @@ pub struct ConvertedResize {
 impl ConvertedResize {
     /// Prepare the resizer, its conversion routes and its bounded scratch.
     ///
-    /// The views supply byte strides at execution. Cropping and axis-specific
+    /// The views supply byte strides at execution. Cropping and filter
     /// filters come from the config. Padding and full-frame post filters are
     /// unavailable on the converted streaming path.
     ///
@@ -241,7 +241,7 @@ impl ConvertedResize {
             check_stop(stop)?;
             let dst = output.row_mut(*y);
             if let Some(edges) = &self.edges {
-                let Some(row) = self.stream.next_output_row_premul_linear_f32() else {
+                let Some(row) = self.stream.next_output_row_premul_linear_exact() else {
                     break;
                 };
                 convert_strips(
@@ -344,7 +344,7 @@ fn estimate(
     }
     // Coefficient build temporaries, padded/expanded tables and row handles.
     let tables = (dw * ht + dh * vt) * 64 + (dw + dh) * 64;
-    let row_samples = sw.max(dw) * 4 + 128;
+    let row_samples = sw.max(dw) * 4 + ht * 4 + 128;
     let cache = (vt + 2) * (2 * row_samples + 64);
     // Input and output staging plus scratch for streaming and conversion.
     let scratch = row_samples * 80 + 16 * 1024;

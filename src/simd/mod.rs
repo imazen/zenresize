@@ -7,6 +7,8 @@
 //! - Fallback: Scalar
 #![allow(clippy::too_many_arguments)]
 
+#[cfg(feature = "convert")]
+pub(crate) mod exact;
 mod output;
 pub(crate) use output::encode_i16_output;
 
