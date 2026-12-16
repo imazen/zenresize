@@ -47,20 +47,22 @@ fn render_row(
     } = sources;
     let mut mitchell = matches!(sampling.filter, NonSeparableFilter::LoHalo)
         .then(|| MitchellRow::new(&sigmoid, y as f32));
-    let nohalo = matches!(sampling.filter, NonSeparableFilter::NoHalo)
-        .then(|| NoHaloRow::new(&src, y as f32));
+    let mut nohalo = FineWindow::new(token);
+    let reuse_fine = sampling.scale_x < 2.0;
     for (tile, dest) in output.chunks_mut(32).enumerate() {
         check_stop(stop)?;
         for (col, out) in dest.iter_mut().enumerate() {
             let ox = tile * 32 + col;
             let x = (ox as f64 + 0.5) * sampling.scale_x - 0.5;
             let up = match sampling.filter {
-                NonSeparableFilter::NoHalo => {
-                    nohalo
-                        .as_ref()
-                        .unwrap()
-                        .sample(token, &src, x as f32, sampling.bounded_srgb)
-                }
+                NonSeparableFilter::NoHalo => nohalo_lbb(
+                    token,
+                    &src,
+                    x as f32,
+                    y as f32,
+                    sampling.bounded_srgb,
+                    reuse_fine.then_some(&mut nohalo),
+                ),
                 NonSeparableFilter::LoHalo => {
                     let [r, g, b, a] = mitchell.as_mut().unwrap().sample(token, x as f32);
                     [
@@ -203,9 +205,14 @@ fn lbb_corner<T: F32x4Backend>(token: T, n: [[f32x4<T>; 3]; 3]) -> [f32x4<T>; 4]
     let lo = z - m;
     let hi = big_m - z;
     let d3 = three * lo.min(hi);
-    let neg = f32x4::zero_t(token) - d3;
-    let dx = (half * (n[1][2] - n[1][0])).max(neg).min(d3);
-    let dy = (half * (n[2][1] - n[0][1])).max(neg).min(d3);
+    let neg = -d3;
+    let limit = |slope: f32x4<T>| {
+        // Match f32::clamp, including unordered slopes after overflow.
+        let slope = f32x4::blend(slope.simd_lt(neg), neg, slope);
+        f32x4::blend(slope.simd_gt(d3), d3, slope)
+    };
+    let dx = limit(half * (n[1][2] - n[1][0]));
+    let dy = limit(half * (n[2][1] - n[0][1]));
     let dxy = quarter * (n[2][2] - n[0][2] - n[2][0] + n[0][0]);
     let sum = three * (dx + dy).abs();
     let diff = three * (dx - dy).abs();
@@ -227,110 +234,71 @@ fn hermite(t: f32) -> [f32; 4] {
     ]
 }
 
-/// Clamped original rows covering the 4×4 fine-grid stencil and its slopes.
-struct NoHaloRow<'a> {
-    rows: [&'a [[f32; 4]]; 5],
-    y0: isize,
-    fraction: f32,
-    vertical: [f32; 4],
+/// Four fine-grid columns for a single output row. Neighbouring upsampled
+/// pixels reuse most columns, including the already limited source slopes.
+struct FineWindow<T: F32x4Backend> {
+    columns: [[f32x4<T>; 4]; 4],
+    end: isize,
 }
 
-impl<'a> NoHaloRow<'a> {
-    fn new(src: &Rows<'a>, y: f32) -> Self {
-        let fy = 2.0 * y;
-        let y0 = libm::floorf(fy);
-        let fraction = fy - y0;
-        let y0 = y0 as isize;
-        let top = (y0 - 1).div_euclid(2) - 1;
+impl<T: F32x4Backend> FineWindow<T> {
+    fn new(token: T) -> Self {
         Self {
-            rows: core::array::from_fn(|i| clamped_row(src, top + i as isize)),
-            y0,
-            fraction,
-            vertical: hermite(fraction),
+            columns: [[f32x4::zero_t(token); 4]; 4],
+            end: isize::MIN,
         }
     }
 
-    #[inline]
-    fn sample<T: F32x4Backend>(
-        &self,
-        token: T,
-        src: &Rows<'_>,
-        x: f32,
-        bounded_srgb: bool,
-    ) -> [f32; 4] {
-        let fx = 2.0 * x;
-        let x0 = libm::floorf(fx);
-        let t = fx - x0;
-        let x0 = x0 as isize;
-        if bounded_srgb && t == 0.0 && self.fraction == 0.0 {
-            // Only the value at this vertex has nonzero Hermite weight.
-            return (f32x4::zero_t(token) + nohalo_fine(token, src, x0, self.y0)).to_array();
+    #[inline(always)]
+    fn block(&mut self, token: T, src: &Rows<'_>, x: isize, y: isize) -> [[f32x4<T>; 4]; 4] {
+        for col in x.max(self.end)..x + 4 {
+            self.columns[col.rem_euclid(4) as usize] =
+                core::array::from_fn(|i| nohalo_fine(token, src, col, y + i as isize));
         }
-
-        let left = (x0 - 1).div_euclid(2) - 1;
-        let width = self.rows[0].len() as isize;
-        let columns: [usize; 5] =
-            core::array::from_fn(|i| (left + i as isize).clamp(0, width - 1) as usize);
-        let patch = self
-            .rows
-            .map(|row| columns.map(|col| f32x4::from_array_t(token, row[col])));
-        let sx: [[f32x4<T>; 3]; 3] = core::array::from_fn(|r| {
-            core::array::from_fn(|c| {
-                let [a, b, d] = [patch[r + 1][c], patch[r + 1][c + 1], patch[r + 1][c + 2]];
-                minmod(token, d - b, b - a)
-            })
-        });
-        let sy: [[f32x4<T>; 3]; 3] = core::array::from_fn(|r| {
-            core::array::from_fn(|c| {
-                let [a, b, d] = [patch[r][c + 1], patch[r + 1][c + 1], patch[r + 2][c + 1]];
-                minmod(token, d - b, b - a)
-            })
-        });
-        let half = f32x4::splat_t(token, 0.5);
-        let quarter = f32x4::splat_t(token, 0.25);
-        let eighth = f32x4::splat_t(token, 0.125);
-        let phase_x = (x0 - 1).rem_euclid(2) as usize;
-        let phase_y = (self.y0 - 1).rem_euclid(2) as usize;
-        let mut f = [[f32x4::zero_t(token); 4]; 4];
-        for (r, row) in f.iter_mut().enumerate() {
-            let ry = r + phase_y;
-            let j = ry / 2;
-            for (c, val) in row.iter_mut().enumerate() {
-                let rx = c + phase_x;
-                let i = rx / 2;
-                let a = patch[j + 1][i + 1];
-                *val = match (rx % 2, ry % 2) {
-                    (0, 0) => a,
-                    (1, 0) => {
-                        half * (a + patch[j + 1][i + 2]) + quarter * (sx[j][i] - sx[j][i + 1])
-                    }
-                    (0, 1) => {
-                        half * (a + patch[j + 2][i + 1]) + quarter * (sy[j][i] - sy[j + 1][i])
-                    }
-                    _ => {
-                        let [b, c, d] = [
-                            patch[j + 1][i + 2],
-                            patch[j + 2][i + 1],
-                            patch[j + 2][i + 2],
-                        ];
-                        quarter * (a + b + c + d)
-                            + eighth * (sx[j][i] - sx[j][i + 1] + sx[j + 1][i] - sx[j + 1][i + 1])
-                            + eighth * (sy[j][i] + sy[j][i + 1] - sy[j + 1][i] - sy[j + 1][i + 1])
-                    }
-                };
-            }
-        }
-        lbb_evaluate(token, &f, hermite(t), self.vertical)
+        self.end = x + 4;
+        core::array::from_fn(|r| {
+            core::array::from_fn(|c| self.columns[(x + c as isize).rem_euclid(4) as usize][r])
+        })
     }
 }
 
-#[inline]
-fn lbb_evaluate<T: F32x4Backend>(
+/// Nohalo-LBB at input position (x, y), pixel centres at integers.
+#[inline(always)]
+fn nohalo_lbb<T: F32x4Backend>(
     token: T,
-    f: &[[f32x4<T>; 4]; 4],
-    hx: [f32; 4],
-    hy: [f32; 4],
+    src: &Rows<'_>,
+    x: f32,
+    y: f32,
+    bounded_srgb: bool,
+    window: Option<&mut FineWindow<T>>,
 ) -> [f32; 4] {
+    // Fine grid coordinates: original pixel i is fine index 2i.
+    let fx = 2.0 * x;
+    let fy = 2.0 * y;
+    let x0 = libm::floorf(fx);
+    let y0 = libm::floorf(fy);
+    let (t, u) = (fx - x0, fy - y0);
+    let (x0, y0) = (x0 as isize, y0 as isize);
+
+    if bounded_srgb && t == 0.0 && u == 0.0 {
+        // At a grid vertex, the Hermite derivatives and other corners have
+        // zero weight. This shortcut is safe for the bounded byte input.
+        return (f32x4::zero_t(token) + nohalo_fine(token, src, x0, y0)).to_array();
+    }
+
+    // 4×4 fine block covering the 3×3 neighbourhoods of the 2×2 corners.
+    let f = if let Some(window) = window {
+        window.block(token, src, x0 - 1, y0 - 1)
+    } else {
+        core::array::from_fn(|r| {
+            core::array::from_fn(|c| {
+                nohalo_fine(token, src, x0 - 1 + c as isize, y0 - 1 + r as isize)
+            })
+        })
+    };
+
+    let hx = hermite(t);
+    let hy = hermite(u);
     let mut acc = f32x4::zero_t(token);
     for (cy, wy) in [(0usize, (hy[0], hy[1])), (1, (hy[2], hy[3]))] {
         for (cx, wx) in [(0usize, (hx[0], hx[1])), (1, (hx[2], hx[3]))] {
@@ -458,7 +426,7 @@ impl<'a> MitchellRow<'a> {
         }
     }
 
-    #[inline]
+    #[inline(always)]
     fn sample<T: F32x4Backend>(&mut self, token: T, x: f32) -> [f32; 4] {
         let x0 = libm::floorf(x);
         let fraction = x - x0;
@@ -550,7 +518,7 @@ impl EwaPhases {
         }
     }
 
-    #[inline]
+    #[inline(always)]
     fn average<T: F64x4Backend>(
         &mut self,
         token: T,
@@ -623,7 +591,7 @@ impl EwaPhase {
         }
     }
 
-    #[inline]
+    #[inline(always)]
     fn sample<T: F64x4Backend>(&self, token: T, src: &Rows<'_>, cx: isize, cy: isize) -> [f32; 4] {
         let mut acc = f64x4::zero_t(token);
         let mut tap = 0;
@@ -725,5 +693,22 @@ impl Ewa {
         // The nearest pixel is within 1/√2 clamped units of (x, y), where
         // both kernels are positive, so `total` is positive.
         Ok(acc.to_array().map(|v| (v / total) as f32))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::lbb_corner;
+    use archmage::ScalarToken;
+    use magetypes::simd::generic::f32x4;
+
+    #[test]
+    fn nohalo_limit_preserves_unordered_slopes_after_overflow() {
+        let token = ScalarToken::new();
+        let zero = f32x4::zero_t(token);
+        let infinity = f32x4::splat_t(token, f32::INFINITY);
+        let [_, dx, dy, _] = lbb_corner(token, [[zero; 3], [infinity, zero, infinity], [zero; 3]]);
+        assert!(dx.to_array().into_iter().all(f32::is_nan));
+        assert_eq!(dy.to_array(), [0.0; 4]);
     }
 }
