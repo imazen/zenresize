@@ -7,59 +7,69 @@
 // Permission to use, copy, modify, and distribute this software is freely
 // granted, provided that this notice is preserved.
 
-use magetypes::simd::{backends::F32x4Backend, generic::f32x4};
+use magetypes::simd::{
+    backends::{F32x4Backend, F32x8Backend},
+    generic::{f32x4, f32x8},
+};
 
-/// Valid for finite inputs in [-0.847, 0.847]. The reduced expm1 exponent
-/// can only be -1, 0, 1 or 2, including the negative low-magnitude arm.
-#[cfg_attr(not(target_arch = "wasm32"), inline(always))]
-pub(super) fn tanh_small<T: F32x4Backend>(token: T, x: f32x4<T>) -> f32x4<T> {
-    let consts = |v| f32x4::splat_t(token, v);
-    let magnitude = x.abs();
-    let small = magnitude.simd_le(consts(f32::from_bits(0x3e82c578)));
-    let large = magnitude.simd_gt(consts(f32::from_bits(0x3f0c9f54)));
-    let arg = magnitude * f32x4::blend(small, consts(-2.0), consts(2.0));
-    let t = expm1_small(token, arg);
-    let numerator = f32x4::blend(large, consts(2.0), f32x4::blend(small, -t, t));
-    let quotient = numerator / (t + consts(2.0));
-    let tt = f32x4::blend(large, consts(1.0) - quotient, quotient);
-    let tt = f32x4::blend(x.simd_lt(consts(0.0)), -tt, tt);
-    f32x4::blend(magnitude.simd_lt(consts(f32::MIN_POSITIVE)), x, tt)
+macro_rules! sigmoid_math {
+    ($tanh:ident, $expm1:ident, $vec:ident, $backend:ident) => {
+        /// Valid for finite inputs in [-0.847, 0.847]. The reduced expm1 exponent
+        /// can only be -1, 0, 1 or 2, including the negative low-magnitude arm.
+        #[cfg_attr(not(target_arch = "wasm32"), inline(always))]
+        pub(super) fn $tanh<T: $backend>(token: T, x: $vec<T>) -> $vec<T> {
+            let consts = |v| $vec::splat_t(token, v);
+            let magnitude = x.abs();
+            let small = magnitude.simd_le(consts(f32::from_bits(0x3e82c578)));
+            let large = magnitude.simd_gt(consts(f32::from_bits(0x3f0c9f54)));
+            let arg = magnitude * $vec::blend(small, consts(-2.0), consts(2.0));
+            let t = $expm1(token, arg);
+            let numerator = $vec::blend(large, consts(2.0), $vec::blend(small, -t, t));
+            let quotient = numerator / (t + consts(2.0));
+            let tt = $vec::blend(large, consts(1.0) - quotient, quotient);
+            let tt = $vec::blend(x.simd_lt(consts(0.0)), -tt, tt);
+            $vec::blend(magnitude.simd_lt(consts(f32::MIN_POSITIVE)), x, tt)
+        }
+
+        #[inline(always)]
+        fn $expm1<T: $backend>(token: T, arg: $vec<T>) -> $vec<T> {
+            let v = |n| $vec::splat_t(token, n);
+            let magnitude = arg.abs();
+            let reduce = magnitude.simd_gt(v(f32::from_bits(0x3eb17218)));
+            let twice = magnitude.simd_ge(v(f32::from_bits(0x3f851592)));
+            let negative = arg.simd_lt(v(0.0));
+            let exponent = $vec::blend(negative, v(-1.0), $vec::blend(twice, v(2.0), v(1.0)));
+            let hi = arg - exponent * v(f32::from_bits(0x3f317180));
+            let lo = exponent * v(f32::from_bits(0x3717f7d1));
+            let x = $vec::blend(reduce, hi - lo, arg);
+            let c = (hi - x) - lo;
+            let half_x = v(0.5) * x;
+            let half_x2 = x * half_x;
+            let r1 = v(1.0) + half_x2 * (v(-3.333_321_2e-2) + half_x2 * v(1.580_717e-3));
+            let t = v(3.0) - r1 * half_x;
+            let e = half_x2 * ((r1 - t) / (v(6.0) - x * t));
+            let unscaled = x - (x * e - half_x2);
+            let e = (x * (e - c) - c) - half_x2;
+            let delta = x - e;
+            let positive = $vec::blend(
+                x.simd_lt(v(-0.25)),
+                v(-2.0) * (e - (x + v(0.5))),
+                v(1.0) + v(2.0) * delta,
+            );
+            let positive = $vec::blend(twice, (delta + v(0.75)) * v(4.0), positive);
+            let scaled = $vec::blend(negative, v(0.5) * delta - v(0.5), positive);
+            let result = $vec::blend(reduce, scaled, unscaled);
+            $vec::blend(
+                magnitude.simd_lt(v(f32::from_bits(0x33000000))),
+                arg,
+                result,
+            )
+        }
+    };
 }
 
-#[inline(always)]
-fn expm1_small<T: F32x4Backend>(token: T, arg: f32x4<T>) -> f32x4<T> {
-    let v = |n| f32x4::splat_t(token, n);
-    let magnitude = arg.abs();
-    let reduce = magnitude.simd_gt(v(f32::from_bits(0x3eb17218)));
-    let twice = magnitude.simd_ge(v(f32::from_bits(0x3f851592)));
-    let negative = arg.simd_lt(v(0.0));
-    let exponent = f32x4::blend(negative, v(-1.0), f32x4::blend(twice, v(2.0), v(1.0)));
-    let hi = arg - exponent * v(f32::from_bits(0x3f317180));
-    let lo = exponent * v(f32::from_bits(0x3717f7d1));
-    let x = f32x4::blend(reduce, hi - lo, arg);
-    let c = (hi - x) - lo;
-    let half_x = v(0.5) * x;
-    let half_x2 = x * half_x;
-    let r1 = v(1.0) + half_x2 * (v(-3.333_321_2e-2) + half_x2 * v(1.580_717e-3));
-    let t = v(3.0) - r1 * half_x;
-    let e = half_x2 * ((r1 - t) / (v(6.0) - x * t));
-    let unscaled = x - (x * e - half_x2);
-    let e = (x * (e - c) - c) - half_x2;
-    let delta = x - e;
-    let positive = f32x4::blend(
-        x.simd_lt(v(-0.25)),
-        v(-2.0) * (e - (x + v(0.5))),
-        v(1.0) + v(2.0) * delta,
-    );
-    let positive = f32x4::blend(twice, (delta + v(0.75)) * v(4.0), positive);
-    let scaled = f32x4::blend(negative, v(0.5) * delta - v(0.5), positive);
-    let result = f32x4::blend(reduce, scaled, unscaled);
-    f32x4::blend(
-        magnitude.simd_lt(v(f32::from_bits(0x33000000))),
-        arg,
-        result,
-    )
-}
+sigmoid_math!(tanh_small, expm1_small, f32x4, F32x4Backend);
+sigmoid_math!(tanh_pair, expm1_pair, f32x8, F32x8Backend);
 
 #[cfg(test)]
 mod tests {

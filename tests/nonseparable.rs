@@ -218,38 +218,130 @@ fn two_channel_transparent_input_discards_hidden_gray() {
 
 #[test]
 fn nohalo_shared_grid_respects_budget_and_retry() {
-    let (iw, ih, ow, oh) = (37, 19, 77, 43);
-    let format = PixelFormat::RGBA8_SRGB;
-    let cfg = ResizeConfig::builder(iw, ih, ow, oh)
-        .format(format.clone())
-        .build();
-    let mut cached = NonSeparableResize::try_new(&cfg, NonSeparableFilter::NoHalo, LIMITS).unwrap();
-    let tight =
-        ConvertResizeLimits::new(2_000_000, cached.estimated_working_bytes() - 1, 100_000_000);
-    let mut streamed =
-        NonSeparableResize::try_new(&cfg, NonSeparableFilter::NoHalo, tight).unwrap();
-    assert!(streamed.estimated_working_bytes() < cached.estimated_working_bytes());
-    let input: Vec<_> = (0..iw * ih * 4)
-        .map(|i| (i * 29 + i / 7 * 113) as u8)
+    for (ow, oh) in [(77, 43), (74, 38)] {
+        let (iw, ih) = (37, 19);
+        let format = PixelFormat::RGBA8_SRGB;
+        let cfg = ResizeConfig::builder(iw, ih, ow, oh)
+            .format(format.clone())
+            .build();
+        let mut cached =
+            NonSeparableResize::try_new(&cfg, NonSeparableFilter::NoHalo, LIMITS).unwrap();
+        let tight =
+            ConvertResizeLimits::new(2_000_000, cached.estimated_working_bytes() - 1, 100_000_000);
+        let mut streamed =
+            NonSeparableResize::try_new(&cfg, NonSeparableFilter::NoHalo, tight).unwrap();
+        assert!(streamed.estimated_working_bytes() < cached.estimated_working_bytes());
+        let input: Vec<_> = (0..iw * ih * 4)
+            .map(|i| (i * 29 + i / 7 * 113) as u8)
+            .collect();
+        let source = || PixelView::from_bytes(&input, iw, ih, &format).unwrap();
+        let mut actual = vec![0; (ow * oh * 4) as usize];
+        let dst = PixelViewMut::from_bytes(&mut actual, ow, oh, &format).unwrap();
+        assert!(
+            cached
+                .resize_into(source(), dst, &StopAfterRows(AtomicUsize::new(0)))
+                .is_err()
+        );
+        let dst = PixelViewMut::from_bytes(&mut actual, ow, oh, &format).unwrap();
+        cached.resize_into(source(), dst, &Unstoppable).unwrap();
+
+        let mut expected = vec![0; actual.len()];
+        let dst = PixelViewMut::from_bytes(&mut expected, ow, oh, &format).unwrap();
+        streamed.resize_into(source(), dst, &Unstoppable).unwrap();
+        assert_eq!(actual, expected);
+
+        actual.fill(0);
+        let dst = PixelViewMut::from_bytes(&mut actual, ow, oh, &format).unwrap();
+        cached.resize_into(source(), dst, &Unstoppable).unwrap();
+        assert_eq!(actual, expected);
+    }
+}
+
+#[test]
+fn lohalo_opaque_lut_matches_the_generic_inverse_with_mixed_rows() {
+    let input: Vec<u8> = (0..12)
+        .flat_map(|y| {
+            (0..256).flat_map(move |x| {
+                [
+                    x as u8,
+                    (255 - x) as u8,
+                    (x * 13 + y) as u8,
+                    if y % 3 == 2 { (x * 17) as u8 } else { 255 },
+                ]
+            })
+        })
         .collect();
-    let source = || PixelView::from_bytes(&input, iw, ih, &format).unwrap();
-    let mut actual = vec![0; (ow * oh * 4) as usize];
-    let dst = PixelViewMut::from_bytes(&mut actual, ow, oh, &format).unwrap();
-    assert!(
-        cached
-            .resize_into(source(), dst, &StopAfterRows(AtomicUsize::new(0)))
-            .is_err()
-    );
-    let dst = PixelViewMut::from_bytes(&mut actual, ow, oh, &format).unwrap();
-    cached.resize_into(source(), dst, &Unstoppable).unwrap();
+    let format = PixelFormat::RGBA8_SRGB;
+    for (ow, oh) in [(128, 6), (512, 24)] {
+        for linear in [false, true] {
+            let builder = ResizeConfig::builder(256, 12, ow, oh).format(format.clone());
+            let cfg = if linear {
+                builder.linear()
+            } else {
+                builder.srgb()
+            }
+            .build();
+            let mut lut =
+                NonSeparableResize::try_new(&cfg, NonSeparableFilter::LoHalo, LIMITS).unwrap();
+            let tight =
+                ConvertResizeLimits::new(2_000_000, lut.estimated_working_bytes() - 1, 100_000_000);
+            let mut generic =
+                NonSeparableResize::try_new(&cfg, NonSeparableFilter::LoHalo, tight).unwrap();
+            assert!(generic.estimated_working_bytes() < lut.estimated_working_bytes());
+            let mut expected = vec![0; (ow * oh * 4) as usize];
+            let mut actual = expected.clone();
+            for (plan, dst) in [(&mut generic, &mut expected), (&mut lut, &mut actual)] {
+                let src = PixelView::from_bytes(&input, 256, 12, &format).unwrap();
+                let dst = PixelViewMut::from_bytes(dst, ow, oh, &format).unwrap();
+                plan.resize_into(src, dst, &Unstoppable).unwrap();
+            }
+            assert_eq!(expected, actual);
+        }
+    }
+}
 
-    let mut expected = vec![0; actual.len()];
-    let dst = PixelViewMut::from_bytes(&mut expected, ow, oh, &format).unwrap();
-    streamed.resize_into(source(), dst, &Unstoppable).unwrap();
-    assert_eq!(actual, expected);
+#[test]
+fn lohalo_alpha_lookup_matches_the_generic_inverse_for_every_byte_pair() {
+    let width = 256u32;
+    let height = 258u32;
+    let out_width = 127;
+    let out_height = 119;
+    let input: Vec<u8> = (0..height)
+        .flat_map(|alpha| {
+            (0..width).flat_map(move |c| {
+                let alpha = alpha.min(255) as u8;
+                [c as u8, (255 - c) as u8, (c * 13) as u8, alpha]
+            })
+        })
+        .collect();
+    let format = PixelFormat::RGBA8_SRGB;
+    for linear in [false, true] {
+        let builder =
+            ResizeConfig::builder(width, height, out_width, out_height).format(format.clone());
+        let cfg = if linear {
+            builder.linear()
+        } else {
+            builder.srgb()
+        }
+        .build();
+        let mut lut =
+            NonSeparableResize::try_new(&cfg, NonSeparableFilter::LoHalo, LIMITS).unwrap();
+        let tight =
+            ConvertResizeLimits::new(2_000_000, lut.estimated_working_bytes() - 1, 100_000_000);
+        let mut generic =
+            NonSeparableResize::try_new(&cfg, NonSeparableFilter::LoHalo, tight).unwrap();
+        assert_eq!(
+            lut.estimated_working_bytes() - generic.estimated_working_bytes(),
+            256 << 10
+        );
 
-    actual.fill(0);
-    let dst = PixelViewMut::from_bytes(&mut actual, ow, oh, &format).unwrap();
-    cached.resize_into(source(), dst, &Unstoppable).unwrap();
-    assert_eq!(actual, expected);
+        let mut expected = vec![0; (out_width * out_height * 4) as usize];
+        let mut actual = expected.clone();
+        for (plan, dst) in [(&mut generic, &mut expected), (&mut lut, &mut actual)] {
+            let src = PixelView::from_bytes(&input, width, height, &format).unwrap();
+            let dst = PixelViewMut::from_bytes(dst, out_width, out_height, &format).unwrap();
+            plan.resize_into(src, dst, &Unstoppable).unwrap();
+        }
+        assert_eq!(expected, actual);
+    }
 }
