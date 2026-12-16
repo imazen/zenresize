@@ -503,20 +503,15 @@ fn bench_u8_to_linear(c: &mut Criterion) {
     });
 
     group.bench_function("srgb/colorutils", |b| {
-        let mut dst = vec![0.0f32; ROW_LEN];
-        let src_stride = 1000 * 4; // 1000 RGBA pixels * 4 bytes/pixel
-        let dst_stride = 1000 * 4 * 4; // 1000 RGBA pixels * 4 channels * 4 bytes/f32
+        use colorutils_rs::{BufferStore, ImageBuffer, ImageBufferMut, TransferFunction};
+
+        let width = (ROW_LEN / 4) as u32;
+        let src = ImageBuffer::new(&input, width, 1, 4).unwrap();
+        let mut pixels = vec![0.0f32; ROW_LEN];
+        let mut dst = ImageBufferMut::new(BufferStore::Borrowed(&mut pixels), width, 1, 4).unwrap();
         b.iter(|| {
-            colorutils_rs::rgba_to_linear(
-                &input,
-                src_stride,
-                &mut dst,
-                dst_stride,
-                1000,
-                1,
-                colorutils_rs::TransferFunction::Srgb,
-            );
-            std::hint::black_box(&dst);
+            colorutils_rs::rgba_to_linear(&src, &mut dst, TransferFunction::Srgb).unwrap();
+            std::hint::black_box(dst.data.borrow());
         });
     });
 
