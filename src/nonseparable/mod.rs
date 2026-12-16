@@ -3,7 +3,7 @@
 mod kernels;
 mod sigmoid;
 
-use alloc::vec::Vec;
+use alloc::{boxed::Box, vec::Vec};
 
 use how_far::Stop;
 use whereat::{At, at};
@@ -61,6 +61,7 @@ pub struct NonSeparableResize {
     sigmoid: Option<Vec<[f32; 4]>>,
     row: Vec<[f32; 4]>,
     nohalo_grid: Option<NoHaloGrid>,
+    opaque_sigmoid: Option<Box<[[f32; 2]; 256]>>,
     capacity: usize,
     estimated_bytes: u64,
 }
@@ -144,11 +145,11 @@ impl NonSeparableResize {
             return Err(at!(ConvertResizeError::Limit));
         }
 
+        let byte_limit = u128::from(limits.max_working_bytes).min(isize::MAX as u128);
         let nohalo_grid =
             if filter == NonSeparableFilter::NoHalo && scale_x <= 0.5 && scale_y <= 0.5 {
                 let (first, columns) = NoHaloGrid::span(scale_x, ow);
                 let grid_bytes = NoHaloGrid::bytes(columns);
-                let byte_limit = u128::from(limits.max_working_bytes).min(isize::MAX as u128);
                 if bytes + grid_bytes <= byte_limit {
                     bytes += grid_bytes;
                     Some(NoHaloGrid::new(first, columns)?)
@@ -170,6 +171,39 @@ impl NonSeparableResize {
             .map_err(|why| at!(ConvertResizeError::Conversion).at_data(|| why))?;
         let output = RowPlan::build(&working, &config.output, &policy, None)
             .map_err(|why| at!(ConvertResizeError::Conversion).at_data(|| why))?;
+        let sigmoid_fn = Sigmoid::new();
+        let bounded_srgb = config.input == zenpixels::PixelFormat::RGBA8_SRGB
+            && config.output == zenpixels::PixelFormat::RGBA8_SRGB;
+        let lut_bytes = size_of::<[[f32; 2]; 256]>() as u128;
+        let opaque_sigmoid = if filter == NonSeparableFilter::LoHalo
+            && bounded_srgb
+            && bytes + lut_bytes <= byte_limit
+        {
+            bytes += lut_bytes;
+            let mut lut = bytemuck::allocation::try_zeroed_box::<[[f32; 2]; 256]>()
+                .map_err(|_| at!(ConvertResizeError::Allocation))?;
+            let ramp: [[u8; 4]; 256] = core::array::from_fn(|i| {
+                let v = i as u8;
+                [v, v, v, 255]
+            });
+            let mut decoded = [[0.0_f32; 4]; 256];
+            // Derive every level from the selected converter, including
+            // its sRGB-space versus linear-light rounding.
+            convert_strips(
+                &input,
+                bytemuck::cast_slice(&ramp),
+                bytemuck::cast_slice_mut(&mut decoded),
+                4,
+                16,
+                &how_far::Unstoppable,
+            )?;
+            for (sample, [r, _, _, _]) in lut.iter_mut().zip(decoded) {
+                *sample = [r, sigmoid_fn.inverse(r)];
+            }
+            Some(lut)
+        } else {
+            None
+        };
         let alloc = |pixels| {
             bytemuck::allocation::try_zeroed_vec(pixels)
                 .map_err(|_| at!(ConvertResizeError::Allocation))
@@ -182,10 +216,9 @@ impl NonSeparableResize {
                 scale_y,
                 radius_y,
                 ewa: Ewa::new(scale_x, scale_y, filter),
-                sigmoid: Sigmoid::new(),
+                sigmoid: sigmoid_fn,
                 doubled_xy: scale_x == 0.5 && scale_y == 0.5 && ow.max(oh) <= 1 << 23,
-                bounded_srgb: config.input == zenpixels::PixelFormat::RGBA8_SRGB
-                    && config.output == zenpixels::PixelFormat::RGBA8_SRGB,
+                bounded_srgb,
             },
             input,
             output,
@@ -197,6 +230,7 @@ impl NonSeparableResize {
             },
             row: alloc(ow as usize)?,
             nohalo_grid,
+            opaque_sigmoid,
             capacity,
             estimated_bytes: bytes as u64,
         })
@@ -287,9 +321,43 @@ impl NonSeparableResize {
         let width = source.width() as usize;
         let offset = y as usize % self.capacity * width;
         let row = &mut self.cache[offset..offset + width];
+        let bytes = source.row(y);
+        if let (Some(lut), Some(sigmoid)) = (&self.opaque_sigmoid, &mut self.sigmoid)
+            && crate::simd::rgba8_is_opaque(bytes)
+        {
+            let output = &mut sigmoid[offset..offset + width];
+            for ((src, dst), linear) in bytes
+                .as_chunks::<4>()
+                .0
+                .chunks(1024)
+                .zip(output.chunks_mut(1024))
+                .zip(row.chunks_mut(1024))
+            {
+                check_stop(stop)?;
+                if self.sampling.ewa.is_some() {
+                    for ((&[r, g, b, _], dst), background) in src.iter().zip(dst).zip(linear) {
+                        let [r, sr] = lut[usize::from(r)];
+                        let [g, sg] = lut[usize::from(g)];
+                        let [b, sb] = lut[usize::from(b)];
+                        *background = [r, g, b, 1.0];
+                        *dst = [sr, sg, sb, 1.0];
+                    }
+                } else {
+                    for (&[r, g, b, _], dst) in src.iter().zip(dst) {
+                        *dst = [
+                            lut[usize::from(r)][1],
+                            lut[usize::from(g)][1],
+                            lut[usize::from(b)][1],
+                            1.0,
+                        ];
+                    }
+                }
+            }
+            return Ok(());
+        }
         convert_strips(
             &self.input,
-            source.row(y),
+            bytes,
             bytemuck::cast_slice_mut(row),
             self.config.input.layout().bytes_per_pixel(),
             16,
