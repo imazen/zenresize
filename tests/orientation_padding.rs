@@ -154,3 +154,69 @@ fn flip_h_keeps_uneven_padding_clean_on_every_row() {
     }
     assert!(stale.is_empty(), "{}", stale.join("\n"));
 }
+
+#[test]
+fn caller_buffer_receives_oriented_rows() {
+    let rows = input(40, 24);
+    let config = padded_config(40, 24, 20, 12);
+    for orientation in ORIENTATIONS {
+        let mut copy = StreamingResize::new(&config).with_orientation(orientation);
+        let mut view = StreamingResize::new(&config).with_orientation(orientation);
+        let width = copy.output_row_len();
+        let mut dst = vec![0xa5; width + 3];
+        let mut drain = |copy: &mut StreamingResize, view: &mut StreamingResize| {
+            while let Some(expected) = view.next_output_row() {
+                assert!(copy.next_output_row_into(&mut dst), "{orientation:?}");
+                assert_eq!(&dst[..width], expected, "{orientation:?}");
+                assert_eq!(&dst[width..], &[0xa5; 3]);
+            }
+            assert!(!copy.next_output_row_into(&mut dst), "{orientation:?}");
+        };
+        for row in &rows {
+            copy.push_row(row).unwrap();
+            view.push_row(row).unwrap();
+            drain(&mut copy, &mut view);
+        }
+        copy.finish();
+        view.finish();
+        drain(&mut copy, &mut view);
+        assert!(copy.is_complete());
+    }
+}
+
+#[test]
+fn unsupported_oriented_drains_leave_the_u8_rows_available() {
+    let rows = input(8, 5);
+    let config = ResizeConfig::builder(8, 5, 6, 3)
+        .format(PixelFormat::RGBA8_SRGB)
+        .linear()
+        .build();
+    for orientation in [OrientOutput::FlipH, OrientOutput::Rotate90] {
+        let expected = run(
+            &mut StreamingResize::new(&config).with_orientation(orientation),
+            &rows,
+        );
+        let mut stream = StreamingResize::new(&config).with_orientation(orientation);
+        let mut actual = Vec::new();
+        let mut words = vec![0xa5a5; stream.output_row_len()];
+        let bg = vec![0.0; stream.output_row_len()];
+        let mut drain = |stream: &mut StreamingResize| {
+            assert!(stream.next_output_row_f32().is_none());
+            assert!(stream.next_output_row_u16().is_none());
+            assert!(!stream.next_output_row_u16_into(&mut words));
+            assert!(words.iter().all(|&word| word == 0xa5a5));
+            assert!(stream.next_output_row_premul_linear_f32().is_none());
+            assert!(stream.next_output_row_over(&bg).is_none());
+            while let Some(row) = stream.next_output_row() {
+                actual.extend_from_slice(row);
+            }
+        };
+        for row in &rows {
+            stream.push_row(row).unwrap();
+            drain(&mut stream);
+        }
+        stream.finish();
+        drain(&mut stream);
+        assert_eq!(actual, expected, "{orientation:?}");
+    }
+}
