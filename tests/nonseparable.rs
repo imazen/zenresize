@@ -32,7 +32,14 @@ fn nonseparable_float_stencils_are_exact_across_tiers_and_keep_stride() {
     let report = for_each_token_permutation(CompileTimePolicy::Fail, |_| {
         let mut index = 0;
         for filter in FILTERS {
-            for (width, height, linear) in [(61, 47, true), (9, 7, true), (23, 37, false)] {
+            for (width, height, linear) in [
+                (61, 47, true),
+                (9, 7, true),
+                (23, 37, false),
+                // Repeat x phases across the cached ellipse and 2× stencil.
+                (15, 11, true),
+                (62, 44, true),
+            ] {
                 let stride = (width as usize + 7) * 4;
                 let mut output = vec![f32::NAN; stride * height as usize];
                 let mut cfg = ResizeConfig::builder(input_width, input_height, width, height)
