@@ -17,48 +17,36 @@ use crate::streaming::StreamingResize;
 use crate::transfer::{Bt709, Hlg, Pq, TransferCurve};
 use crate::weights::{F32WeightTable, I16WeightTable};
 use whereat::At;
-use zenpixels::{ChannelType, TransferFunction};
+use zenpixels::{SampleType, Transfer};
 
 // =============================================================================
 // Transfer-function-aware decode/encode helpers
 // =============================================================================
 
 /// Decode a u8 row to f32 using the specified transfer function.
-fn decode_u8_row(
-    src: &[u8],
-    dst: &mut [f32],
-    tf: TransferFunction,
-    channels: usize,
-    has_alpha: bool,
-) {
+fn decode_u8_row(src: &[u8], dst: &mut [f32], tf: Transfer, channels: usize, has_alpha: bool) {
     match tf {
-        TransferFunction::Srgb => color::srgb_u8_to_linear_f32(src, dst, channels, has_alpha),
-        TransferFunction::Linear => simd::u8_to_f32_row(src, dst),
-        TransferFunction::Bt709 => {
+        Transfer::Srgb => color::srgb_u8_to_linear_f32(src, dst, channels, has_alpha),
+        Transfer::Linear => simd::u8_to_f32_row(src, dst),
+        t if t.is_bt709_curve() => {
             Bt709.u8_to_linear_f32(src, dst, &(), channels, has_alpha, false)
         }
-        TransferFunction::Pq => Pq.u8_to_linear_f32(src, dst, &(), channels, has_alpha, false),
-        TransferFunction::Hlg => Hlg.u8_to_linear_f32(src, dst, &(), channels, has_alpha, false),
+        Transfer::Pq => Pq.u8_to_linear_f32(src, dst, &(), channels, has_alpha, false),
+        Transfer::Hlg(_) => Hlg.u8_to_linear_f32(src, dst, &(), channels, has_alpha, false),
         _ => simd::u8_to_f32_row(src, dst), // Unknown → identity
     }
 }
 
 /// Encode f32 to u8 row using the specified transfer function.
-fn encode_u8_row(
-    src: &[f32],
-    dst: &mut [u8],
-    tf: TransferFunction,
-    channels: usize,
-    has_alpha: bool,
-) {
+fn encode_u8_row(src: &[f32], dst: &mut [u8], tf: Transfer, channels: usize, has_alpha: bool) {
     match tf {
-        TransferFunction::Srgb => color::linear_f32_to_srgb_u8(src, dst, channels, has_alpha),
-        TransferFunction::Linear => simd::f32_to_u8_row(src, dst),
-        TransferFunction::Bt709 => {
+        Transfer::Srgb => color::linear_f32_to_srgb_u8(src, dst, channels, has_alpha),
+        t if t.is_bt709_curve() => {
             Bt709.linear_f32_to_u8(src, dst, &(), channels, has_alpha, false)
         }
-        TransferFunction::Pq => Pq.linear_f32_to_u8(src, dst, &(), channels, has_alpha, false),
-        TransferFunction::Hlg => Hlg.linear_f32_to_u8(src, dst, &(), channels, has_alpha, false),
+        Transfer::Pq => Pq.linear_f32_to_u8(src, dst, &(), channels, has_alpha, false),
+        Transfer::Hlg(_) => Hlg.linear_f32_to_u8(src, dst, &(), channels, has_alpha, false),
+        _ if matches!(channels, 2 | 3) => simd::f32_to_u8_row_exact(src, dst),
         _ => simd::f32_to_u8_row(src, dst), // Unknown → identity
     }
 }
@@ -80,11 +68,11 @@ fn encode_u8_row(
 /// # Example
 ///
 /// ```
-/// use zenresize::{Resizer, ResizeConfig, Filter, PixelDescriptor};
+/// use zenresize::{Resizer, ResizeConfig, Filter, PixelFormat};
 ///
 /// let config = ResizeConfig::builder(20, 20, 10, 10)
 ///     .filter(Filter::Lanczos)
-///     .format(PixelDescriptor::RGBA8_SRGB)
+///     .format(PixelFormat::RGBA8_SRGB)
 ///     .build();
 ///
 /// let mut resizer = Resizer::new(&config);
@@ -182,7 +170,7 @@ impl<B: Background> Resizer<B> {
     /// Panics if the config uses `LinearF32` format (use [`resize_f32`](Self::resize_f32) instead).
     pub fn resize(&mut self, input: &[u8]) -> Vec<u8> {
         assert!(
-            self.config.input.channel_type() == ChannelType::U8,
+            self.config.input.layout().sample() == SampleType::U8,
             "resize() requires Srgb8 format; use resize_f32() for LinearF32 or resize_u16() for Encoded16"
         );
         let len = self.config.total_output_len();
@@ -194,12 +182,12 @@ impl<B: Background> Resizer<B> {
     /// `resize` with cooperative cancellation — see [`try_resize_into`](Self::try_resize_into).
     ///
     /// # Errors
-    /// Returns [`enough::StopReason`] when `stop` fires mid-resize.
+    /// Returns [`how_far::StopReason`] when `stop` fires mid-resize.
     pub fn try_resize(
         &mut self,
         input: &[u8],
-        stop: &dyn enough::Stop,
-    ) -> Result<Vec<u8>, enough::StopReason> {
+        stop: &dyn how_far::Stop,
+    ) -> Result<Vec<u8>, how_far::StopReason> {
         stop.check()?;
         let len = self.config.total_output_len();
         let mut output = proven::alloc_output::<u8>(len);
@@ -212,7 +200,7 @@ impl<B: Background> Resizer<B> {
     /// # Panics
     /// Panics if the config uses `LinearF32` format.
     pub fn resize_into(&mut self, input: &[u8], output: &mut [u8]) {
-        self.try_resize_into(input, output, &enough::Unstoppable)
+        self.try_resize_into(input, output, &how_far::Unstoppable)
             .expect("Unstoppable cannot cancel");
     }
 
@@ -220,23 +208,23 @@ impl<B: Background> Resizer<B> {
     /// input rows and inside the post-resize sharpen/blur passes.
     ///
     /// # Errors
-    /// Returns [`enough::StopReason`] when `stop` fires; `output` may be
+    /// Returns [`how_far::StopReason`] when `stop` fires; `output` may be
     /// partially written and must not be used.
     pub fn try_resize_into(
         &mut self,
         input: &[u8],
         output: &mut [u8],
-        stop: &dyn enough::Stop,
-    ) -> Result<(), enough::StopReason> {
+        stop: &dyn how_far::Stop,
+    ) -> Result<(), how_far::StopReason> {
         assert!(
-            self.config.input.channel_type() == ChannelType::U8,
+            self.config.input.layout().sample() == SampleType::U8,
             "resize_into() requires Srgb8 format; use resize_f32_into() for LinearF32 or resize_u16_into() for Encoded16"
         );
         let config = &self.config;
         let in_stride = config.effective_in_stride();
         let in_row_len = config.input_row_len();
         let out_row_len = config.total_output_row_len();
-        let channels = config.input.channels();
+        let channels = config.input.layout().channels();
         let in_h = config.in_height as usize;
         let out_h = config.total_output_height() as usize;
 
@@ -308,7 +296,7 @@ impl<B: Background> Resizer<B> {
     /// Panics if the config uses `Srgb8` format (use [`resize`](Self::resize) instead).
     pub fn resize_f32(&mut self, input: &[f32]) -> Vec<f32> {
         assert!(
-            self.config.input.channel_type() == ChannelType::F32,
+            self.config.input.layout().sample() == SampleType::F32,
             "resize_f32() requires LinearF32 format; use resize() for Srgb8 or resize_u16() for Encoded16"
         );
         let len = self.config.total_output_len();
@@ -320,12 +308,12 @@ impl<B: Background> Resizer<B> {
     /// `resize_f32` with cooperative cancellation — see [`try_resize_f32_into`](Self::try_resize_f32_into).
     ///
     /// # Errors
-    /// Returns [`enough::StopReason`] when `stop` fires mid-resize.
+    /// Returns [`how_far::StopReason`] when `stop` fires mid-resize.
     pub fn try_resize_f32(
         &mut self,
         input: &[f32],
-        stop: &dyn enough::Stop,
-    ) -> Result<Vec<f32>, enough::StopReason> {
+        stop: &dyn how_far::Stop,
+    ) -> Result<Vec<f32>, how_far::StopReason> {
         stop.check()?;
         let len = self.config.total_output_len();
         let mut output = proven::alloc_output::<f32>(len);
@@ -338,7 +326,7 @@ impl<B: Background> Resizer<B> {
     /// # Panics
     /// Panics if the config uses `Srgb8` format.
     pub fn resize_f32_into(&mut self, input: &[f32], output: &mut [f32]) {
-        self.try_resize_f32_into(input, output, &enough::Unstoppable)
+        self.try_resize_f32_into(input, output, &how_far::Unstoppable)
             .expect("Unstoppable cannot cancel");
     }
 
@@ -346,23 +334,23 @@ impl<B: Background> Resizer<B> {
     /// input rows and inside the post-resize sharpen/blur passes.
     ///
     /// # Errors
-    /// Returns [`enough::StopReason`] when `stop` fires; `output` may be
+    /// Returns [`how_far::StopReason`] when `stop` fires; `output` may be
     /// partially written and must not be used.
     pub fn try_resize_f32_into(
         &mut self,
         input: &[f32],
         output: &mut [f32],
-        stop: &dyn enough::Stop,
-    ) -> Result<(), enough::StopReason> {
+        stop: &dyn how_far::Stop,
+    ) -> Result<(), how_far::StopReason> {
         assert!(
-            self.config.input.channel_type() == ChannelType::F32,
+            self.config.input.layout().sample() == SampleType::F32,
             "resize_f32_into() requires LinearF32 format; use resize_into() for Srgb8 or resize_u16_into() for Encoded16"
         );
         let config = &self.config;
         let in_stride = config.effective_in_stride();
         let in_row_len = config.input_row_len();
         let out_row_len = config.total_output_row_len();
-        let out_channels = config.output.channels();
+        let out_channels = config.output.layout().channels();
         let in_h = config.in_height as usize;
         let out_h = config.total_output_height() as usize;
 
@@ -436,7 +424,7 @@ impl<B: Background> Resizer<B> {
     /// Panics if the config doesn't use `Encoded16` format.
     pub fn resize_u16(&mut self, input: &[u16]) -> Vec<u16> {
         assert!(
-            self.config.input.channel_type() == ChannelType::U16,
+            self.config.input.layout().sample() == SampleType::U16,
             "resize_u16() requires Encoded16 format"
         );
         let len = self.config.total_output_len();
@@ -448,12 +436,12 @@ impl<B: Background> Resizer<B> {
     /// `resize_u16` with cooperative cancellation — see [`try_resize_u16_into`](Self::try_resize_u16_into).
     ///
     /// # Errors
-    /// Returns [`enough::StopReason`] when `stop` fires mid-resize.
+    /// Returns [`how_far::StopReason`] when `stop` fires mid-resize.
     pub fn try_resize_u16(
         &mut self,
         input: &[u16],
-        stop: &dyn enough::Stop,
-    ) -> Result<Vec<u16>, enough::StopReason> {
+        stop: &dyn how_far::Stop,
+    ) -> Result<Vec<u16>, how_far::StopReason> {
         stop.check()?;
         let len = self.config.total_output_len();
         let mut output = proven::alloc_output::<u16>(len);
@@ -466,7 +454,7 @@ impl<B: Background> Resizer<B> {
     /// # Panics
     /// Panics if the config doesn't use `Encoded16` format.
     pub fn resize_u16_into(&mut self, input: &[u16], output: &mut [u16]) {
-        self.try_resize_u16_into(input, output, &enough::Unstoppable)
+        self.try_resize_u16_into(input, output, &how_far::Unstoppable)
             .expect("Unstoppable cannot cancel");
     }
 
@@ -474,16 +462,16 @@ impl<B: Background> Resizer<B> {
     /// input rows and inside the post-resize sharpen/blur passes.
     ///
     /// # Errors
-    /// Returns [`enough::StopReason`] when `stop` fires; `output` may be
+    /// Returns [`how_far::StopReason`] when `stop` fires; `output` may be
     /// partially written and must not be used.
     pub fn try_resize_u16_into(
         &mut self,
         input: &[u16],
         output: &mut [u16],
-        stop: &dyn enough::Stop,
-    ) -> Result<(), enough::StopReason> {
+        stop: &dyn how_far::Stop,
+    ) -> Result<(), how_far::StopReason> {
         assert!(
-            self.config.input.channel_type() == ChannelType::U16,
+            self.config.input.layout().sample() == SampleType::U16,
             "resize_u16_into() requires Encoded16 format"
         );
         let config = &self.config;
@@ -536,11 +524,11 @@ impl<B: Background> Resizer<B> {
     /// Resize u8 input to f32 output, allocating and returning the output.
     pub fn resize_u8_to_f32(&mut self, input: &[u8]) -> Vec<f32> {
         assert!(
-            self.config.input.channel_type() == ChannelType::U8,
+            self.config.input.layout().sample() == SampleType::U8,
             "input must be u8"
         );
         assert!(
-            self.config.output.channel_type() == ChannelType::F32,
+            self.config.output.layout().sample() == SampleType::F32,
             "output must be LinearF32"
         );
         let len = self.config.total_output_len();
@@ -551,7 +539,7 @@ impl<B: Background> Resizer<B> {
 
     /// Resize u8 input to f32 output into a caller-provided buffer.
     pub fn resize_u8_to_f32_into(&mut self, input: &[u8], output: &mut [f32]) {
-        self.try_resize_u8_to_f32_into(input, output, &enough::Unstoppable)
+        self.try_resize_u8_to_f32_into(input, output, &how_far::Unstoppable)
             .expect("Unstoppable cannot cancel");
     }
 
@@ -559,20 +547,20 @@ impl<B: Background> Resizer<B> {
     /// input rows and inside the post-resize sharpen/blur passes.
     ///
     /// # Errors
-    /// Returns [`enough::StopReason`] when `stop` fires; `output` may be
+    /// Returns [`how_far::StopReason`] when `stop` fires; `output` may be
     /// partially written and must not be used.
     pub fn try_resize_u8_to_f32_into(
         &mut self,
         input: &[u8],
         output: &mut [f32],
-        stop: &dyn enough::Stop,
-    ) -> Result<(), enough::StopReason> {
+        stop: &dyn how_far::Stop,
+    ) -> Result<(), how_far::StopReason> {
         assert!(
-            self.config.input.channel_type() == ChannelType::U8,
+            self.config.input.layout().sample() == SampleType::U8,
             "input must be u8"
         );
         assert!(
-            self.config.output.channel_type() == ChannelType::F32,
+            self.config.output.layout().sample() == SampleType::F32,
             "output must be LinearF32"
         );
         let config = &self.config;
@@ -621,11 +609,11 @@ impl<B: Background> Resizer<B> {
     /// Resize f32 input to u8 output, allocating and returning the output.
     pub fn resize_f32_to_u8(&mut self, input: &[f32]) -> Vec<u8> {
         assert!(
-            self.config.input.channel_type() == ChannelType::F32,
+            self.config.input.layout().sample() == SampleType::F32,
             "input must be f32"
         );
         assert!(
-            self.config.output.channel_type() == ChannelType::U8,
+            self.config.output.layout().sample() == SampleType::U8,
             "output must be u8"
         );
         let len = self.config.total_output_len();
@@ -636,7 +624,7 @@ impl<B: Background> Resizer<B> {
 
     /// Resize f32 input to u8 output into a caller-provided buffer.
     pub fn resize_f32_to_u8_into(&mut self, input: &[f32], output: &mut [u8]) {
-        self.try_resize_f32_to_u8_into(input, output, &enough::Unstoppable)
+        self.try_resize_f32_to_u8_into(input, output, &how_far::Unstoppable)
             .expect("Unstoppable cannot cancel");
     }
 
@@ -644,20 +632,20 @@ impl<B: Background> Resizer<B> {
     /// input rows and inside the post-resize sharpen/blur passes.
     ///
     /// # Errors
-    /// Returns [`enough::StopReason`] when `stop` fires; `output` may be
+    /// Returns [`how_far::StopReason`] when `stop` fires; `output` may be
     /// partially written and must not be used.
     pub fn try_resize_f32_to_u8_into(
         &mut self,
         input: &[f32],
         output: &mut [u8],
-        stop: &dyn enough::Stop,
-    ) -> Result<(), enough::StopReason> {
+        stop: &dyn how_far::Stop,
+    ) -> Result<(), how_far::StopReason> {
         assert!(
-            self.config.input.channel_type() == ChannelType::F32,
+            self.config.input.layout().sample() == SampleType::F32,
             "input must be f32"
         );
         assert!(
-            self.config.output.channel_type() == ChannelType::U8,
+            self.config.output.layout().sample() == SampleType::U8,
             "output must be u8"
         );
         let config = &self.config;
@@ -706,11 +694,11 @@ impl<B: Background> Resizer<B> {
     /// Resize u8 input to u16 output, allocating and returning the output.
     pub fn resize_u8_to_u16(&mut self, input: &[u8]) -> Vec<u16> {
         assert!(
-            self.config.input.channel_type() == ChannelType::U8,
+            self.config.input.layout().sample() == SampleType::U8,
             "input must be u8"
         );
         assert!(
-            self.config.output.channel_type() == ChannelType::U16,
+            self.config.output.layout().sample() == SampleType::U16,
             "output must be Encoded16"
         );
         let len = self.config.total_output_len();
@@ -721,7 +709,7 @@ impl<B: Background> Resizer<B> {
 
     /// Resize u8 input to u16 output into a caller-provided buffer.
     pub fn resize_u8_to_u16_into(&mut self, input: &[u8], output: &mut [u16]) {
-        self.try_resize_u8_to_u16_into(input, output, &enough::Unstoppable)
+        self.try_resize_u8_to_u16_into(input, output, &how_far::Unstoppable)
             .expect("Unstoppable cannot cancel");
     }
 
@@ -729,20 +717,20 @@ impl<B: Background> Resizer<B> {
     /// input rows and inside the post-resize sharpen/blur passes.
     ///
     /// # Errors
-    /// Returns [`enough::StopReason`] when `stop` fires; `output` may be
+    /// Returns [`how_far::StopReason`] when `stop` fires; `output` may be
     /// partially written and must not be used.
     pub fn try_resize_u8_to_u16_into(
         &mut self,
         input: &[u8],
         output: &mut [u16],
-        stop: &dyn enough::Stop,
-    ) -> Result<(), enough::StopReason> {
+        stop: &dyn how_far::Stop,
+    ) -> Result<(), how_far::StopReason> {
         assert!(
-            self.config.input.channel_type() == ChannelType::U8,
+            self.config.input.layout().sample() == SampleType::U8,
             "input must be u8"
         );
         assert!(
-            self.config.output.channel_type() == ChannelType::U16,
+            self.config.output.layout().sample() == SampleType::U16,
             "output must be Encoded16"
         );
         let config = &self.config;
@@ -791,11 +779,11 @@ impl<B: Background> Resizer<B> {
     /// Resize u16 input to u8 output, allocating and returning the output.
     pub fn resize_u16_to_u8(&mut self, input: &[u16]) -> Vec<u8> {
         assert!(
-            self.config.input.channel_type() == ChannelType::U16,
+            self.config.input.layout().sample() == SampleType::U16,
             "input must be u16"
         );
         assert!(
-            self.config.output.channel_type() == ChannelType::U8,
+            self.config.output.layout().sample() == SampleType::U8,
             "output must be u8"
         );
         let len = self.config.total_output_len();
@@ -806,7 +794,7 @@ impl<B: Background> Resizer<B> {
 
     /// Resize u16 input to u8 output into a caller-provided buffer.
     pub fn resize_u16_to_u8_into(&mut self, input: &[u16], output: &mut [u8]) {
-        self.try_resize_u16_to_u8_into(input, output, &enough::Unstoppable)
+        self.try_resize_u16_to_u8_into(input, output, &how_far::Unstoppable)
             .expect("Unstoppable cannot cancel");
     }
 
@@ -814,20 +802,20 @@ impl<B: Background> Resizer<B> {
     /// input rows and inside the post-resize sharpen/blur passes.
     ///
     /// # Errors
-    /// Returns [`enough::StopReason`] when `stop` fires; `output` may be
+    /// Returns [`how_far::StopReason`] when `stop` fires; `output` may be
     /// partially written and must not be used.
     pub fn try_resize_u16_to_u8_into(
         &mut self,
         input: &[u16],
         output: &mut [u8],
-        stop: &dyn enough::Stop,
-    ) -> Result<(), enough::StopReason> {
+        stop: &dyn how_far::Stop,
+    ) -> Result<(), how_far::StopReason> {
         assert!(
-            self.config.input.channel_type() == ChannelType::U16,
+            self.config.input.layout().sample() == SampleType::U16,
             "input must be u16"
         );
         assert!(
-            self.config.output.channel_type() == ChannelType::U8,
+            self.config.output.layout().sample() == SampleType::U8,
             "output must be u8"
         );
         let config = &self.config;
@@ -876,11 +864,11 @@ impl<B: Background> Resizer<B> {
     /// Resize u16 input to f32 output, allocating and returning the output.
     pub fn resize_u16_to_f32(&mut self, input: &[u16]) -> Vec<f32> {
         assert!(
-            self.config.input.channel_type() == ChannelType::U16,
+            self.config.input.layout().sample() == SampleType::U16,
             "input must be u16"
         );
         assert!(
-            self.config.output.channel_type() == ChannelType::F32,
+            self.config.output.layout().sample() == SampleType::F32,
             "output must be LinearF32"
         );
         let len = self.config.total_output_len();
@@ -891,7 +879,7 @@ impl<B: Background> Resizer<B> {
 
     /// Resize u16 input to f32 output into a caller-provided buffer.
     pub fn resize_u16_to_f32_into(&mut self, input: &[u16], output: &mut [f32]) {
-        self.try_resize_u16_to_f32_into(input, output, &enough::Unstoppable)
+        self.try_resize_u16_to_f32_into(input, output, &how_far::Unstoppable)
             .expect("Unstoppable cannot cancel");
     }
 
@@ -899,20 +887,20 @@ impl<B: Background> Resizer<B> {
     /// input rows and inside the post-resize sharpen/blur passes.
     ///
     /// # Errors
-    /// Returns [`enough::StopReason`] when `stop` fires; `output` may be
+    /// Returns [`how_far::StopReason`] when `stop` fires; `output` may be
     /// partially written and must not be used.
     pub fn try_resize_u16_to_f32_into(
         &mut self,
         input: &[u16],
         output: &mut [f32],
-        stop: &dyn enough::Stop,
-    ) -> Result<(), enough::StopReason> {
+        stop: &dyn how_far::Stop,
+    ) -> Result<(), how_far::StopReason> {
         assert!(
-            self.config.input.channel_type() == ChannelType::U16,
+            self.config.input.layout().sample() == SampleType::U16,
             "input must be u16"
         );
         assert!(
-            self.config.output.channel_type() == ChannelType::F32,
+            self.config.output.layout().sample() == SampleType::F32,
             "output must be LinearF32"
         );
         let config = &self.config;
@@ -961,11 +949,11 @@ impl<B: Background> Resizer<B> {
     /// Resize f32 input to u16 output, allocating and returning the output.
     pub fn resize_f32_to_u16(&mut self, input: &[f32]) -> Vec<u16> {
         assert!(
-            self.config.input.channel_type() == ChannelType::F32,
+            self.config.input.layout().sample() == SampleType::F32,
             "input must be f32"
         );
         assert!(
-            self.config.output.channel_type() == ChannelType::U16,
+            self.config.output.layout().sample() == SampleType::U16,
             "output must be Encoded16"
         );
         let len = self.config.total_output_len();
@@ -976,7 +964,7 @@ impl<B: Background> Resizer<B> {
 
     /// Resize f32 input to u16 output into a caller-provided buffer.
     pub fn resize_f32_to_u16_into(&mut self, input: &[f32], output: &mut [u16]) {
-        self.try_resize_f32_to_u16_into(input, output, &enough::Unstoppable)
+        self.try_resize_f32_to_u16_into(input, output, &how_far::Unstoppable)
             .expect("Unstoppable cannot cancel");
     }
 
@@ -984,20 +972,20 @@ impl<B: Background> Resizer<B> {
     /// input rows and inside the post-resize sharpen/blur passes.
     ///
     /// # Errors
-    /// Returns [`enough::StopReason`] when `stop` fires; `output` may be
+    /// Returns [`how_far::StopReason`] when `stop` fires; `output` may be
     /// partially written and must not be used.
     pub fn try_resize_f32_to_u16_into(
         &mut self,
         input: &[f32],
         output: &mut [u16],
-        stop: &dyn enough::Stop,
-    ) -> Result<(), enough::StopReason> {
+        stop: &dyn how_far::Stop,
+    ) -> Result<(), how_far::StopReason> {
         assert!(
-            self.config.input.channel_type() == ChannelType::F32,
+            self.config.input.layout().sample() == SampleType::F32,
             "input must be f32"
         );
         assert!(
-            self.config.output.channel_type() == ChannelType::U16,
+            self.config.output.layout().sample() == SampleType::U16,
             "output must be Encoded16"
         );
         let config = &self.config;
@@ -1061,7 +1049,7 @@ mod imgref_impl {
     use crate::streaming::StreamingResize;
     use imgref::{Img, ImgRef, ImgVec};
     use rgb::ComponentSlice;
-    use zenpixels::PixelDescriptor;
+    use zenpixels::PixelFormat;
 
     /// Resize a 4-channel u8 image. Works with any pixel type that implements
     /// `ComponentSlice` (RGBA, BGRA, ARGB, ABGR from the `rgb` crate).
@@ -1072,22 +1060,23 @@ mod imgref_impl {
         img: ImgRef<P>,
         out_width: u32,
         out_height: u32,
-        desc: PixelDescriptor,
+        format: impl Into<PixelFormat>,
         config: &ResizeConfig,
     ) -> ImgVec<P>
     where
         P: Copy + ComponentSlice<u8> + Default,
     {
+        let format = format.into();
         assert_eq!(core::mem::size_of::<P>(), 4, "pixel type must be 4 bytes");
-        assert_eq!(desc.channels(), 4, "descriptor must be 4-channel");
+        assert_eq!(format.layout().channels(), 4, "format must be 4-channel");
 
         let mut cfg = config.clone();
         cfg.in_width = img.width() as u32;
         cfg.in_height = img.height() as u32;
         cfg.out_width = out_width;
         cfg.out_height = out_height;
-        cfg.input = desc;
-        cfg.output = desc;
+        cfg.input = format.clone();
+        cfg.output = format;
         cfg.in_stride = 0;
 
         let mut resizer = StreamingResize::new(&cfg);
@@ -1143,8 +1132,8 @@ mod imgref_impl {
         cfg.in_height = img.height() as u32;
         cfg.out_width = out_width;
         cfg.out_height = out_height;
-        cfg.input = PixelDescriptor::RGB8_SRGB;
-        cfg.output = PixelDescriptor::RGB8_SRGB;
+        cfg.input = PixelFormat::RGB8_SRGB;
+        cfg.output = PixelFormat::RGB8_SRGB;
         cfg.in_stride = 0;
 
         let mut resizer = StreamingResize::new(&cfg);
@@ -1195,8 +1184,8 @@ mod imgref_impl {
         cfg.in_height = img.height() as u32;
         cfg.out_width = out_width;
         cfg.out_height = out_height;
-        cfg.input = PixelDescriptor::GRAY8_SRGB;
-        cfg.output = PixelDescriptor::GRAY8_SRGB;
+        cfg.input = PixelFormat::GRAY8_SRGB;
+        cfg.output = PixelFormat::GRAY8_SRGB;
         cfg.in_stride = 0;
 
         let mut resizer = StreamingResize::new(&cfg);
@@ -1541,6 +1530,11 @@ fn resize_hfirst_streaming_f32_inner<const N: usize>(
     v_weights: F32WeightTable,
 ) -> Result<Vec<u8>, &'static str> {
     let channels = config.channels();
+    let filter_vertical = if channels == 3 {
+        simd::filter_v_row_f16_exact
+    } else {
+        simd::filter_v_row_f16
+    };
     let in_w = config.in_width as usize;
     let in_h = config.in_height as usize;
     let out_w = config.out_width as usize;
@@ -1553,7 +1547,7 @@ fn resize_hfirst_streaming_f32_inner<const N: usize>(
         .ok_or("output row length overflows usize")?;
     let input_tf = config.effective_input_transfer();
     let output_tf = config.effective_output_transfer();
-    let has_alpha = config.input.has_alpha();
+    let has_alpha = crate::pixel::format_has_alpha(&config.input);
     let needs_premul = config.needs_premultiply();
 
     let cache_size = v_weights
@@ -1595,7 +1589,7 @@ fn resize_hfirst_streaming_f32_inner<const N: usize>(
             has_alpha,
         );
         if needs_premul {
-            simd::premultiply_alpha_row(&mut temp_f32[..in_row_len]);
+            simd::premultiply_row(&mut temp_f32[..in_row_len], channels);
         }
 
         let slot = y % cache_size;
@@ -1622,10 +1616,10 @@ fn resize_hfirst_streaming_f32_inner<const N: usize>(
                 let in_y = (left + t as i32).clamp(0, in_h as i32 - 1) as usize;
                 *slot = &ring[in_y % cache_size];
             }
-            simd::filter_v_row_f16(&stack_refs[..tap_count], &mut temp_output, weights);
+            filter_vertical(&stack_refs[..tap_count], &mut temp_output, weights);
 
             if needs_premul {
-                simd::unpremultiply_alpha_row(&mut temp_output);
+                simd::unpremultiply_row(&mut temp_output, channels);
             }
 
             let out_start = out_y
@@ -1654,9 +1648,9 @@ fn resize_hfirst_streaming_f32_inner<const N: usize>(
             let in_y = (left + t as i32).clamp(0, in_h as i32 - 1) as usize;
             *slot = &ring[in_y % cache_size];
         }
-        simd::filter_v_row_f16(&stack_refs[..tap_count], &mut temp_output, weights);
+        filter_vertical(&stack_refs[..tap_count], &mut temp_output, weights);
         if needs_premul {
-            simd::unpremultiply_alpha_row(&mut temp_output);
+            simd::unpremultiply_row(&mut temp_output, channels);
         }
         let out_start = out_y
             .checked_mul(out_row_len)
@@ -1681,6 +1675,11 @@ fn resize_hfirst_streaming_f32_heap(
     v_weights: F32WeightTable,
 ) -> Result<Vec<u8>, &'static str> {
     let channels = config.channels();
+    let filter_vertical = if channels == 3 {
+        simd::filter_v_row_f16_exact
+    } else {
+        simd::filter_v_row_f16
+    };
     let in_w = config.in_width as usize;
     let in_h = config.in_height as usize;
     let out_w = config.out_width as usize;
@@ -1693,7 +1692,7 @@ fn resize_hfirst_streaming_f32_heap(
         .ok_or("output row length overflows usize")?;
     let input_tf = config.effective_input_transfer();
     let output_tf = config.effective_output_transfer();
-    let has_alpha = config.input.has_alpha();
+    let has_alpha = crate::pixel::format_has_alpha(&config.input);
     let needs_premul = config.needs_premultiply();
 
     let cache_size = v_weights
@@ -1735,7 +1734,7 @@ fn resize_hfirst_streaming_f32_heap(
             has_alpha,
         );
         if needs_premul {
-            simd::premultiply_alpha_row(&mut temp_f32[..in_row_len]);
+            simd::premultiply_row(&mut temp_f32[..in_row_len], channels);
         }
 
         let slot = y % cache_size;
@@ -1761,10 +1760,10 @@ fn resize_hfirst_streaming_f32_heap(
                 let in_y = (left + t as i32).clamp(0, in_h as i32 - 1) as usize;
                 row_refs.push(&ring[in_y % cache_size]);
             }
-            simd::filter_v_row_f16(&row_refs, &mut temp_output, weights);
+            filter_vertical(&row_refs, &mut temp_output, weights);
 
             if needs_premul {
-                simd::unpremultiply_alpha_row(&mut temp_output);
+                simd::unpremultiply_row(&mut temp_output, channels);
             }
 
             let out_start = out_y
@@ -1792,9 +1791,9 @@ fn resize_hfirst_streaming_f32_heap(
             let in_y = (left + t as i32).clamp(0, in_h as i32 - 1) as usize;
             row_refs.push(&ring[in_y % cache_size]);
         }
-        simd::filter_v_row_f16(&row_refs, &mut temp_output, weights);
+        filter_vertical(&row_refs, &mut temp_output, weights);
         if needs_premul {
-            simd::unpremultiply_alpha_row(&mut temp_output);
+            simd::unpremultiply_row(&mut temp_output, channels);
         }
         let out_start = out_y
             .checked_mul(out_row_len)
@@ -1817,12 +1816,12 @@ mod tests {
     use super::*;
     use crate::composite::SolidBackground;
     use crate::filter::Filter;
-    use zenpixels::{AlphaMode, PixelDescriptor};
+    use zenpixels::{AlphaMode, ChannelOrder, ColorSpace, PixelFormat, SampleLayout};
 
     fn test_config(in_w: u32, in_h: u32, out_w: u32, out_h: u32) -> ResizeConfig {
         ResizeConfig::builder(in_w, in_h, out_w, out_h)
             .filter(Filter::Lanczos)
-            .format(PixelDescriptor::RGBA8_SRGB)
+            .format(PixelFormat::RGBA8_SRGB)
             .srgb()
             .build()
     }
@@ -1912,7 +1911,7 @@ mod tests {
     #[test]
     fn test_resize_with_stride() {
         let config = ResizeConfig::builder(10, 10, 5, 5)
-            .format(PixelDescriptor::RGBA8_SRGB)
+            .format(PixelFormat::RGBA8_SRGB)
             .srgb()
             .in_stride(10 * 4 + 8)
             .build();
@@ -1947,9 +1946,14 @@ mod tests {
 
     #[test]
     fn test_resize_f32() {
+        let rgbx_f32 = PixelFormat::new(
+            SampleLayout::new(SampleType::F32, ChannelOrder::Rgbx),
+            ColorSpace::LINEAR_SRGB.with_alpha(AlphaMode::Undefined),
+        )
+        .unwrap();
         let config = ResizeConfig::builder(20, 20, 10, 10)
             .filter(Filter::Lanczos)
-            .format(PixelDescriptor::RGBAF32_LINEAR.with_alpha(Some(AlphaMode::Undefined)))
+            .format(rgbx_f32)
             .build();
 
         let input = vec![0.5f32; 20 * 20 * 4];
@@ -1974,7 +1978,7 @@ mod tests {
         let pixels = vec![RGBA::new(128u8, 128, 128, 255); 20 * 20];
         let img = Img::new(pixels, 20, 20);
 
-        let out = resize_4ch(img.as_ref(), 10, 10, PixelDescriptor::RGBA8_SRGB, &config);
+        let out = resize_4ch(img.as_ref(), 10, 10, PixelFormat::RGBA8_SRGB, &config);
         assert_eq!(out.width(), 10);
         assert_eq!(out.height(), 10);
 
@@ -2009,7 +2013,7 @@ mod tests {
         // Use linear mode so composite path is engaged (path 2)
         let config = ResizeConfig::builder(10, 10, 10, 10)
             .filter(Filter::Lanczos)
-            .format(PixelDescriptor::RGBA8_SRGB)
+            .format(PixelFormat::RGBA8_SRGB)
             .linear()
             .build();
 
@@ -2022,7 +2026,7 @@ mod tests {
             pixel[3] = 128;
         }
 
-        let bg = SolidBackground::white(PixelDescriptor::RGBA8_SRGB);
+        let bg = SolidBackground::white(PixelFormat::RGBA8_SRGB);
         let output = Resizer::with_background(&config, bg)
             .unwrap()
             .resize(&input);
@@ -2038,7 +2042,7 @@ mod tests {
     fn resizer_composite_matches_streaming() {
         let config = ResizeConfig::builder(20, 20, 10, 10)
             .filter(Filter::Lanczos)
-            .format(PixelDescriptor::RGBA8_SRGB)
+            .format(PixelFormat::RGBA8_SRGB)
             .linear()
             .build();
 
@@ -2051,14 +2055,14 @@ mod tests {
         }
 
         // Resizer path
-        let bg1 = SolidBackground::white(PixelDescriptor::RGBA8_SRGB);
+        let bg1 = SolidBackground::white(PixelFormat::RGBA8_SRGB);
         let resizer_output = Resizer::with_background(&config, bg1)
             .unwrap()
             .resize(&input);
 
         // Streaming path
         use crate::streaming::StreamingResize;
-        let bg2 = SolidBackground::white(PixelDescriptor::RGBA8_SRGB);
+        let bg2 = SolidBackground::white(PixelFormat::RGBA8_SRGB);
         let mut streamer = StreamingResize::with_background(&config, bg2).unwrap();
         let mut streaming_output = Vec::new();
         for y in 0..20 {
@@ -2094,11 +2098,17 @@ mod tests {
     #[test]
     fn rejects_premultiplied_input() {
         let config = ResizeConfig::builder(10, 10, 5, 5)
-            .format(PixelDescriptor::RGBA8_SRGB.with_alpha(Some(AlphaMode::Premultiplied)))
+            .format(
+                PixelFormat::RGBA8_SRGB
+                    .with_alpha(AlphaMode::Premultiplied)
+                    .unwrap(),
+            )
             .build();
 
         let bg = SolidBackground::white(
-            PixelDescriptor::RGBA8_SRGB.with_alpha(Some(AlphaMode::Premultiplied)),
+            PixelFormat::RGBA8_SRGB
+                .with_alpha(AlphaMode::Premultiplied)
+                .unwrap(),
         );
         let result = Resizer::with_background(&config, bg);
         assert!(
@@ -2114,7 +2124,7 @@ mod tests {
     fn f32_composite_opaque_bg() {
         let config = ResizeConfig::builder(10, 10, 10, 10)
             .filter(Filter::Lanczos)
-            .format(PixelDescriptor::RGBAF32_LINEAR)
+            .format(PixelFormat::RGBAF32_LINEAR)
             .build();
 
         // Semi-transparent input: RGBA = [0.5, 0.3, 0.1, 0.5]
@@ -2126,7 +2136,7 @@ mod tests {
             pixel[3] = 0.5;
         }
 
-        let bg = SolidBackground::from_linear(1.0, 1.0, 1.0, 1.0, PixelDescriptor::RGBAF32_LINEAR);
+        let bg = SolidBackground::from_linear(1.0, 1.0, 1.0, 1.0, PixelFormat::RGBAF32_LINEAR);
         let output = Resizer::with_background(&config, bg)
             .unwrap()
             .resize_f32(&input);
@@ -2148,7 +2158,7 @@ mod tests {
     fn test_resize_u16_constant_color() {
         let config = ResizeConfig::builder(20, 20, 10, 10)
             .filter(Filter::Lanczos)
-            .format(PixelDescriptor::RGBA16_SRGB)
+            .format(PixelFormat::RGBA16_SRGB)
             .build();
 
         let mut input = vec![0u16; 20 * 20 * 4];
@@ -2180,7 +2190,7 @@ mod tests {
     fn test_resize_u16_into_matches_alloc() {
         let config = ResizeConfig::builder(20, 20, 10, 10)
             .filter(Filter::Lanczos)
-            .format(PixelDescriptor::RGBA16_SRGB)
+            .format(PixelFormat::RGBA16_SRGB)
             .build();
 
         let input = vec![40000u16; 20 * 20 * 4];
@@ -2196,7 +2206,7 @@ mod tests {
     fn test_resize_u16_upscale() {
         let config = ResizeConfig::builder(10, 10, 20, 20)
             .filter(Filter::Lanczos)
-            .format(PixelDescriptor::RGBA16_SRGB)
+            .format(PixelFormat::RGBA16_SRGB)
             .build();
 
         let mut input = vec![0u16; 10 * 10 * 4];
@@ -2224,7 +2234,7 @@ mod tests {
     fn test_resize_u16_rgb_3ch() {
         let config = ResizeConfig::builder(16, 16, 8, 8)
             .filter(Filter::Lanczos)
-            .format(PixelDescriptor::RGB16_SRGB)
+            .format(PixelFormat::RGB16_SRGB)
             .build();
 
         let mut input = vec![0u16; 16 * 16 * 3];
@@ -2250,7 +2260,7 @@ mod tests {
     fn test_resize_u16_gray() {
         let config = ResizeConfig::builder(16, 16, 8, 8)
             .filter(Filter::Lanczos)
-            .format(PixelDescriptor::GRAY16_SRGB)
+            .format(PixelFormat::GRAY16_SRGB)
             .build();
 
         let input = vec![50000u16; 16 * 16];
@@ -2279,7 +2289,7 @@ mod tests {
     fn hfirst_streaming_f32_rejects_adversarial_size() {
         let mut cfg = ResizeConfig::builder(4, 4, 2, 2)
             .filter(Filter::Lanczos)
-            .format(PixelDescriptor::RGB8_SRGB)
+            .format(PixelFormat::RGB8_SRGB)
             .srgb()
             .build();
         cfg.in_width = u32::MAX;
@@ -2308,14 +2318,14 @@ mod tests {
         remaining: core::sync::atomic::AtomicUsize,
     }
 
-    impl enough::Stop for CountdownStop {
-        fn check(&self) -> Result<(), enough::StopReason> {
+    impl how_far::Stop for CountdownStop {
+        fn check(&self) -> Result<(), how_far::StopReason> {
             if self
                 .remaining
                 .fetch_sub(1, core::sync::atomic::Ordering::Relaxed)
                 == 0
             {
-                return Err(enough::StopReason::Cancelled);
+                return Err(how_far::StopReason::Cancelled);
             }
             Ok(())
         }
@@ -2333,7 +2343,7 @@ mod tests {
             remaining: core::sync::atomic::AtomicUsize::new(10),
         };
         let result = resizer.try_resize_into(&input, &mut output, &stop);
-        assert_eq!(result, Err(enough::StopReason::Cancelled));
+        assert_eq!(result, Err(how_far::StopReason::Cancelled));
 
         // And the allocating variant propagates the same error.
         let mut resizer = Resizer::new(&cfg);
@@ -2342,7 +2352,7 @@ mod tests {
         };
         assert_eq!(
             resizer.try_resize(&input, &stop),
-            Err(enough::StopReason::Cancelled)
+            Err(how_far::StopReason::Cancelled)
         );
 
         // A generous token completes and matches the infallible path.
@@ -2369,7 +2379,7 @@ mod tests {
         };
         assert_eq!(
             resizer.try_resize_into(&input, &mut output, &stop),
-            Err(enough::StopReason::Cancelled)
+            Err(how_far::StopReason::Cancelled)
         );
     }
 }

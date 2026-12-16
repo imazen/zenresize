@@ -3,8 +3,7 @@ name: CI
 on:
   push:
     branches: [main]
-  pull_request:
-    branches: [main]
+  pull_request: {}
 
 concurrency:
   # `github.head_ref` is set ONLY on pull_request events. On a push it is
@@ -34,8 +33,6 @@ jobs:
             os: ubuntu-24.04-arm
           - name: macOS arm64
             os: macos-latest
-          - name: macOS x64
-            os: macos-26-intel
           - name: Windows x64
             os: windows-latest
           - name: Windows arm64
@@ -43,17 +40,18 @@ jobs:
             # colorutils-rs dev-dep crashes LLVM on aarch64-windows (erydanos codegen bug)
             strip-colorutils: true
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - name: Strip local paths
         shell: bash
         run: sed -i.bak 's|, path = "../zenblend"||g' Cargo.toml && rm -f Cargo.lock
       - uses: dtolnay/rust-toolchain@stable
-      - name: Strip dev-deps and benches (erydanos LLVM crash on aarch64-windows)
+      - name: Strip dev dependencies while preserving SIMD test control
         if: matrix.strip-colorutils
         shell: bash
         run: |
           awk '
-            /^\[dev-dependencies\]/ { skip=1; next }
+            /^\[dev-dependencies\]/ { print; skip=1; next }
+            skip && /^archmage =/ { print; next }
             /^\[target\..*dev-dependencies\]/ { skip=1; next }
             /^\[\[bench\]\]/ { skip=1; next }
             /bench-simd-competitors/ { next }
@@ -63,6 +61,16 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Run tests (default features)
         run: cargo test ${{ matrix.strip-colorutils && '--lib' || '' }}
+      - name: Magic and exact alpha oracles with scalar dispatch
+        if: ${{ !matrix.strip-colorutils }}
+        env:
+          ZENRESIZE_MAGIC_SCALAR: "1"
+        run: |
+          cargo test --test magic_paths
+          cargo test --lib fused_integer_output_matches_exact_division -- --test-threads=1
+      - name: Test optional pixel conversion
+        if: ${{ !matrix.strip-colorutils }}
+        run: cargo test --features convert --test convert
       - name: Run tests (no_std)
         if: ${{ !matrix.strip-colorutils }}
         run: cargo test --no-default-features --lib
@@ -72,8 +80,10 @@ jobs:
   i686:
     name: Test (Linux i686)
     runs-on: ubuntu-latest
+    env:
+      CROSS_CONTAINER_OPTS: --security-opt seccomp=unconfined
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - name: Strip local paths
         shell: bash
         run: sed -i.bak 's|, path = "../zenblend"||g' Cargo.toml && rm -f Cargo.lock
@@ -91,7 +101,7 @@ jobs:
     name: WASM test
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - name: Strip local paths
         shell: bash
         run: sed -i.bak 's|, path = "../zenblend"||g' Cargo.toml && rm -f Cargo.lock
@@ -106,11 +116,29 @@ jobs:
         env:
           RUSTFLAGS: "-C target-feature=+simd128"
 
+      - name: Run portable Magic and exact alpha-output oracles
+        run: |
+          cargo test --target wasm32-wasip1 --test magic_paths
+          cargo test --target wasm32-wasip1 --test rgb8_exact
+          cargo test --target wasm32-wasip1 --test rgba8_q14_exact
+          cargo test --target wasm32-wasip1 --lib simd::wasm128::cache_tests
+          cargo test --target wasm32-wasip1 --lib fused_integer_output_matches_exact_division -- --test-threads=1
+          cargo test --target wasm32-wasip1 --lib packed_i12_lut_matches_every_signed_input_and_tail
+        env:
+          RUSTFLAGS: "-C target-feature=+simd128"
+          CARGO_TARGET_WASM32_WASIP1_RUNNER: wasmtime
+
+      - name: Test optional pixel conversion on WASM
+        run: cargo test --target wasm32-wasip1 --features convert --test convert
+        env:
+          RUSTFLAGS: "-C target-feature=+simd128,+relaxed-simd"
+          CARGO_TARGET_WASM32_WASIP1_RUNNER: wasmtime
+
   clippy:
     name: Clippy
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - name: Strip local paths
         shell: bash
         run: sed -i.bak 's|, path = "../zenblend"||g' Cargo.toml && rm -f Cargo.lock
@@ -125,7 +153,7 @@ jobs:
     name: Format
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - name: Strip local paths
         shell: bash
         run: sed -i.bak 's|, path = "../zenblend"||g' Cargo.toml && rm -f Cargo.lock
@@ -139,7 +167,7 @@ jobs:
     name: MSRV
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - name: Strip local paths
         shell: bash
         run: sed -i.bak 's|, path = "../zenblend"||g' Cargo.toml && rm -f Cargo.lock
@@ -153,7 +181,7 @@ jobs:
     name: Coverage
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - name: Strip local paths
         shell: bash
         run: sed -i.bak 's|, path = "../zenblend"||g' Cargo.toml && rm -f Cargo.lock
@@ -163,7 +191,7 @@ jobs:
       - name: Generate coverage
         run: cargo llvm-cov --lcov --output-path lcov.info
       - name: Upload coverage
-        uses: codecov/codecov-action@v5
+        uses: codecov/codecov-action@v7
         with:
           files: lcov.info
           fail_ci_if_error: false

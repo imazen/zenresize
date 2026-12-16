@@ -1,5 +1,5 @@
 # zenresize public API — additions from non-default features
-# features: avx512,bench-simd-competitors,pretty-safe,std
+# features: avx512,bench-simd-competitors,convert,pretty-safe,std
 # (regenerated on every `cargo test` by zenutils-apidoc; ZEN_API_DOC=check verifies, =off skips).
 # Encodings: crate-name prefix stripped; auto traits collapse to a
 # count + exceptions; trait impls collapse to one roster line per
@@ -7,4 +7,42 @@
 # impls omitted; re-export duplicates annotated `[also: path]`.
 # DO NOT EDIT BY HAND — commit regenerated changes with the code.
 
-(no additional public surface)
+## summary
+#
+#   pub types (struct/enum/trait/alias)         3
+#   pub consts/statics                          2
+#   inherent methods                            2
+#   enum variants                               7
+#   trait roster entries (type × trait)         7
+#   auto-trait-complete types                   2
+#   auto-trait exceptions                       1
+#
+# per-module pub lines:
+#   (root)                           14
+
+## items (14 lines)
+
+#[non_exhaustive] pub enum ConvertResizeError
+pub ConvertResizeError::Allocation
+pub ConvertResizeError::Config
+pub ConvertResizeError::Conversion
+pub ConvertResizeError::Limit
+pub ConvertResizeError::Stopped(enough::reason::StopReason)
+pub ConvertResizeError::Stream
+pub ConvertResizeError::Views
+pub struct ConvertResizeLimits
+pub const fn ConvertResizeLimits::new(u64, u64, u64) -> Self
+pub struct ConvertedResize
+pub const fn ConvertedResize::estimated_working_bytes(&self) -> u64
+pub fn ConvertedResize::resize_into(&mut self, zenpixels::pixel::view::PixelView<'_>, zenpixels::pixel::view::PixelViewMut<'_>, &dyn enough::Stop) -> core::result::Result<(), whereat::at::At<ConvertResizeError>>
+pub fn ConvertedResize::try_new(&ResizeConfig, ConvertResizeLimits) -> core::result::Result<Self, whereat::at::At<ConvertResizeError>>
+
+## trait impls (2 types)
+
+ConvertResizeError: Debug, Display, Error, enough::reason::AsStopReason
+ConvertResizeLimits: Clone, Copy, Debug
+
+## auto traits
+
+2 types implement all of: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+ConvertedResize: !RefUnwindSafe !Sync !UnwindSafe

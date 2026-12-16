@@ -7,7 +7,7 @@
 //!
 //! Run: cargo test --test alpha_transition_zone -- --nocapture
 
-use zenresize::{AlphaMode, Filter, PixelDescriptor, ResizeConfig, Resizer};
+use zenresize::{AlphaMode, Filter, PixelFormat, ResizeConfig, Resizer};
 
 /// Create a vertical alpha edge: left half bright white opaque, right half transparent.
 /// Single row repeated for all rows (1D edge analysis).
@@ -39,8 +39,12 @@ fn resize_premul(
 ) -> Vec<f32> {
     let config = ResizeConfig::builder(in_w, in_h, out_w, out_h)
         .filter(filter)
-        .input(PixelDescriptor::RGBA8_SRGB)
-        .output(PixelDescriptor::RGBAF32_LINEAR.with_alpha(Some(AlphaMode::Premultiplied)))
+        .input(PixelFormat::RGBA8_SRGB)
+        .output(
+            PixelFormat::RGBAF32_LINEAR
+                .with_alpha(AlphaMode::Premultiplied)
+                .unwrap(),
+        )
         .linear()
         .build();
     Resizer::new(&config).resize_u8_to_f32(input)

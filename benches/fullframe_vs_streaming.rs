@@ -70,7 +70,7 @@ fn fullframe_resize(config: &zenresize::ResizeConfig, input: &[u8]) -> Vec<u8> {
 
 fn streaming_resize(config: &zenresize::ResizeConfig, input: &[u8]) -> Vec<u8> {
     let in_w = config.in_width as usize;
-    let channels = config.input.channels();
+    let channels = config.channels();
     let row_len = in_w * channels;
     let in_h = config.in_height as usize;
 
@@ -94,7 +94,7 @@ fn streaming_resize(config: &zenresize::ResizeConfig, input: &[u8]) -> Vec<u8> {
 }
 
 fn hfirst_streaming_resize(config: &zenresize::ResizeConfig, input: &[u8]) -> Vec<u8> {
-    let ch = config.input.channels();
+    let ch = config.channels();
     if ch == 4 {
         // Use i16 path for 4ch sRGB
         zenresize::resize_hfirst_streaming(config, input).expect("hfirst streaming failed")
@@ -107,7 +107,7 @@ fn hfirst_streaming_resize(config: &zenresize::ResizeConfig, input: &[u8]) -> Ve
 #[allow(dead_code)]
 fn streaming_resize_batch(config: &zenresize::ResizeConfig, input: &[u8], batch: usize) -> Vec<u8> {
     let in_w = config.in_width as usize;
-    let channels = config.input.channels();
+    let channels = config.channels();
     let row_len = in_w * channels;
     let in_h = config.in_height as usize;
 
@@ -177,13 +177,13 @@ fn compare_quality(label: &str, config: &zenresize::ResizeConfig, input: &[u8]) 
     };
 
     // Determine paths from config
-    let channels = config.input.channels();
-    let is_u8 = config.input.channel_type() == zenresize::ChannelType::U8;
+    let channels = config.channels();
+    let is_u8 = config.input_sample_type() == zenresize::SampleType::U8;
     let input_tf = config.effective_input_transfer();
     let output_tf = config.effective_output_transfer();
-    let needs_premul = config.input.alpha == Some(zenresize::AlphaMode::Straight);
-    let _linearize = input_tf == zenresize::TransferFunction::Srgb
-        && output_tf == zenresize::TransferFunction::Srgb;
+    let needs_premul = config.needs_premultiply();
+    let _linearize =
+        input_tf == zenresize::Transfer::Srgb && output_tf == zenresize::Transfer::Srgb;
 
     let actual_linearize = config.needs_linearization();
     // Path selection mirrors resize.rs: path 0 = sRGB i16 (4ch, no linearize),
@@ -235,7 +235,7 @@ fn scenarios() -> Vec<Scenario> {
                    out_h: u32,
                    build: fn(u32, u32, u32, u32) -> zenresize::ResizeConfig| {
         let config = build(in_w, in_h, out_w, out_h);
-        let channels = config.input.channels();
+        let channels = config.channels();
         let input = make_gradient(in_w, in_h, channels);
         out.push(Scenario {
             label,
@@ -252,7 +252,7 @@ fn scenarios() -> Vec<Scenario> {
     fn srgb4(in_w: u32, in_h: u32, out_w: u32, out_h: u32) -> zenresize::ResizeConfig {
         zenresize::ResizeConfig::builder(in_w, in_h, out_w, out_h)
             .filter(zenresize::Filter::Lanczos)
-            .format(zenresize::PixelDescriptor::RGBA8_SRGB)
+            .format(zenresize::PixelFormat::RGBA8_SRGB)
             .srgb()
             .build()
     }
@@ -261,7 +261,7 @@ fn scenarios() -> Vec<Scenario> {
     fn linear4(in_w: u32, in_h: u32, out_w: u32, out_h: u32) -> zenresize::ResizeConfig {
         zenresize::ResizeConfig::builder(in_w, in_h, out_w, out_h)
             .filter(zenresize::Filter::Lanczos)
-            .format(zenresize::PixelDescriptor::RGBX8_SRGB)
+            .format(zenresize::PixelFormat::RGBX8_SRGB)
             .linear()
             .build()
     }
@@ -270,7 +270,7 @@ fn scenarios() -> Vec<Scenario> {
     fn f32_3ch(in_w: u32, in_h: u32, out_w: u32, out_h: u32) -> zenresize::ResizeConfig {
         zenresize::ResizeConfig::builder(in_w, in_h, out_w, out_h)
             .filter(zenresize::Filter::Lanczos)
-            .format(zenresize::PixelDescriptor::RGB8_SRGB)
+            .format(zenresize::PixelFormat::RGB8_SRGB)
             .linear()
             .build()
     }
@@ -279,7 +279,7 @@ fn scenarios() -> Vec<Scenario> {
     fn f32_4ch_alpha(in_w: u32, in_h: u32, out_w: u32, out_h: u32) -> zenresize::ResizeConfig {
         zenresize::ResizeConfig::builder(in_w, in_h, out_w, out_h)
             .filter(zenresize::Filter::Lanczos)
-            .format(zenresize::PixelDescriptor::RGBA8_SRGB)
+            .format(zenresize::PixelFormat::RGBA8_SRGB)
             .linear()
             .build()
     }
@@ -485,17 +485,17 @@ fn main() {
     println!("╠════════════════════════════════════════════════════════════════════════════╣");
 
     for s in &all {
-        let ch = s.config.input.channels();
+        let ch = s.config.channels();
         let in_bytes = s.in_w as usize * s.in_h as usize * ch;
         let h_row_len = s.out_w as usize * ch;
 
         // Fullframe intermediate: h_row_len × in_h (path-dependent element size)
-        let is_u8 = s.config.input.channel_type() == zenresize::ChannelType::U8;
+        let is_u8 = s.config.input_sample_type() == zenresize::SampleType::U8;
         let input_tf = s.config.effective_input_transfer();
         let output_tf = s.config.effective_output_transfer();
-        let needs_premul = s.config.input.alpha == Some(zenresize::AlphaMode::Straight);
-        let linearize = input_tf == zenresize::TransferFunction::Srgb
-            && output_tf == zenresize::TransferFunction::Srgb;
+        let needs_premul = s.config.needs_premultiply();
+        let linearize =
+            input_tf == zenresize::Transfer::Srgb && output_tf == zenresize::Transfer::Srgb;
 
         let elem_size = if is_u8 && ch == 4 && !linearize && !needs_premul {
             1 // u8 sRGB path

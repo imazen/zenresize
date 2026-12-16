@@ -34,7 +34,7 @@ fn run(
     config: &zenresize::ResizeConfig,
     input: &[u8],
 ) -> Vec<u8> {
-    let channels = config.input.channels();
+    let channels = config.channels();
     let row_len = config.in_width as usize * channels;
     let in_h = config.in_height as usize;
     let mut output =
@@ -135,7 +135,7 @@ zenbench::main!(|suite| {
         // Non-linear sRGB: the no-mask arm takes the I16Srgb path.
         let config = zenresize::ResizeConfig::builder(s.in_w, s.in_h, s.out_w, s.out_h)
             .filter(zenresize::Filter::Lanczos)
-            .format(zenresize::PixelDescriptor::RGBA8_SRGB)
+            .format(zenresize::PixelFormat::RGBA8_SRGB)
             .srgb()
             .build();
 

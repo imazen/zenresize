@@ -1,29 +1,48 @@
 <!-- GENERATED FROM README.md by zenutils gen-readme-crates.sh — DO NOT EDIT. -->
 
-# zenresize
+# <img src="https://raw.githubusercontent.com/imazen/zenresize/main/assets/icon.svg" width="32" height="32" align="absmiddle" alt=""> zenresize
 
-zenresize is a SIMD-accelerated image resampling library with crop, resize, and canvas padding in streaming or fullframe modes. Pure Rust, `#![forbid(unsafe_code)]` by default, `no_std`-compatible.
+
+<a href="#license--support">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://www.imazen.io/badges/zenresize-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="https://www.imazen.io/badges/zenresize-light.svg">
+    <img alt="Imazen-Supported zenresize spec plate" src="https://www.imazen.io/badges/zenresize.svg">
+  </picture>
+</a>
+
+High-quality image resampling with crop, resize, compositing, and canvas padding in streaming or full-frame modes.
 
 ## Quick start
 
 ```toml
 [dependencies]
-zenresize = "0.3"
+zenresize = "0.4"
 ```
 
 ```rust
-use zenresize::{Resizer, ResizeConfig, Filter, PixelDescriptor};
+use zenresize::{Resizer, ResizeConfig, Filter, PixelFormat};
 
 let input = vec![128u8; 1024 * 768 * 4]; // RGBA pixels
 
 let config = ResizeConfig::builder(1024, 768, 512, 384)
     .filter(Filter::Lanczos)
-    .format(PixelDescriptor::RGBA8_SRGB)
+    .format(PixelFormat::RGBA8_SRGB)
     .build();
 
 let output = Resizer::new(&config).resize(&input);
 assert_eq!(output.len(), 512 * 384 * 4);
 ```
+
+
+## Optional pixel conversion
+
+Enable `convert` to resize between zenpixels descriptors with `ConvertedResize`. Compatible 1-, 3-, and 4-channel u8 and u16 layouts and linear f16 and f32 layouts use native streaming. Matching RGBA or BGRA views keep the original channel order throughout. A red/blue swap between compatible layouts uses the row converter at the output. Compatible integer depth changes also use the native input and output kernels.
+
+Gamut and other format changes use premultiplied linear RGBA f32 in strips of at most 1,024 pixels. The converter enables bulk sRGB transfer, strip packing, and byte-layout kernels. The plan owns one decoded input row alongside the normal ring and coefficients and writes into the caller's output without a second full image.
+
+`ConvertResizeLimits` caps image pixels, estimated working bytes, and channel-tap work before allocation. Build the plan from a `ResizeConfig` whose input and output formats match the views. The view descriptors supply byte strides independently of the config. Conversion supports the standard layout, alpha, gamut, range, and transfer routes provided by zenpixels-convert. Routes that require an external ICC engine return a conversion error. The plan reports its estimated owned working bytes for per-request admission.
+
 
 ## Errors
 
@@ -57,7 +76,7 @@ All operations work in the streaming API. Crop and padding also work independent
 
 | Operation | What it does | Builder method |
 |-----------|-------------|----------------|
-| **Resize** | Resample to new dimensions with a choice of 31 filters | `.filter(Filter::Lanczos)` |
+| **Resize** | Resample to new dimensions with a choice of 33 filters | `.filter(Filter::Lanczos)` |
 | **Fit** | Aspect-preserving resize to a target box | `.fit(FitMode::Fit, max_w, max_h)` |
 | **Crop** | Extract a rectangular region from the input | `.crop(x, y, w, h)` |
 | **Pad** | Add solid-color border around the output | `.padding(top, right, bottom, left)` |
@@ -71,7 +90,7 @@ The pipeline order is always: **crop** (input side) -> **resize** -> **pad** (ou
 ## Features
 
 - **Crop, resize, and pad** -- independently or combined, streaming or fullframe
-- 31 resampling filters (Lanczos, Mitchell, Robidoux, Ginseng, etc.)
+- 33 resampling filters (Lanczos, Mitchell, Robidoux, Ginseng, etc.)
 - sRGB-aware linear-light processing for correct gamma handling
 - Row-at-a-time streaming API for pipeline integration
 - `Resizer` struct for amortizing weight computation across repeated resizes
@@ -88,11 +107,11 @@ The pipeline order is always: **crop** (input side) -> **resize** -> **pad** (ou
 `Resizer` pre-computes weight tables from the config. Reusing one across images with the same dimensions and filter saves the weight computation cost.
 
 ```rust
-use zenresize::{Resizer, ResizeConfig, Filter, PixelDescriptor};
+use zenresize::{Resizer, ResizeConfig, Filter, PixelFormat};
 
 let config = ResizeConfig::builder(1024, 1024, 512, 512)
     .filter(Filter::Lanczos)
-    .format(PixelDescriptor::RGBA8_SRGB)
+    .format(PixelFormat::RGBA8_SRGB)
     .build();
 
 let mut resizer = Resizer::new(&config);
@@ -110,7 +129,7 @@ For pipelines that already work in linear f32:
 ```rust
 let config = ResizeConfig::builder(1024, 1024, 512, 512)
     .filter(Filter::Lanczos)
-    .format(PixelDescriptor::RGBAF32_LINEAR)
+    .format(PixelFormat::RGBAF32_LINEAR)
     .build();
 
 let mut resizer = Resizer::new(&config);
@@ -122,8 +141,8 @@ Cross-format resizing (u8 sRGB input, f32 linear output, or any combination):
 ```rust
 let mut resizer = Resizer::new(&ResizeConfig::builder(w, h, out_w, out_h)
     .filter(Filter::Lanczos)
-    .input(PixelDescriptor::RGBA8_SRGB)
-    .output(PixelDescriptor::RGBAF32_LINEAR)
+    .input(PixelFormat::RGBA8_SRGB)
+    .output(PixelFormat::RGBAF32_LINEAR)
     .build());
 
 let output_f32: Vec<f32> = resizer.resize_u8_to_f32(&input_u8);
@@ -134,11 +153,11 @@ let output_f32: Vec<f32> = resizer.resize_u8_to_f32(&input_u8);
 Push input rows one at a time, pull output rows as they become available. Uses a V-first pipeline internally: the H-filter runs only `out_height` times (once per output row) instead of `in_height` times.
 
 ```rust
-use zenresize::{StreamingResize, ResizeConfig, Filter, PixelDescriptor};
+use zenresize::{StreamingResize, ResizeConfig, Filter, PixelFormat};
 
 let config = ResizeConfig::builder(1000, 800, 500, 400)
     .filter(Filter::Lanczos)
-    .format(PixelDescriptor::RGBA8_SRGB)
+    .format(PixelFormat::RGBA8_SRGB)
     .build();
 
 let mut stream = StreamingResize::new(&config);
@@ -195,14 +214,14 @@ while let Some(out_row) = stream.next_output_row_f32() {
 Resize foreground images onto a background in a single pass. Compositing happens in premultiplied linear f32 space between the vertical filter and unpremultiply -- no extra buffer copy.
 
 ```rust
-use zenresize::{StreamingResize, ResizeConfig, Filter, PixelDescriptor, SolidBackground, BlendMode};
+use zenresize::{StreamingResize, ResizeConfig, Filter, PixelFormat, SolidBackground, BlendMode};
 
 let config = ResizeConfig::builder(800, 600, 400, 300)
     .filter(Filter::Lanczos)
-    .format(PixelDescriptor::RGBA8_SRGB)
+    .format(PixelFormat::RGBA8_SRGB)
     .build();
 
-let bg = SolidBackground::white(PixelDescriptor::RGBA8_SRGB);
+let bg = SolidBackground::white(PixelFormat::RGBA8_SRGB);
 let mut stream = StreamingResize::with_background(&config, bg)
     .expect("compositing config")
     .with_blend_mode(BlendMode::SrcOver); // default; 31 modes available
@@ -222,13 +241,13 @@ Background types: `SolidBackground` (constant color), `SliceBackground` (borrow 
 Apply per-pixel masks to control where the foreground is visible. Masks are applied between resize and compositing, so rounded corners over a white background produce white corners (not transparent-over-black).
 
 ```rust
-use zenresize::{StreamingResize, ResizeConfig, PixelDescriptor, SolidBackground, RoundedRectMask};
+use zenresize::{StreamingResize, ResizeConfig, PixelFormat, SolidBackground, RoundedRectMask};
 
 let config = ResizeConfig::builder(800, 600, 400, 300)
-    .format(PixelDescriptor::RGBA8_SRGB)
+    .format(PixelFormat::RGBA8_SRGB)
     .build();
 
-let bg = SolidBackground::white(PixelDescriptor::RGBA8_SRGB);
+let bg = SolidBackground::white(PixelFormat::RGBA8_SRGB);
 let mask = RoundedRectMask::new(400, 300, 20.0);
 let stream = StreamingResize::with_background(&config, bg)
     .expect("compositing config")
@@ -242,12 +261,12 @@ Mask types re-exported from [zenblend](https://crates.io/crates/zenblend): `Roun
 Extract a rectangular region from the input before resizing. The streaming API accepts full-width input rows; the resizer skips rows outside the vertical range and extracts the horizontal region internally.
 
 ```rust
-use zenresize::{StreamingResize, ResizeConfig, Filter, PixelDescriptor};
+use zenresize::{StreamingResize, ResizeConfig, Filter, PixelFormat};
 
 // Crop a 400x300 region starting at (100, 50), resize to 200x150
 let config = ResizeConfig::builder(1000, 800, 200, 150)
     .filter(Filter::Lanczos)
-    .format(PixelDescriptor::RGBA8_SRGB)
+    .format(PixelFormat::RGBA8_SRGB)
     .crop(100, 50, 400, 300)
     .build();
 
@@ -267,7 +286,7 @@ Crop without resize (extract only):
 ```rust
 // Extract 400x300 at (100, 50), no resize
 let config = ResizeConfig::builder(1000, 800, 400, 300)
-    .format(PixelDescriptor::RGBA8_SRGB)
+    .format(PixelFormat::RGBA8_SRGB)
     .crop(100, 50, 400, 300)
     .build();
 ```
@@ -286,19 +305,19 @@ a center-anchored source crop) without reaching for a separate layout crate.
 | `FitMode::Stretch` | Ignores aspect, stretches to exact bounds. | Non-photo UI assets |
 
 ```rust
-use zenresize::{FitMode, ResizeConfig, Filter, PixelDescriptor};
+use zenresize::{FitMode, ResizeConfig, Filter, PixelFormat};
 
 // 1600×900 source, fit into 800×600 letterbox → 800×450, no crop.
 let config = ResizeConfig::builder(1600, 900, 0, 0)
     .filter(Filter::Lanczos)
-    .format(PixelDescriptor::RGBA8_SRGB)
+    .format(PixelFormat::RGBA8_SRGB)
     .fit(FitMode::Fit, 800, 600)
     .build();
 assert_eq!((config.out_width, config.out_height), (800, 450));
 
 // Same source, Cover: center-cropped to 4:3, output exactly 800×600.
 let config = ResizeConfig::builder(1600, 900, 0, 0)
-    .format(PixelDescriptor::RGBA8_SRGB)
+    .format(PixelFormat::RGBA8_SRGB)
     .fit(FitMode::Cover, 800, 600)
     .build();
 assert_eq!((config.out_width, config.out_height), (800, 600));
@@ -342,7 +361,7 @@ let mut resizer = StreamingResize::new(&config).with_orientation(orient.into());
 ```
 
 `Orientation` (re-exported from `zenpixels`) has the full group algebra —
-`compose`, `inverse`, `from_exif`, `to_exif`, `swaps_axes` — so you can
+`then`, `inverse`, `from_exif`, `to_exif`, `swaps_axes`, `keeps_row_index` — so you can
 build up composed transforms (e.g. EXIF orient + explicit 180°) and hand
 the result to zenresize with one `.into()`.
 
@@ -351,12 +370,12 @@ the result to zenresize with one `.into()`.
 Add a solid-color border around the resized output. The total output becomes `(left + width + right)` by `(top + height + bottom)`.
 
 ```rust
-use zenresize::{StreamingResize, ResizeConfig, Filter, PixelDescriptor};
+use zenresize::{StreamingResize, ResizeConfig, Filter, PixelFormat};
 
 // Resize 1000x800 -> 500x400, then add 20px black border
 let config = ResizeConfig::builder(1000, 800, 500, 400)
     .filter(Filter::Lanczos)
-    .format(PixelDescriptor::RGBA8_SRGB)
+    .format(PixelFormat::RGBA8_SRGB)
     .padding_uniform(20)
     .padding_color([0.0, 0.0, 0.0, 1.0])
     .build();
@@ -381,7 +400,7 @@ Asymmetric letterboxing:
 
 ```rust
 let config = ResizeConfig::builder(1000, 800, 500, 400)
-    .format(PixelDescriptor::RGBA8_SRGB)
+    .format(PixelFormat::RGBA8_SRGB)
     .padding(40, 0, 40, 0)              // 40px top/bottom only
     .padding_color([0.0, 0.0, 0.0, 1.0])
     .build();
@@ -392,7 +411,7 @@ Padding without resize:
 
 ```rust
 let config = ResizeConfig::builder(500, 400, 500, 400)
-    .format(PixelDescriptor::RGBA8_SRGB)
+    .format(PixelFormat::RGBA8_SRGB)
     .padding_uniform(10)
     .padding_color([1.0, 1.0, 1.0, 1.0]) // white border
     .build();
@@ -413,7 +432,7 @@ All three operations compose naturally:
 // Extract 800x600 region, resize to 400x300, add 10px white border
 let config = ResizeConfig::builder(2000, 1500, 400, 300)
     .filter(Filter::Lanczos)
-    .format(PixelDescriptor::RGBA8_SRGB)
+    .format(PixelFormat::RGBA8_SRGB)
     .crop(200, 100, 800, 600)
     .padding_uniform(10)
     .padding_color([1.0, 1.0, 1.0, 1.0])
@@ -427,13 +446,13 @@ let config = ResizeConfig::builder(2000, 1500, 400, 300)
 All resize operations take a `ResizeConfig` built with the builder pattern.
 
 ```rust
-use zenresize::{ResizeConfig, Filter, PixelDescriptor};
+use zenresize::{ResizeConfig, Filter, PixelFormat};
 
 let config = ResizeConfig::builder(in_w, in_h, out_w, out_h)
     .filter(Filter::Lanczos)        // resampling filter (default: Robidoux)
-    .format(PixelDescriptor::RGBA8_SRGB)  // sets both input and output format
-    .input(PixelDescriptor::RGBA8_SRGB)   // or set them separately
-    .output(PixelDescriptor::RGBA8_SRGB)
+    .format(PixelFormat::RGBA8_SRGB)  // sets both input and output format
+    .input(PixelFormat::RGBA8_SRGB)   // or set them separately
+    .output(PixelFormat::RGBA8_SRGB)
     .linear()                        // resize in linear light (default)
     .srgb()                          // resize in sRGB space (faster, slight quality loss)
     .resize_sharpen(15.0)            // sharpen during resampling (% negative lobe, default: 0)
@@ -467,8 +486,8 @@ config.in_width         // u32 (full source width)
 config.in_height        // u32 (full source height)
 config.out_width        // u32 (content output width, before padding)
 config.out_height       // u32 (content output height, before padding)
-config.input            // PixelDescriptor
-config.output           // PixelDescriptor
+config.input            // PixelFormat
+config.output           // PixelFormat
 config.linear           // bool
 config.post_sharpen     // f32
 config.post_blur_sigma  // f32
@@ -492,7 +511,7 @@ config.total_output_row_len() // total_output_width * channels
 
 ## Pixel Formats
 
-`PixelDescriptor` (from [zenpixels](https://crates.io/crates/zenpixels)) describes pixel format, channel layout, alpha mode, and transfer function in one value.
+`PixelFormat` (from [zenpixels](https://crates.io/crates/zenpixels)) pairs a `SampleLayout` (`SampleType` + `ChannelOrder`) with a `ColorSpace` (primaries, transfer function, alpha mode, and signal range) in one value. Builder methods also accept `Copy` `ParametricFormat` values directly.
 
 ### Supported formats
 
@@ -512,19 +531,19 @@ Cross-format resize is supported: any input type to any output type (u8 <-> u16 
 
 ### Transfer functions
 
-All five transfer functions work with all channel types and layouts:
+All five transfer curve families work with all sample types and channel orders:
 
 | Transfer | Description |
 |----------|-------------|
-| `Srgb` | Standard sRGB gamma (default) |
-| `Linear` | Linear light (identity) |
-| `Bt709` | BT.709 broadcast gamma |
-| `Pq` | HDR10 Perceptual Quantizer |
-| `Hlg` | Hybrid Log-Gamma (HDR) |
+| `Transfer::Srgb` | Standard sRGB gamma (default) |
+| `Transfer::Linear` | Linear light (identity) |
+| `Transfer::Bt709` | BT.709 broadcast gamma (`Bt601` and `Smpte240` share the same curve) |
+| `Transfer::Pq` | HDR10 Perceptual Quantizer |
+| `Transfer::Hlg(HlgMode::Scene)` | Hybrid Log-Gamma (scene-referred HDR) |
 
 ### Channel order
 
-**Channel order doesn't matter.** The sRGB transfer function is the same for R, G, and B, and the convolution kernels operate on N floats per pixel. Pass BGRA data as `RGBA8_SRGB` -- no swizzling needed. (Use `BGRA8_SRGB` if you want the descriptor to be semantically accurate, but the resize output is identical either way.)
+**Channel order doesn't matter.** The sRGB transfer function is the same for R, G, and B, and the convolution kernels operate on N floats per pixel. Pass BGRA data as `RGBA8_SRGB` -- no swizzling needed. (Use `BGRA8_SRGB` if you want the format to be semantically accurate, but the resize output is identical either way.)
 
 ### Color space (`.linear()` / `.srgb()`)
 
@@ -533,7 +552,7 @@ All five transfer functions work with all channel types and layouts:
 
 ## Filters
 
-31 filters covering a range of sharpness/smoothness tradeoffs:
+33 filters covering a range of sharpness/smoothness tradeoffs:
 
 | Filter | Category | Window | Notes |
 |--------|----------|--------|-------|
@@ -541,6 +560,8 @@ All five transfer functions work with all channel types and layouts:
 | `Lanczos2` | Sinc | 2.0 | Less ringing than Lanczos-3. |
 | `Robidoux` | Cubic | 2.0 | **Default.** Balanced sharpness/smoothness. |
 | `RobidouxSharp` | Cubic | 2.0 | More detail, slight ringing. |
+| `MagicKernelSharp` | Quadratic | 2.5 | 2013 formula; author-recommended general-purpose Magic variant. |
+| `MagicKernelSharp2021` | Quadratic | 4.5 | Wider support; smaller identity-scale residual than 2013. |
 | `Mitchell` | Cubic | 2.0 | Mitchell-Netravali (B=1/3, C=1/3). Balanced blur/ringing. |
 | `CatmullRom` | Cubic | 2.0 | Catmull-Rom spline (B=0, C=0.5). |
 | `Ginseng` | Jinc-sinc | 3.0 | Jinc-windowed sinc. Excellent for upscaling. |
@@ -552,13 +573,15 @@ All five transfer functions work with all channel types and layouts:
 
 Plus `LanczosSharp`, `Lanczos2Sharp`, `RobidouxFast`, `GinsengSharp`, `CubicFast`, `Cubic`, `CubicSharp`, `CatmullRomFast`, `CatmullRomFastSharp`, `MitchellFast`, `NCubic`, `NCubicSharp`, `RawLanczos2`, `RawLanczos2Sharp`, `RawLanczos3`, `RawLanczos3Sharp`, `Jinc`, `Linear`, `LegacyIDCTFilter`.
 
-Sharp variants use a slightly reduced blur factor for tighter kernels. Fast variants use smaller windows.
+The new Magic Kernel Sharp formula is independently derived from the [published mathematics](https://johncostella.com/magic/); it does not change the default. See [validation notes](docs/magic-kernel.md).
+
+Imageflow Sharp variants use a slightly reduced blur factor for tighter kernels. Fast variants use smaller windows.
 
 ```rust
 use zenresize::Filter;
 
 let f = Filter::default();      // Robidoux
-let all = Filter::all();        // &[Filter] -- all 31 variants
+let all = Filter::all();        // &[Filter] -- all 33 variants
 ```
 
 ## imgref Integration
@@ -567,7 +590,7 @@ Typed wrappers for the [imgref](https://crates.io/crates/imgref) + [rgb](https:/
 
 ```rust
 use zenresize::{resize_4ch, resize_3ch, resize_gray8};
-use zenresize::{ResizeConfig, Filter, PixelDescriptor};
+use zenresize::{ResizeConfig, Filter, PixelFormat};
 use imgref::ImgVec;
 use rgb::RGBA8;
 
@@ -575,11 +598,11 @@ let config = ResizeConfig::builder(0, 0, 0, 0) // dimensions overridden by imgre
     .filter(Filter::Lanczos)
     .build();
 
-// 4-channel: pass a PixelDescriptor to control alpha handling
+// 4-channel: pass a PixelFormat to control alpha handling
 let output: ImgVec<RGBA8> = resize_4ch(
     img.as_ref(),                   // ImgRef<RGBA8>
     512, 384,                       // output dimensions
-    PixelDescriptor::RGBA8_SRGB,
+    PixelFormat::RGBA8_SRGB,
     &config,
 );
 
@@ -612,12 +635,12 @@ apples-to-apples per-call comparison (which `paired_bench` does).
 
 ## Limitations
 
-- No f16 channel type (f32 and u16 cover HDR use cases)
+- No f16 sample type (f32 and u16 cover HDR use cases)
 - No narrow/video signal range -- full range only
 - Premultiplied input is incompatible with compositing (unpremultiply first, or the pipeline returns `CompositeError::PremultipliedInput`)
-- GrayAlpha and Oklab pixel layouts are not supported
+- GrayAlpha, Oklab, ICC, and display-referred HLG pixel formats are not supported
 
-## License
+## License & Support
 
 Dual-licensed: [AGPL-3.0](https://github.com/imazen/zenresize/blob/main/LICENSE-AGPL3) or [commercial](https://github.com/imazen/zenresize/blob/main/LICENSE-COMMERCIAL).
 
@@ -642,28 +665,20 @@ Support sustainable and secure software; swap patch tuesday for patch leap-year.
 
 See [LICENSE-COMMERCIAL](https://github.com/imazen/zenresize/blob/main/LICENSE-COMMERCIAL) for details.
 
-## Image tech I maintain
+## Part of the Imazen Ecosystem
 
 | | |
 |:--|:--|
-| **Codecs** ¹ | [zenjpeg] · [zenpng] · [zenwebp] · [zengif] · [zenavif] · [zenjxl] · [zenjxl-decoder] · [jxl-encoder] · [zenbitmaps] · [heic] · [zentiff] · [zenpdf] · [zensvg] · [zenjp2] · [zenraw] · [ultrahdr] |
-| Codec internals | [zenrav1e] · [rav1d-safe] · [zenravif] · [zenavif-parse] · [zenavif-serialize] |
-| Compression | [zenflate] · [zenzop] · [zenzstd] |
-| Processing | **zenresize** · [zenquant] · [zenblend] · [zenfilters] · [zensally] · [zentone] |
-| Pixels & color | [zenpixels] · [zenpixels-convert] · [linear-srgb] · [garb] · [zenyuv] |
-| Pipeline & framework | [zenpipe] · [zencodec] · [zencodecs] · [zenlayout] · [zennode] · [zenwasm] · [zentract] |
-| Metrics | [zensim] · [fast-ssim2] · [butteraugli] · [zenmetrics] · [resamplescope-rs] |
-| Pickers & ML | [zenanalyze] · [zenpredict] · [zenpicker] · [zenanalyze-api] |
-| Test corpora | [codec-corpus] · [imazen-26] |
-| Products | [Imageflow] image engine ([.NET][imageflow-dotnet] · [Node][imageflow-node] · [Go][imageflow-go]) · [Imageflow Server] · [ImageResizer] (C#) |
+| **Codecs** ¹ | [zenjpeg] · [zenpng] · [zenwebp] · [zengif] · [zenavif] · [zenjxl] · [zenjxl-decoder] · [jxl-encoder] · [zenbitmaps] · [zentiff] · [ultrahdr] |
+| Internals & compression | [rav1d-safe] · [zenavif-parse] · [zenavif-serialize] · [zenav1-svt] · [zenflate] · [zenzstd] · [zenhash] |
+| Processing & color | **zenresize** · [zenquant] · [zenblend] · [zenfilters] · [zensally] · [zentone] · [zenpixels] · [zenpixels-convert] · [linear-srgb] · [garb] · [zenyuv] · [lcms] |
+| Pipeline, metrics & ML | [zenpipe] · [zencodec] · [zencodecs] · [zenlayout] · [zennode] · [zenwasm] · [zensim] · [zensim-regress] · [fast-ssim2] · [butteraugli] · [zenanalyze] · [zenpredict] · [zenpicker] · [zenanalyze-api] · [imazen-26] |
+| Rust foundations | [archmage] · [magetypes] · [magemath] · [enough] · [how-far] · [how-far-really] · [whereat] · [zenbench] · [winarm-cpufeatures] · [cargo-copter] · [cargo-read] |
+| Products & catalog | [Imageflow] ([.NET][imageflow-dotnet] · [Node][imageflow-node] · [Go][imageflow-go]) · [Imageflow Server] · [ImageResizer] (C#) · [All 80+ crates & support tiers](https://www.imazen.io/open-source) · [All Products Pack](https://www.imazen.io/pricing) |
 
-<sub>¹ pure-Rust, `#![forbid(unsafe_code)]` codecs, as of 2026</sub>
+<sub>¹ 100% safe, pure-Rust codecs</sub>
 
-### General Rust awesomeness
-
-[zenbench] · [archmage] · [magetypes] · [enough] · [whereat] · [cargo-copter] · [zenutils]
-
-[Open source](https://www.imazen.io/open-source) · [@imazen](https://github.com/imazen) · [@lilith](https://github.com/lilith) · [lib.rs/~lilith](https://lib.rs/~lilith)
+[Imazen Open Source](https://www.imazen.io/open-source) · [All Products Pack ($1+)](https://www.imazen.io/pricing) · [@imazen](https://github.com/imazen) · [@lilith](https://github.com/lilith) · [lib.rs/~lilith](https://lib.rs/~lilith)
 
 [zenjpeg]: https://github.com/imazen/zenjpeg
 [zenpng]: https://github.com/imazen/zenpng
@@ -674,21 +689,15 @@ See [LICENSE-COMMERCIAL](https://github.com/imazen/zenresize/blob/main/LICENSE-C
 [zenjxl-decoder]: https://github.com/imazen/zenjxl-decoder
 [jxl-encoder]: https://github.com/imazen/jxl-encoder
 [zenbitmaps]: https://github.com/imazen/zenbitmaps
-[heic]: https://github.com/imazen/heic
 [zentiff]: https://github.com/imazen/zenextras
-[zenpdf]: https://github.com/imazen/zenextras
-[zensvg]: https://github.com/imazen/zenextras
-[zenjp2]: https://github.com/imazen/zenextras
-[zenraw]: https://github.com/imazen/zenraw
 [ultrahdr]: https://github.com/imazen/ultrahdr
-[zenrav1e]: https://github.com/imazen/zenrav1e
 [rav1d-safe]: https://github.com/imazen/rav1d-safe
-[zenravif]: https://github.com/imazen/cavif-rs
 [zenavif-parse]: https://github.com/imazen/zenavif
 [zenavif-serialize]: https://github.com/imazen/zenavif
+[zenav1-svt]: https://github.com/imazen/zenav1-svt
 [zenflate]: https://github.com/imazen/zenflate
-[zenzop]: https://github.com/imazen/zenzop
 [zenzstd]: https://github.com/imazen/zenzstd
+[zenhash]: https://github.com/imazen/zenhash
 [zenquant]: https://github.com/imazen/zenquant
 [zenblend]: https://github.com/imazen/zenblend
 [zenfilters]: https://github.com/imazen/zenpipe
@@ -699,31 +708,33 @@ See [LICENSE-COMMERCIAL](https://github.com/imazen/zenresize/blob/main/LICENSE-C
 [linear-srgb]: https://github.com/imazen/linear-srgb
 [garb]: https://github.com/imazen/garb
 [zenyuv]: https://github.com/imazen/zenjpeg
+[lcms]: https://github.com/imazen/lcms
 [zenpipe]: https://github.com/imazen/zenpipe
 [zencodec]: https://github.com/imazen/zencodec
 [zencodecs]: https://github.com/imazen/zenpipe
 [zenlayout]: https://github.com/imazen/zenpipe
 [zennode]: https://github.com/imazen/zennode
 [zenwasm]: https://github.com/imazen/zenwasm
-[zentract]: https://github.com/imazen/zentract
 [zensim]: https://github.com/imazen/zensim
+[zensim-regress]: https://github.com/imazen/zensim
 [fast-ssim2]: https://github.com/imazen/fast-ssim2
 [butteraugli]: https://github.com/imazen/butteraugli
-[zenmetrics]: https://github.com/imazen/zenmetrics
-[resamplescope-rs]: https://github.com/imazen/resamplescope-rs
 [zenanalyze]: https://github.com/imazen/zenanalyze
 [zenpredict]: https://github.com/imazen/zenanalyze
 [zenpicker]: https://github.com/imazen/zenanalyze
 [zenanalyze-api]: https://github.com/imazen/zenanalyze
-[codec-corpus]: https://github.com/imazen/codec-corpus
 [imazen-26]: https://github.com/imazen/imazen-26
-[zenbench]: https://github.com/imazen/zenbench
 [archmage]: https://github.com/imazen/archmage
 [magetypes]: https://github.com/imazen/archmage
+[magemath]: https://github.com/imazen/archmage
 [enough]: https://github.com/imazen/enough
+[how-far]: https://github.com/imazen/how-far
+[how-far-really]: https://github.com/imazen/how-far
 [whereat]: https://github.com/lilith/whereat
+[zenbench]: https://github.com/imazen/zenbench
+[winarm-cpufeatures]: https://github.com/imazen/winarm-cpufeatures
 [cargo-copter]: https://github.com/imazen/cargo-copter
-[zenutils]: https://github.com/imazen/zenutils
+[cargo-read]: https://github.com/imazen/cargo-read
 [Imageflow]: https://github.com/imazen/imageflow
 [Imageflow Server]: https://github.com/imazen/imageflow-dotnet-server
 [ImageResizer]: https://github.com/imazen/resizer

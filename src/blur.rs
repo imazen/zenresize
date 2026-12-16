@@ -11,7 +11,7 @@ use alloc::vec::Vec;
 
 use crate::simd;
 use crate::weights::F32WeightTable;
-use enough::{Stop, StopReason};
+use how_far::{Stop, StopReason};
 
 /// Maximum blur radius in pixels. Limits kernel to 61 taps (radius=30).
 const MAX_RADIUS: usize = 30;
@@ -100,9 +100,7 @@ pub(crate) fn blur_f32(
 
     // === Horizontal pass ===
     for y in 0..h {
-        if y & 31 == 0 {
-            stop.check()?;
-        }
+        stop.check()?;
         let in_start = y * row_len;
         padded_row[..row_len].copy_from_slice(&data[in_start..in_start + row_len]);
         // Trailing padding is already zero from allocation (and stays zero).
@@ -119,9 +117,7 @@ pub(crate) fn blur_f32(
     let mut row_ptrs: Vec<&[f32]> = Vec::with_capacity(max_taps);
 
     for out_y in 0..h {
-        if out_y & 31 == 0 {
-            stop.check()?;
-        }
+        stop.check()?;
         let left = v_weights.left[out_y];
         let tap_count = v_weights.tap_count(out_y);
         let weights = v_weights.weights(out_y);
@@ -141,6 +137,34 @@ pub(crate) fn blur_f32(
         );
     }
     Ok(())
+}
+
+// Whole conversion vectors per chunk keep rounding at the original tail only.
+const POSTPROCESS_CHUNK: usize = 1 << 18;
+
+fn convert_chunks<I, O>(
+    input: &[I],
+    output: &mut [O],
+    stop: &dyn Stop,
+    convert: fn(&[I], &mut [O]),
+) -> Result<(), StopReason> {
+    for (src, dst) in input
+        .chunks(POSTPROCESS_CHUNK)
+        .zip(output.chunks_mut(POSTPROCESS_CHUNK))
+    {
+        stop.check()?;
+        convert(src, dst);
+    }
+    Ok(())
+}
+
+fn copy_for_blur(data: &[f32], stop: &dyn Stop) -> Result<Vec<f32>, StopReason> {
+    let mut copy = Vec::with_capacity(data.len());
+    for src in data.chunks(POSTPROCESS_CHUNK) {
+        stop.check()?;
+        copy.extend_from_slice(src);
+    }
+    Ok(copy)
 }
 
 /// In-place Gaussian blur of a u8 buffer (width × height × channels).
@@ -165,15 +189,13 @@ pub(crate) fn blur_u8(
 
     // Convert u8 → f32
     let mut f32_buf = vec![0.0f32; len];
-    simd::u8_to_f32_row(&data[..len], &mut f32_buf);
+    convert_chunks(&data[..len], &mut f32_buf, stop, simd::u8_to_f32_row)?;
 
     // Blur in f32
     blur_f32(&mut f32_buf, width, height, channels, sigma, stop)?;
 
     // Convert f32 → u8
-    stop.check()?;
-    simd::f32_to_u8_row(&f32_buf, &mut data[..len]);
-    Ok(())
+    convert_chunks(&f32_buf, &mut data[..len], stop, simd::f32_to_u8_row)
 }
 
 /// In-place unsharp mask of a u8 buffer (width × height × channels).
@@ -202,14 +224,17 @@ pub(crate) fn unsharp_mask_u8(
 
     // Convert u8 → f32
     let mut original = vec![0.0f32; len];
-    simd::u8_to_f32_row(&data[..len], &mut original);
+    convert_chunks(&data[..len], &mut original, stop, simd::u8_to_f32_row)?;
 
     // Blur a copy
-    let mut blurred = original.clone();
+    let mut blurred = copy_for_blur(&original, stop)?;
     blur_f32(&mut blurred, width, height, channels, sigma, stop)?;
 
     // sharp = original + amount * (original - blurred), clamped to [0, 1]
-    for (original, blurred) in original.chunks_mut(1 << 18).zip(blurred.chunks(1 << 18)) {
+    for (original, blurred) in original
+        .chunks_mut(POSTPROCESS_CHUNK)
+        .zip(blurred.chunks(POSTPROCESS_CHUNK))
+    {
         stop.check()?;
         for (original, &blurred) in original.iter_mut().zip(blurred) {
             let v = *original + amount * (*original - blurred);
@@ -218,8 +243,7 @@ pub(crate) fn unsharp_mask_u8(
     }
 
     // Convert f32 → u8
-    simd::f32_to_u8_row(&original, &mut data[..len]);
-    Ok(())
+    convert_chunks(&original, &mut data[..len], stop, simd::f32_to_u8_row)
 }
 
 /// In-place unsharp mask of an f32 buffer (width × height × channels).
@@ -243,11 +267,14 @@ pub(crate) fn unsharp_mask_f32(
         .expect("unsharp_mask_f32: width * height * channels overflows usize");
 
     // Blur a copy
-    let mut blurred = data[..len].to_vec();
+    let mut blurred = copy_for_blur(&data[..len], stop)?;
     blur_f32(&mut blurred, width, height, channels, sigma, stop)?;
 
     // sharp = original + amount * (original - blurred)
-    for (data, blurred) in data[..len].chunks_mut(1 << 18).zip(blurred.chunks(1 << 18)) {
+    for (data, blurred) in data[..len]
+        .chunks_mut(POSTPROCESS_CHUNK)
+        .zip(blurred.chunks(POSTPROCESS_CHUNK))
+    {
         stop.check()?;
         for (data, &blurred) in data.iter_mut().zip(blurred) {
             *data = (*data + amount * (*data - blurred)).clamp(0.0, 1.0);
@@ -297,7 +324,15 @@ mod tests {
         let original = data.clone();
 
         // sigma=0.1 means radius=ceil(0.3)=1, but center weight dominates
-        blur_f32(&mut data, w as u32, h as u32, ch, 0.1, &enough::Unstoppable).unwrap();
+        blur_f32(
+            &mut data,
+            w as u32,
+            h as u32,
+            ch,
+            0.1,
+            &how_far::Unstoppable,
+        )
+        .unwrap();
 
         let max_diff: f32 = data
             .iter()
@@ -313,7 +348,7 @@ mod tests {
         let h = 16u32;
         let ch = 4usize;
         let mut data = vec![128u8; w as usize * h as usize * ch];
-        blur_u8(&mut data, w, h, ch, 1.5, &enough::Unstoppable).unwrap();
+        blur_u8(&mut data, w, h, ch, 1.5, &how_far::Unstoppable).unwrap();
         // Uniform input should stay uniform (or very close)
         for &v in &data {
             assert!(

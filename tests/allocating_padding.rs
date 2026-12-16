@@ -4,7 +4,7 @@
 //! was set. Padding worked only via `StreamingResize`. These tests pin the
 //! allocating path to the streaming path's behavior.
 
-use zenresize::{PixelDescriptor, ResizeConfig, Resizer};
+use zenresize::{PixelFormat, ResizeConfig, Resizer};
 
 fn at(out: &[u8], w: usize, x: usize, y: usize) -> [u8; 4] {
     let i = (y * w + x) * 4;
@@ -21,7 +21,7 @@ fn allocating_resize_applies_uniform_padding() {
         .take(4 * 4 * 4)
         .collect();
     let cfg = ResizeConfig::builder(4, 4, 2, 2)
-        .format(PixelDescriptor::RGBA8_SRGB)
+        .format(PixelFormat::RGBA8_SRGB)
         .padding(1, 1, 1, 1)
         .padding_color([0.0, 1.0, 0.0, 1.0]) // green, sRGB space
         .build();
@@ -49,7 +49,7 @@ fn allocating_resize_asymmetric_padding_dims() {
         .take(10 * 10 * 4)
         .collect();
     let cfg = ResizeConfig::builder(10, 10, 4, 4)
-        .format(PixelDescriptor::RGBA8_SRGB)
+        .format(PixelFormat::RGBA8_SRGB)
         .padding(2, 3, 1, 0)
         .padding_color([0.0, 0.0, 0.0, 0.0])
         .build();
@@ -72,7 +72,7 @@ fn allocating_resize_no_padding_unchanged() {
         .take(8 * 8 * 4)
         .collect();
     let cfg = ResizeConfig::builder(8, 8, 4, 4)
-        .format(PixelDescriptor::RGBA8_SRGB)
+        .format(PixelFormat::RGBA8_SRGB)
         .build();
     let out = Resizer::new(&cfg).resize(&src);
     assert_eq!(out.len(), 4 * 4 * 4);
@@ -90,7 +90,7 @@ fn allocating_resize_no_padding_unchanged() {
 #[test]
 fn try_new_rejects_padded_canvas_that_overflows_usize() {
     let cfg = ResizeConfig::builder(1, 1, 1, 1)
-        .format(PixelDescriptor::RGBA8_SRGB)
+        .format(PixelFormat::RGBA8_SRGB)
         .padding(1 << 31, 0, 0, 1 << 31)
         .max_output_pixels(None)
         .build();
@@ -104,7 +104,7 @@ fn try_new_rejects_padded_canvas_that_overflows_usize() {
 fn try_new_rejects_padded_canvas_over_pixel_cap() {
     // Inner 1 MP passes the cap on its own; the 400 MP padded canvas must not.
     let cfg = ResizeConfig::builder(100, 100, 1000, 1000)
-        .format(PixelDescriptor::RGBA8_SRGB)
+        .format(PixelFormat::RGBA8_SRGB)
         .padding(9500, 9500, 9500, 9500)
         .build();
     assert!(

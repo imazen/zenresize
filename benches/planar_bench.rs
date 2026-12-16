@@ -8,7 +8,10 @@
 
 use zenbench::criterion_compat::*;
 use zenbench::{criterion_group, criterion_main};
-use zenresize::{AlphaMode, Filter, PixelDescriptor, PlaneResizer, ResizeConfig, Resizer};
+use zenresize::{
+    AlphaMode, ChannelOrder, ColorSpace, Filter, PixelFormat, PlaneResizer, ResizeConfig, Resizer,
+    SampleLayout, SampleType,
+};
 
 // ---------------------------------------------------------------------------
 // Test dimensions: (width, height, label)
@@ -45,7 +48,7 @@ fn planar_vs_interleaved(c: &mut Criterion) {
             let mut output = vec![0u8; (out_w as usize) * (out_h as usize) * 4];
             let config = ResizeConfig::builder(w, h, out_w, out_h)
                 .filter(FILTER)
-                .format(PixelDescriptor::RGBX8_SRGB)
+                .format(PixelFormat::RGBX8_SRGB)
                 .srgb()
                 .build();
             let mut resizer = Resizer::new(&config);
@@ -61,7 +64,7 @@ fn planar_vs_interleaved(c: &mut Criterion) {
             let mut output = vec![0u8; (out_w as usize) * (out_h as usize) * 4];
             let config = ResizeConfig::builder(w, h, out_w, out_h)
                 .filter(FILTER)
-                .format(PixelDescriptor::RGBA8_SRGB)
+                .format(PixelFormat::RGBA8_SRGB)
                 .srgb()
                 .build();
             let mut resizer = Resizer::new(&config);
@@ -149,7 +152,13 @@ fn f32_planar_vs_interleaved(c: &mut Criterion) {
             let mut output = vec![0.0f32; (out_w as usize) * (out_h as usize) * 4];
             let config = ResizeConfig::builder(w, h, out_w, out_h)
                 .filter(FILTER)
-                .format(PixelDescriptor::RGBAF32_LINEAR.with_alpha(Some(AlphaMode::Undefined)))
+                .format(
+                    PixelFormat::new(
+                        SampleLayout::new(SampleType::F32, ChannelOrder::Rgbx),
+                        ColorSpace::LINEAR_SRGB.with_alpha(AlphaMode::Undefined),
+                    )
+                    .unwrap(),
+                )
                 .build();
             let mut resizer = Resizer::new(&config);
 
@@ -166,7 +175,7 @@ fn f32_planar_vs_interleaved(c: &mut Criterion) {
             let mut outputs = [pout.clone(), pout.clone(), pout.clone()];
             let config = ResizeConfig::builder(w, h, out_w, out_h)
                 .filter(FILTER)
-                .format(PixelDescriptor::GRAYF32_LINEAR)
+                .format(PixelFormat::GRAYF32_LINEAR)
                 .build();
             let mut resizer = Resizer::new(&config);
 
@@ -195,11 +204,11 @@ fn f32_planar_vs_interleaved(c: &mut Criterion) {
 
             let full_config = ResizeConfig::builder(w, h, out_w, out_h)
                 .filter(FILTER)
-                .format(PixelDescriptor::GRAYF32_LINEAR)
+                .format(PixelFormat::GRAYF32_LINEAR)
                 .build();
             let half_config = ResizeConfig::builder(half_w, half_h, out_half_w, out_half_h)
                 .filter(FILTER)
-                .format(PixelDescriptor::GRAYF32_LINEAR)
+                .format(PixelFormat::GRAYF32_LINEAR)
                 .build();
             let mut full_resizer = Resizer::new(&full_config);
             let mut half_resizer = Resizer::new(&half_config);

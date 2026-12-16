@@ -19,7 +19,7 @@
 //!   The most flexible path.
 
 #[cfg(not(feature = "std"))]
-use alloc::{vec, vec::Vec};
+use alloc::vec::Vec;
 
 use crate::filter::InterpolationDetails;
 use crate::pixel::Element;
@@ -493,8 +493,6 @@ impl<TF: TransferCurve> FromWorking<F32Work, TF> for f32 {
 mod tests {
     use super::*;
     use crate::filter::Filter;
-    #[cfg(not(feature = "std"))]
-    use alloc::vec;
 
     #[test]
     fn u8work_builds_i16_weights() {

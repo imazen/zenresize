@@ -1,38 +1,76 @@
 # Changelog
 
+[![commits since latest release](https://img.shields.io/github/commits-since/imazen/zenresize/latest?style=flat-square)](https://github.com/imazen/zenresize/releases)
+
 ## [Unreleased]
 
+### Added
+
+- Cancellable full-frame resizing through `Resizer::try_resize*` and
+  `try_resize_*_into`. These variants take a `how_far::Stop` and check it
+  during resampling, sharpening, and blur.
+
+## [0.4.0] - 2026-12-09
+
+### Breaking changes
+
+- **Upgraded `zenpixels` to `0.6.0`** (`>=0.6.0, <0.7.0`, replacing `0.2.x`):
+  - `ResizeConfig::{input, output}` now use `zenpixels::PixelFormat` (replacing `PixelDescriptor`). `ResizeConfigBuilder::{format, input, output}` and `resize_4ch` accept `impl Into<PixelFormat>` (so both `PixelFormat` and `Copy` `ParametricFormat` work directly).
+  - `SolidBackground::{from_srgb_u8, from_linear, transparent, white, black}` now accept `impl AsRef<PixelFormat>`.
+  - Renamed `ResizeConfig::input_channel_type()` / `output_channel_type()` to `input_sample_type()` / `output_sample_type()` returning `SampleType`, and updated `effective_input_transfer()` / `effective_output_transfer()` to return `Transfer` (`Bt601` / `Smpte240` share the BT.709 curve; `Hlg(HlgMode::Scene)` is supported; `ColorSpace::RgbCustom` handled via `PixelFormat::transfer`).
+  - Renamed `OrientOutput::is_row_local()` to `keeps_row_index()` to match `zenpixels::Orientation::keeps_row_index()`.
+  - Updated re-exports to `AlphaMode`, `ChannelOrder`, `ColorSpace`, `HlgMode`, `Orientation`, `ParametricColor`, `ParametricFormat`, `PixelFormat`, `Primaries`, `SampleLayout`, `SampleType`, `SignalRange`, `Transfer`.
+  - `ResizeConfig::validate()` now validates `PixelFormat::validate()`, full bit packing, full signal range, supported sample types/channel orders/transfers, and rejects ICC/Oklab/Perceptual/`Hlg(Display(_))` formats.
+- **Upgraded `linear-srgb` to `0.7.1`** (`features = ["transfer"]`):
+  - Migrated to supported `linear_srgb::{default, target_features, precise}` APIs (dropping removed `tokens::*`, `tf::*`, and `*_f64_eval` aliases).
+  - Portable extended signed sRGB lanes with fused single-pass exceptional mask and batched extended fallback; direct `f64`-rounded PQ `u8`/`u16` encoders.
+- `resize_hfirst_streaming` and `resize_hfirst_streaming_f32` now return `Result<Vec<u8>, &'static str>` instead of `Vec<u8>`. They previously panicked on adversarial inputs; they now validate and surface errors.
+
+### Fixed
+
+- Apply output masks in `next_output_row_premul_linear_f32` and `next_output_row_over` before caller-side compositing (#21).
+
+- Preserve overshooting filtered alpha during integer unpremultiplication in direct and paired output rows, using fused AVX2/NEON/WASM and exact scalar conversion.
+
+- Honor lobe-ratio controls in integer weight tables; use f32 for extreme sharpening ratios.
+
+### Added
+
+- Opt-in clean-room `MagicKernelSharp` (2013) and `MagicKernelSharp2021` filters; independent formula and image-oracle tests, with Mitchell response comparison.
+
+### Dependency compatibility
+
+- Replace deprecated transfer and SIMD constructor calls with their supported equivalents. Scalar sRGB tails retain the existing f64-evaluated arithmetic through the pinned linear-srgb compatibility functions.
+
+- Admit archmage/magetypes 0.9.31-beta.1 in the current-main tool graph while retaining compatible stable requirements (`adb8709a`). Strict library lint and all 224 library tests pass.
+
 ### Changed
+
+- Upgrade `archmage` and `magetypes` to `0.9.33`.
+- Batch eight independent signed-i12 sRGB lookups with the original exact clamping and lookup formula (`98fcc245`).
+- Expose adjacent-lane parallelism in signed vertical filtering; NEON shares the vectorizable portable loop.
+- Keep four-channel scalar float accumulators and short AVX2 float vertical rows in registers; reuse AVX2 integer vertical weights across 32 components while preserving arithmetic order (`9e3abeb7`, `5775d299`, `f1e29e8a`).
+- Accept the archmage and magetypes 0.9.31 stable release.
 - **`Cargo.lock` refreshed within the existing requirements — third-party crates only.** 74 registry packages moved (notably `palette 0.7.6 -> 0.7.7`, `pic-scale 0.7.9 -> 0.7.11`, `pic-scale-safe 0.1.10 -> 0.1.12`, `fast_image_resize 6.0.0 -> 6.1.0`, `imgref 1.12.2 -> 1.12.3`, `anyhow 1.0.102 -> 1.0.104`, `libc 0.2.186 -> 0.2.189`). No manifest requirement changed and no zen-family dependency moved — `archmage`, `magetypes`, `linear-srgb`, `zenpixels`, `zenblend`, `zenbench`, `whereat` are byte-identical in the lock, deliberately, because their requirements are governed separately. Verified green on aarch64 against all three CI test configurations (default / `--no-default-features --lib` / `--features pretty-safe`) plus `clippy --all-targets -D warnings` and `fmt --check`; every test count and result is identical to the pre-update baseline (367 tests, 0 failures). `palette 0.7.7` replaces its `fast-srgb8` backend with the new `palette_math` crate, which makes it a live risk for `tests/vs_palette.rs` — that suite is the oracle comparison for our sRGB transfer path, and all 25 of its cases still pass unchanged, as do `golden_outputs` (21), `dispatch_tiers` (3), `alpha_f32_exact` (3), `f16_hfilter_exact` (2) and `unpremul_u8_exhaustive` (3).
 - **`zenpixels` requirement now spans the published minor and the next one**: `">=0.2.10, <0.4.0"` (was `"0.2.10"`). For a `0.x` crate Cargo treats the minor as the major, so the plain requirement meant `^0.2.10` = `>=0.2.10, <0.3.0` and a `zenpixels 0.3.0` release would have been invisible until this manifest was hand-edited. The floor is unchanged and nothing newer is published, so resolution is identical — `cargo metadata --all-features` still resolves exactly one `zenpixels 0.2.16`. Widening every consumer uniformly is what prevents two copies of a `0.x` crate coexisting in one graph with non-unifying types. The standing current-plus-next rule is documented in the zencodec repo's `CLAUDE.md`.
 
 ### Fixed
+- **A padded `StreamingResize` with an output orientation misplaced its padding (#25).** Two bugs, both in `src/streaming.rs`:
+  - With an orientation other than Identity or FlipH, rows are captured into the orientation buffer eagerly after each pushed row. Bottom padding was taken whenever no content row could be produced yet, which is usually the case for the first pushes, so all of the unoriented raster's vertical padding landed above the content. `capture_one_orient_row` now takes bottom padding only after the last content row.
+  - Padded FlipH flipped its reusable padding template in place, so with uneven left/right margins, the previous row's content showed through in the padding columns from the second content row on. It now produces each row into a copy of the template, via `produce_content_row_to_output_buf`, and flips the copy.
+
+  Outputs change only for padded resizes with a non-identity orientation: uneven margins for FlipH, any vertical margin for the others. `tests/orientation_padding.rs` checks the eight orientations against this crate's own unoriented output turned by the EXIF definitions, on a downscale and on a same-size pass.
 - **Pushes to `main` now cancel their superseded CI runs.** `ci.yml` keyed its concurrency group on `${{ github.head_ref || github.run_id }}`. `github.head_ref` is populated only for `pull_request` events, so on a push it was empty and the group fell through to `github.run_id` — unique per run, so no two pushes ever shared a group and `cancel-in-progress` could never fire. Every push started a full matrix that ran to completion even when several commits landed seconds apart. Now keyed on `${{ github.ref }}`, which is set for both event types (`refs/heads/main` on push, `refs/pull/N/merge` on a PR), so PR cancellation is unchanged and consecutive pushes supersede each other.
 
-### QUEUED BREAKING CHANGES
-<!-- Breaking changes that will ship together in the next major (or minor for 0.x) release. -->
-- `resize_hfirst_streaming` and `resize_hfirst_streaming_f32` now return
-  `Result<Vec<u8>, &'static str>` instead of `Vec<u8>`. They previously
-  panicked on adversarial inputs; they now validate and surface errors.
-
 ### Added
-- **Cooperative cancellation on `Resizer`: `try_resize*` / `try_resize_*_into`
-  variants taking `stop: &dyn enough::Stop`.** All nine `*_into` methods now
-  have a fallible `try_` twin (`try_resize_into`, `try_resize_f32_into`,
-  `try_resize_u16_into`, and the six cross-format `try_resize_*_to_*_into`),
-  plus allocating `try_resize` / `try_resize_f32` / `try_resize_u16`. The token
-  is polled every 16 input rows in the push/drain loop, once after the row
-  drain, and inside the post-resize unsharp-mask and blur passes (which now
-  poll per-32-rows in `blur_f32`'s H and V passes and per-4M-elements in the
-  sharpen blend loop). The existing infallible methods delegate with
-  `Unstoppable` and are byte-identical — the golden-checksum suite (21 tests)
-  and the full 380-test suite are unchanged. New `enough` dependency
-  (`default-features = false`, `no_std`-safe). `StreamingResize` needs no
-  token: each `push_row`/`next_output_row` call bounds work to ~one output
-  row, so callers poll between calls. `resize_4ch`/`resize_3ch`/`resize_gray8`
-  in `imgref_impl` likewise poll between rows internally to the caller-owned
-  loop. A `CountdownStop` regression test proves mid-resize propagation and
-  cancelled-vs-infallible output parity.
+- Development tooling only, for a native Confirm of the RGB f32 H-filter candidate; the library is unchanged. `tools/resize-bench` now:
+  - runs a predeclared 15 processes × 100 fixed rounds plan (workload v3; margin 1 %, confidence 0.95, baseline-only so the family is 50), with 86400 s and 3600 s per-group safety caps (902a00e1);
+  - builds its harness from zenbench `98c25fe8`, staged from a verified git archive, and checks that the lock differs from the crates.io 0.1.11 resolution only in zenbench's source and checksum, and that every compiled source matches its staged export (d86c97a3);
+  - records archmage's X64V3/V4/V4x availability in every process record, kept apart from the source-inferred filter tier (3fb19392);
+  - `confirm --scope-cpus/--pin` runs in a system cpuset scope with zenbench's measured-thread pin, under an external `/proc` placement receipt that fails the attempt if the observed masks contradict the request (4ec9876b).
+
+  `benches/profile_coz.rs` gains an `rgb3` mode (synthetic rows, 3-channel f32 workload only), the justfile a `coz-build` recipe, and `tools/coz-profile/stage.sh` builds source-exact baseline/post arms that share one harness and differ only in `src/` (a01ab178).
+- Development tooling only; the library is unchanged. `benches/profile_coz.rs` is a coz causal-profiling harness whose `coz` dev-dependency is Linux-only (d3f67c21), run with `just coz-run <new-profile.jsonl> [rounds]`. The recipe builds with line tables and takes the executable from Cargo's JSON artifact message, never a `deps/` glob (77f7f92a). `tools/hfilter-parity` is an old-vs-new differential of the RGB f32 H-filter at kernel level and through whole resizes, under every dispatch tier (e286b52e). `tools/resize-bench` is a native zenbench Confirm comparison of whole public resizes, with frozen inputs (including a native 12 MP photo), parity before and after timing, and declared acceptance rules (4d40a934). Validation record: `benchmarks/hfilter_parity_2026-10-18.md`.
 - Split README: `README.md` (GitHub, full badges + benchmarks) and a generated
   `README.crates.md` (crates.io, CI badge only) via `readme = "README.crates.md"`;
   `benchmarks/README.md` documents the fair-comparison methodology and pinned-commit
@@ -42,12 +80,12 @@
   locating the `with_mask()` f32-fallback crossover for #3: on aarch64 I16Srgb is
   ahead only at ≤128×128 (≤4%), 256²–1440×1080 is a wash, and F32 is 15-30%
   faster at 4K — so an i16 mask path would be a regression there. Two runs plus
-  the write-up in `benchmarks/mask_e2e_ladder_aarch64_2026-08-29.meta` (0ebe175).
+  the write-up in `benchmarks/mask_e2e_ladder_aarch64_2026-08-29.meta` (195264a).
   x86-64 is unmeasured and may invert the answer, so
   `.github/workflows/bench-mask.yml` runs the same ladder on x64 runners on
   `workflow_dispatch`, with an aarch64 control leg; `benchmarks/README.md`'s
-  record index refreshed from 3 entries to all 7 (49d76e9). Implementation shape
-  and the gating mask tests recorded in `CLAUDE.md` (bd7f0e2, 14e5515).
+  record index refreshed from 3 entries to all 7 (6a51f38). Implementation shape
+  and the gating mask tests recorded in `CLAUDE.md` (f9723e1, 32c47d5).
   The x86-64 leg then ran and **inverted the conclusion**: on an AVX2 Coffee Lake
   runner the f32 fallback costs +5%..+22% at nearly every size and +44% on a
   masked 1080p→4K upscale, so #3 is a target-aware decision rather than a
@@ -120,36 +158,36 @@
   for fit/within/cover math. Ported from zenlayout's `fit_inside` /
   `proportional` / `crop_to_aspect` including the snap-to-target rounding
   logic; brute-force parity verified (`tests/vs_zenlayout.rs`, ~6.25M cases
-  per mode, bit-identical output) (7bc5555).
+  per mode, bit-identical output) (fcb7c54).
 - `ResizeConfigBuilder::fit(mode, max_w, max_h)` — shorthand that sets
   `out_width`/`out_height` (and, for `FitMode::Cover`, a center-anchored
-  source region) in one call (7bc5555).
+  source region) in one call (fcb7c54).
 - `From<zenpixels::Orientation> for OrientOutput` — variant-wise 1:1
   conversion so callers holding a `zenpixels::Orientation` can feed it
   straight to `StreamingResize::with_orientation(...)` without manual
-  matching (7bc5555).
+  matching (fcb7c54).
 - Re-export `zenpixels::Orientation` at `zenresize::Orientation` for
-  convenience (7bc5555).
+  convenience (fcb7c54).
 
 ## [0.3.0] - 2026-04-17
 
 ### Changed
-- **BREAKING:** Remove `zenlayout` dependency and `layout` feature; all layout/execute functions removed (bcc3911)
-- **BREAKING:** Remove `SolidBackground::from_canvas_color` method (bcc3911)
-- **BREAKING:** Remove `zenresize::layout` module (bcc3911)
-- Switch Cargo.toml from `exclude` to `include` whitelist (3c287f4)
+- **BREAKING:** Remove `zenlayout` dependency and `layout` feature; all layout/execute functions removed (6d8330a)
+- **BREAKING:** Remove `SolidBackground::from_canvas_color` method (6d8330a)
+- **BREAKING:** Remove `zenresize::layout` module (6d8330a)
+- Switch Cargo.toml from `exclude` to `include` whitelist (81c44b1)
 
 ### Added
-- Fused decode+premultiply and unpremultiply+encode passes for reduced memory traffic (e462b44)
+- Fused decode+premultiply and unpremultiply+encode passes for reduced memory traffic (96e6d34)
 
 ### Fixed
-- Remove redundant import, fix doc comment continuation, clippy cleanup (ee33412)
+- Remove redundant import, fix doc comment continuation, clippy cleanup (c8f5376)
 
 ## [0.2.2] - 2026-04-08
 
 ### Fixed
-- Remove unsound `uninit_vec` in `alloc_output` (3d0d0bb)
-- Strip target-specific dev-deps on Windows ARM64 CI (c0fbe5c)
+- Remove unsound `uninit_vec` in `alloc_output` (0e98f68)
+- Strip target-specific dev-deps on Windows ARM64 CI (7f45f45)
 
 ## [0.2.1] - 2026-04-06
 

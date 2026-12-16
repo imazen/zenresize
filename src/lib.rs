@@ -1,4 +1,4 @@
-//! High-quality image resampling with 31 filters, streaming API, and SIMD acceleration.
+//! High-quality image resampling with 33 filters, streaming API, and SIMD acceleration.
 //!
 //! `zenresize` provides a standalone resize library extracted from the zenimage/imageflow
 //! image processing pipeline. It supports:
@@ -12,14 +12,14 @@
 //! # Quick Start
 //!
 //! ```
-//! use zenresize::{Resizer, ResizeConfig, Filter, PixelDescriptor};
+//! use zenresize::{Resizer, ResizeConfig, Filter, PixelFormat};
 //!
 //! // Create a 4×4 RGBA test image
 //! let input_pixels = vec![128u8; 4 * 4 * 4];
 //!
 //! let config = ResizeConfig::builder(4, 4, 2, 2)
 //!     .filter(Filter::Lanczos)
-//!     .format(PixelDescriptor::RGBA8_SRGB)
+//!     .format(PixelFormat::RGBA8_SRGB)
 //!     .build();
 //!
 //! let output = Resizer::new(&config).resize(&input_pixels);
@@ -29,10 +29,15 @@
 #![cfg_attr(not(feature = "std"), no_std)]
 #![cfg_attr(not(feature = "pretty-safe"), forbid(unsafe_code))]
 
-#[cfg(not(feature = "std"))]
+#[cfg(any(not(feature = "std"), feature = "convert"))]
 extern crate alloc;
 
 whereat::define_at_crate_info!();
+
+#[cfg(feature = "convert")]
+mod convert;
+#[cfg(feature = "convert")]
+pub use convert::{ConvertResizeError, ConvertResizeLimits, ConvertedResize};
 
 pub(crate) mod blur;
 pub(crate) mod color;
@@ -58,7 +63,8 @@ pub mod simd;
 
 // Re-exports from zenpixels
 pub use zenpixels::{
-    AlphaMode, ChannelLayout, ChannelType, Orientation, PixelDescriptor, TransferFunction,
+    AlphaMode, ChannelOrder, ColorSpace, HlgMode, Orientation, PixelFormat, Primaries,
+    SampleLayout, SampleType, SignalRange, Transfer,
 };
 
 // Re-exports: minimal public API

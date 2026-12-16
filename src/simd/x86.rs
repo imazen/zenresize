@@ -5,7 +5,6 @@
 // 4-row batch functions naturally have many parameters (4 in + 4 out + weights + token).
 #![allow(clippy::too_many_arguments)]
 
-#[cfg(target_arch = "x86_64")]
 use core::arch::x86_64::*;
 
 #[cfg(not(feature = "std"))]
@@ -25,12 +24,11 @@ use magetypes::simd::F16Convert;
 
 // Safe unaligned SIMD load/store — takes references instead of raw pointers.
 // Explicit imports because names overlap with core::arch intrinsics.
-#[cfg(target_arch = "x86_64")]
 use safe_unaligned_simd::x86_64::{
     _mm_loadu_ps, _mm_loadu_si32, _mm_loadu_si64, _mm_loadu_si128, _mm_storeu_ps, _mm_storeu_si64,
     _mm_storeu_si128, _mm256_loadu_ps, _mm256_loadu_si256, _mm256_storeu_ps,
 };
-#[cfg(all(target_arch = "x86_64", feature = "avx512"))]
+#[cfg(feature = "avx512")]
 use safe_unaligned_simd::x86_64::{_mm256_storeu_si256, _mm512_loadu_si512, _mm512_storeu_si512};
 
 // =============================================================================
@@ -39,8 +37,8 @@ use safe_unaligned_simd::x86_64::{_mm256_storeu_si256, _mm512_loadu_si512, _mm51
 
 /// Convert u8 → f32 (÷ 255) using AVX2.
 /// Processes 8 bytes at a time: load 8 u8 → zero-extend to 8×i32 → cvt to 8×f32 → mul by 1/255.
-#[archmage::arcane]
-pub(crate) fn u8_to_f32_row_v3(_token: X64V3Token, input: &[u8], output: &mut [f32]) {
+#[archmage::attune(wrap)]
+pub(crate) fn u8_to_f32_row_v3_t(_token: X64V3Token, input: &[u8], output: &mut [f32]) {
     debug_assert_eq!(input.len(), output.len());
     let len = input.len();
     let scale = _mm256_set1_ps(1.0 / 255.0);
@@ -63,9 +61,28 @@ pub(crate) fn u8_to_f32_row_v3(_token: X64V3Token, input: &[u8], output: &mut [f
     }
 }
 
+#[archmage::attune(v3)]
+fn mul_add_f32x8<const FUSED: bool>(a: __m256, b: __m256, c: __m256) -> __m256 {
+    if FUSED {
+        _mm256_fmadd_ps(a, b, c)
+    } else {
+        _mm256_add_ps(_mm256_mul_ps(a, b), c)
+    }
+}
+
 /// Convert f32 → u8 (× 255 + 0.5, clamp) using AVX2.
-#[archmage::arcane]
-pub(crate) fn f32_to_u8_row_v3(_token: X64V3Token, input: &[f32], output: &mut [u8]) {
+#[archmage::attune(wrap)]
+pub(crate) fn f32_to_u8_row_v3_t(_token: X64V3Token, input: &[f32], output: &mut [u8]) {
+    f32_to_u8_row_inner::<true>(input, output);
+}
+
+#[archmage::attune(wrap)]
+pub(super) fn f32_to_u8_row_exact_v3_t(_token: X64V3Token, input: &[f32], output: &mut [u8]) {
+    f32_to_u8_row_inner::<false>(input, output);
+}
+
+#[archmage::attune(v3)]
+fn f32_to_u8_row_inner<const FUSED: bool>(input: &[f32], output: &mut [u8]) {
     debug_assert_eq!(input.len(), output.len());
     let len = input.len();
     let scale = _mm256_set1_ps(255.0);
@@ -78,7 +95,7 @@ pub(crate) fn f32_to_u8_row_v3(_token: X64V3Token, input: &[f32], output: &mut [
 
     for (in_chunk, out_chunk) in in_chunks.iter().zip(out_chunks.iter_mut()) {
         let floats = _mm256_loadu_ps(in_chunk);
-        let scaled = _mm256_fmadd_ps(floats, scale, half);
+        let scaled = mul_add_f32x8::<FUSED>(floats, scale, half);
         let clamped = _mm256_min_ps(_mm256_max_ps(scaled, zero), max_val);
         let ints = _mm256_cvttps_epi32(clamped);
         // Pack 8×i32 → 8×u8 via two-stage pack
@@ -101,8 +118,8 @@ pub(crate) fn f32_to_u8_row_v3(_token: X64V3Token, input: &[f32], output: &mut [
 }
 
 /// Premultiply alpha in-place using AVX2 (processes 2 RGBA pixels = 8 floats at a time).
-#[archmage::arcane]
-pub(crate) fn premultiply_alpha_row_v3(_token: X64V3Token, row: &mut [f32]) {
+#[archmage::attune(wrap)]
+pub(crate) fn premultiply_alpha_row_v3_t(_token: X64V3Token, row: &mut [f32]) {
     let (chunks, tail) = row.as_chunks_mut::<8>();
 
     for chunk in chunks.iter_mut() {
@@ -130,8 +147,8 @@ pub(crate) fn premultiply_alpha_row_v3(_token: X64V3Token, row: &mut [f32]) {
 /// the reciprocal instead, which multiplied below-threshold RGB by 0 — that
 /// zeroed them (and turned ±inf into NaN) where every other tier leaves them
 /// alone.
-#[archmage::arcane]
-pub(crate) fn unpremultiply_alpha_row_v3(_token: X64V3Token, row: &mut [f32]) {
+#[archmage::attune(wrap)]
+pub(crate) fn unpremultiply_alpha_row_v3_t(_token: X64V3Token, row: &mut [f32]) {
     let threshold = _mm_set1_ps(1.0 / 1024.0);
     let one = _mm_set1_ps(1.0);
 
@@ -154,8 +171,8 @@ pub(crate) fn unpremultiply_alpha_row_v3(_token: X64V3Token, row: &mut [f32]) {
 ///
 /// For each output pixel, accumulate weighted input pixels.
 /// Dispatches to specialized channel-count implementations.
-#[archmage::arcane]
-pub(crate) fn filter_h_row_f32_v3(
+#[archmage::attune(wrap)]
+pub(crate) fn filter_h_row_f32_v3_t(
     _token: X64V3Token,
     input: &[f32],
     output: &mut [f32],
@@ -164,7 +181,6 @@ pub(crate) fn filter_h_row_f32_v3(
 ) {
     match channels {
         4 => filter_h_4ch(_token, input, output, weights),
-        3 => filter_h_3ch(_token, input, output, weights),
         _ => filter_h_generic(_token, input, output, weights, channels),
     }
 }
@@ -183,7 +199,7 @@ pub(crate) fn filter_h_row_f32_v3(
 /// accumulators, collapsing into one RGBA pixel result.
 ///
 /// Remaining taps (0..7) are handled by SSE 128-bit (1 tap at a time).
-#[archmage::rite]
+#[archmage::attune(v3)]
 fn filter_h_4ch(_token: X64V3Token, input: &[f32], output: &mut [f32], weights: &F32WeightTable) {
     let out_width = weights.len();
     let max_taps = weights.max_taps;
@@ -262,36 +278,8 @@ fn filter_h_4ch(_token: X64V3Token, input: &[f32], output: &mut [f32], weights: 
     }
 }
 
-/// Horizontal filter for 3-channel (RGB) data.
-/// Scalar with compiler auto-vectorization.
-#[archmage::rite]
-fn filter_h_3ch(_token: X64V3Token, input: &[f32], output: &mut [f32], weights: &F32WeightTable) {
-    let out_width = weights.len();
-
-    for out_x in 0..out_width {
-        let left = weights.left[out_x] as usize;
-        let w = weights.weights(out_x);
-        let out_offset = out_x * 3;
-
-        let mut acc0 = 0.0f32;
-        let mut acc1 = 0.0f32;
-        let mut acc2 = 0.0f32;
-
-        for (t, &weight) in w.iter().enumerate() {
-            let in_offset = (left + t) * 3;
-            acc0 += input[in_offset] * weight;
-            acc1 += input[in_offset + 1] * weight;
-            acc2 += input[in_offset + 2] * weight;
-        }
-
-        output[out_offset] = acc0;
-        output[out_offset + 1] = acc1;
-        output[out_offset + 2] = acc2;
-    }
-}
-
 /// Horizontal filter for arbitrary channel count.
-#[archmage::rite]
+#[archmage::attune(v3)]
 fn filter_h_generic(
     _token: X64V3Token,
     input: &[f32],
@@ -323,8 +311,8 @@ fn filter_h_generic(
 ///
 /// Row-major loop order: outer loop over rows (amortize weight broadcast),
 /// inner loop over width in blocks of 4×8 floats for instruction-level parallelism.
-#[archmage::arcane]
-pub(crate) fn filter_v_row_f32_v3(
+#[archmage::attune(wrap)]
+pub(crate) fn filter_v_row_f32_v3_t(
     _token: X64V3Token,
     rows: &[&[f32]],
     output: &mut [f32],
@@ -398,8 +386,8 @@ pub(crate) fn filter_v_row_f32_v3(
 ///
 /// For each pixel: `C' = (C * A + 127) / 255`, alpha preserved.
 /// Processes 2 pixels (8 bytes) at a time using i16 multiplication.
-#[archmage::arcane]
-pub(crate) fn premultiply_u8_row_v3(_token: X64V3Token, input: &[u8], output: &mut [u8]) {
+#[archmage::attune(wrap)]
+pub(crate) fn premultiply_u8_row_v3_t(_token: X64V3Token, input: &[u8], output: &mut [u8]) {
     debug_assert_eq!(input.len(), output.len());
 
     let alpha_bcast = _mm_set_epi8(15, 14, 15, 14, 15, 14, 15, 14, 7, 6, 7, 6, 7, 6, 7, 6);
@@ -449,8 +437,8 @@ pub(crate) fn premultiply_u8_row_v3(_token: X64V3Token, input: &[u8], output: &m
 /// version used `_mm_rcp_ps` + one Newton step and `+0.5` truncation, which
 /// is a different rounding and lands one below the reference where the
 /// approximation falls just short of an integer (c=1, a=2: 127 for 128).
-#[archmage::arcane]
-pub(crate) fn unpremultiply_u8_row_v3(_token: X64V3Token, row: &mut [u8]) {
+#[archmage::attune(wrap)]
+pub(crate) fn unpremultiply_u8_row_v3_t(_token: X64V3Token, row: &mut [u8]) {
     let k255 = _mm_set1_epi32(255);
 
     let (chunks, _) = row.as_chunks_mut::<4>();
@@ -495,8 +483,8 @@ pub(crate) fn unpremultiply_u8_row_v3(_token: X64V3Token, row: &mut [u8]) {
 /// weights with implicit i32 accumulation.
 ///
 /// For sRGB-space resize only (no linearization needed).
-#[archmage::arcane]
-pub(crate) fn filter_h_u8_i16_v3(
+#[archmage::attune(wrap)]
+pub(crate) fn filter_h_u8_i16_v3_t(
     _token: X64V3Token,
     input: &[u8],
     output: &mut [u8],
@@ -522,7 +510,7 @@ pub(crate) fn filter_h_u8_i16_v3(
 /// The input slice should include padding beyond the actual pixel data
 /// (from adjacent rows) so all SIMD reads are in bounds.
 /// Edge pixels where padding is insufficient fall back to scalar.
-#[archmage::rite]
+#[archmage::attune(v3)]
 fn filter_h_u8_4ch(_token: X64V3Token, input: &[u8], output: &mut [u8], weights: &I16WeightTable) {
     let out_width = weights.len();
     let groups4 = weights.groups4;
@@ -598,7 +586,7 @@ fn filter_h_u8_4ch(_token: X64V3Token, input: &[u8], output: &mut [u8], weights:
 
 /// Fallback for filter_h_u8_4ch when input lacks SIMD padding.
 /// Uses per-pixel edge checks for safety.
-#[archmage::rite]
+#[archmage::attune(v3)]
 fn filter_h_u8_4ch_with_edge_fallback(
     _token: X64V3Token,
     input: &[u8],
@@ -681,8 +669,8 @@ fn filter_h_u8_4ch_with_edge_fallback(
 /// Processes 4 input rows simultaneously with shared weight computation.
 /// Amortizes outer loop overhead (left offset lookup, weight pointer setup)
 /// across 4 rows. Each row gets its own accumulator chain.
-#[archmage::arcane]
-pub(crate) fn filter_h_u8_i16_4rows_v3(
+#[archmage::attune(wrap)]
+pub(crate) fn filter_h_u8_i16_4rows_v3_t(
     _token: X64V3Token,
     in0: &[u8],
     in1: &[u8],
@@ -702,7 +690,7 @@ pub(crate) fn filter_h_u8_i16_4rows_v3(
 /// Fixed `groups4` loop count (from weight table) enables LLVM unrolling.
 /// Input slices should include SIMD padding from adjacent row data.
 /// Falls back to single-row kernel when padding is insufficient.
-#[archmage::rite]
+#[archmage::attune(v3)]
 fn filter_h_u8_4ch_4rows(
     _token: X64V3Token,
     in0: &[u8],
@@ -856,7 +844,7 @@ fn filter_h_u8_4ch_edge(
 }
 
 /// Scalar fallback for integer horizontal filter (arbitrary channel count).
-#[archmage::rite]
+#[archmage::attune(v3)]
 fn filter_h_u8_generic(
     _token: X64V3Token,
     input: &[u8],
@@ -893,10 +881,10 @@ fn filter_h_u8_generic(
 
 /// Integer horizontal convolution: u8 input → i16 output via i32 accumulator.
 ///
-/// Same madd_epi16 computation as `filter_h_u8_i16_v3`. Only the output pack
+/// Same madd_epi16 computation as `filter_h_u8_i16_v3_t`. Only the output pack
 /// step differs: packs_epi32 → i16 store instead of packs_epi32 → packus_epi16 → u8.
-#[archmage::arcane]
-pub(crate) fn filter_h_u8_to_i16_v3(
+#[archmage::attune(wrap)]
+pub(crate) fn filter_h_u8_to_i16_v3_t(
     _token: X64V3Token,
     input: &[u8],
     output: &mut [i16],
@@ -913,7 +901,7 @@ pub(crate) fn filter_h_u8_to_i16_v3(
 ///
 /// Same 256-bit madd_epi16 accumulation as `filter_h_u8_4ch`. Output step:
 /// packs_epi32 produces 4 i16 values → storeu_si64 writes 8 bytes (4 i16).
-#[archmage::rite]
+#[archmage::attune(v3)]
 fn filter_h_u8_to_i16_4ch(
     _token: X64V3Token,
     input: &[u8],
@@ -985,7 +973,7 @@ fn filter_h_u8_to_i16_4ch(
 
 /// Fallback for filter_h_u8_to_i16_4ch when input lacks SIMD padding.
 /// Uses per-pixel edge checks for safety.
-#[archmage::rite]
+#[archmage::attune(v3)]
 fn filter_h_u8_to_i16_4ch_with_edge_fallback(
     _token: X64V3Token,
     input: &[u8],
@@ -1078,7 +1066,7 @@ fn filter_h_u8_to_i16_4ch_edge(
 }
 
 /// Scalar fallback for u8→i16 integer horizontal filter (arbitrary channel count).
-#[archmage::rite]
+#[archmage::attune(v3)]
 fn filter_h_u8_to_i16_generic(
     _token: X64V3Token,
     input: &[u8],
@@ -1106,10 +1094,10 @@ fn filter_h_u8_to_i16_generic(
 
 /// 4-row batch horizontal filter for 4-channel (RGBA) u8 → i16 output.
 ///
-/// Same shared-weight amortization as `filter_h_u8_i16_4rows_v3`. Output stores
+/// Same shared-weight amortization as `filter_h_u8_i16_4rows_v3_t`. Output stores
 /// i16 values via packs_epi32 → storeu_si64 instead of u8 via packus_epi16.
-#[archmage::arcane]
-pub(crate) fn filter_h_u8_to_i16_4rows_v3(
+#[archmage::attune(wrap)]
+pub(crate) fn filter_h_u8_to_i16_4rows_v3_t(
     _token: X64V3Token,
     in0: &[u8],
     in1: &[u8],
@@ -1125,7 +1113,7 @@ pub(crate) fn filter_h_u8_to_i16_4rows_v3(
 }
 
 /// Inner implementation of 4-row batch u8→i16 horizontal convolution.
-#[archmage::rite]
+#[archmage::attune(v3)]
 fn filter_h_u8_to_i16_4ch_4rows(
     _token: X64V3Token,
     in0: &[u8],
@@ -1261,8 +1249,8 @@ fn filter_h_u8_to_i16_4ch_4rows(
 /// processes them in pairs: loads each input chunk once, accumulates into two
 /// output rows with different weights. This halves memory traffic for the
 /// shared taps.
-#[archmage::arcane]
-pub(crate) fn filter_v_all_u8_i16_v3(
+#[archmage::attune(wrap)]
+pub(crate) fn filter_v_all_u8_i16_v3_t(
     _token: X64V3Token,
     intermediate: &[u8],
     output: &mut [u8],
@@ -1517,8 +1505,8 @@ pub(crate) fn filter_v_all_u8_i16_v3(
 ///
 /// `tile_chunks` is the number of 16-byte chunks per tile. For best results,
 /// choose so that `max_taps × tile_chunks × 16 ≤ L1_SIZE / 2`.
-#[archmage::arcane]
-pub(crate) fn filter_v_all_u8_i16_tiled_v3(
+#[archmage::attune(wrap)]
+pub(crate) fn filter_v_all_u8_i16_tiled_v3_t(
     _token: X64V3Token,
     intermediate: &[u8],
     output: &mut [u8],
@@ -1750,8 +1738,8 @@ pub(crate) fn filter_v_all_u8_i16_tiled_v3(
 }
 
 /// Convert sRGB u8 → linear f32 using LUT.
-#[archmage::arcane]
-pub(crate) fn srgb_u8_to_linear_f32_v3(
+#[archmage::attune(wrap)]
+pub(crate) fn srgb_u8_to_linear_f32_v3_t(
     _token: X64V3Token,
     input: &[u8],
     output: &mut [f32],
@@ -1762,8 +1750,8 @@ pub(crate) fn srgb_u8_to_linear_f32_v3(
 }
 
 /// Convert linear f32 → sRGB u8 using LUT.
-#[archmage::arcane]
-pub(crate) fn linear_f32_to_srgb_u8_v3(
+#[archmage::attune(wrap)]
+pub(crate) fn linear_f32_to_srgb_u8_v3_t(
     _token: X64V3Token,
     input: &[f32],
     output: &mut [u8],
@@ -1779,10 +1767,10 @@ pub(crate) fn linear_f32_to_srgb_u8_v3(
 
 /// Integer horizontal convolution: i16 input → i16 output via i32 accumulator.
 ///
-/// Adapted from `filter_h_u8_i16_v3` — the key difference is loading i16 data
+/// Adapted from `filter_h_u8_i16_v3_t` — the key difference is loading i16 data
 /// directly (no `cvtepu8_epi16` needed). The shuffle + madd_epi16 are identical.
-#[archmage::arcane]
-pub(crate) fn filter_h_i16_i16_v3(
+#[archmage::attune(wrap)]
+pub(crate) fn filter_h_i16_i16_v3_t(
     _token: X64V3Token,
     input: &[i16],
     output: &mut [i16],
@@ -1813,15 +1801,15 @@ pub(crate) fn filter_h_i16_i16_v3(
 
 /// Integer horizontal filter for 4-channel i16 data (linear-light i12 path).
 ///
-/// Input: i16 values (0-4095) laid out as [R,G,B,A, R,G,B,A, ...]
-/// Output: i16 values (0-4095) clamped after convolution.
+/// Input: signed i16 intermediates laid out as [R,G,B,A, R,G,B,A, ...].
+/// Output: signed i16 values, preserving convolution ringing.
 ///
 /// Since i16 data is already in i16 format, we load directly with
 /// `_mm256_loadu_si256` — no `cvtepu8_epi16` needed. Each 4 RGBA pixels
 /// (16 i16 values) fit in one ymm register.
 ///
 /// Uses `as_chunks` for safe bounds-hoisted access.
-#[archmage::rite]
+#[archmage::attune(v3)]
 fn filter_h_i16_4ch(
     _token: X64V3Token,
     input: &[i16],
@@ -1973,14 +1961,14 @@ fn filter_h_i16_4ch(
 
 /// Batch vertical filter for all output rows (i16→i16), with paired output row batching.
 ///
-/// Same dual-accumulation strategy as `filter_v_all_u8_i16_v3`: consecutive output
+/// Same dual-accumulation strategy as `filter_v_all_u8_i16_v3_t`: consecutive output
 /// rows sharing the same `left` are processed together, halving input loads.
 ///
-/// Adapted from `filter_v_all_u8_i16_v3` — loads i16 directly instead of u8.
+/// Adapted from `filter_v_all_u8_i16_v3_t` — loads i16 directly instead of u8.
 /// Paired row interleaving uses `unpacklo_epi16` instead of `unpacklo_epi8` + `cvtepu8_epi16`.
 /// Processes 8 i16 values (16 bytes) per chunk.
-#[archmage::arcane]
-pub(crate) fn filter_v_all_i16_i16_v3(
+#[archmage::attune(wrap)]
+pub(crate) fn filter_v_all_i16_i16_v3_t(
     _token: X64V3Token,
     intermediate: &[i16],
     output: &mut [i16],
@@ -2179,8 +2167,8 @@ pub(crate) fn filter_v_all_i16_i16_v3(
 /// For sRGB gamma i16 streaming path. Processes row references from the ring
 /// buffer (not a contiguous intermediate). Uses paired interleaving + madd_epi16
 /// same as the batch kernel, but for a single output row.
-#[archmage::arcane]
-pub(crate) fn filter_v_row_u8_i16_v3(
+#[archmage::attune(wrap)]
+pub(crate) fn filter_v_row_u8_i16_v3_t(
     _token: X64V3Token,
     rows: &[&[u8]],
     output: &mut [u8],
@@ -2284,10 +2272,34 @@ pub(crate) fn filter_v_row_u8_i16_v3(
 
 /// Streaming V-filter: i16 rows → i16 output via i16 weights using AVX2.
 ///
-/// For linear i12 streaming path. Processes row references from the ring
-/// buffer. Uses paired interleaving + madd_epi16, clamping output to [0, 4095].
-#[archmage::arcane]
-pub(crate) fn filter_v_row_i16_v3(
+/// Processes signed intermediate rows from the ring buffer using paired
+/// interleaving and madd_epi16. Output preserves signed ringing.
+#[archmage::attune(wrap)]
+pub(crate) fn filter_v_row_i16_v3_t(
+    token: X64V3Token,
+    rows: &[&[i16]],
+    output: &mut [i16],
+    weights: &[i16],
+) {
+    debug_assert_eq!(rows.len(), weights.len());
+    if rows.len() == 1 && weights[0] == (1 << I16_PRECISION) {
+        output.copy_from_slice(&rows[0][..output.len()]);
+    } else if rows.len() <= 16 {
+        filter_v_i16_bounded::<16, 8>(token, rows, output, weights);
+    } else if rows.len() <= 32 {
+        filter_v_i16_bounded::<32, 16>(token, rows, output, weights);
+    } else if rows.len() <= 128 {
+        filter_v_i16_bounded::<128, 64>(token, rows, output, weights);
+    } else {
+        super::scalar::filter_v_row_i16_scalar_t(archmage::ScalarToken, rows, output, weights);
+    }
+}
+
+// Keep one paired multiply-add body with 16-, 32- and 128-tap capacities.
+// Choose the smallest scratch that fits, avoiding initialization of unused
+// 128-tap storage on narrower filters.
+#[archmage::attune(v3)]
+fn filter_v_i16_bounded<const MAX_TAPS: usize, const MAX_PAIRS: usize>(
     _token: X64V3Token,
     rows: &[&[i16]],
     output: &mut [i16],
@@ -2295,15 +2307,6 @@ pub(crate) fn filter_v_row_i16_v3(
 ) {
     let width = output.len();
     let tap_count = rows.len();
-    debug_assert_eq!(tap_count, weights.len());
-
-    // Fall back to scalar for extreme upscale (>128 taps exceeds stack arrays).
-    const MAX_TAPS: usize = 128;
-    if tap_count > MAX_TAPS {
-        super::scalar::filter_v_row_i16_scalar(archmage::ScalarToken, rows, output, weights);
-        return;
-    }
-
     let half = _mm256_set1_epi32(1 << (I16_PRECISION - 1));
     let chunks8 = width / 8;
 
@@ -2320,7 +2323,7 @@ pub(crate) fn filter_v_row_i16_v3(
     let odd = !tap_count.is_multiple_of(2);
 
     let zero_ymm = _mm256_setzero_si256();
-    let mut paired_wts = [zero_ymm; MAX_TAPS / 2];
+    let mut paired_wts = [zero_ymm; MAX_PAIRS];
     for p in 0..pairs {
         let w0 = weights[p * 2] as i32;
         let w1 = weights[p * 2 + 1] as i32;
@@ -2335,7 +2338,39 @@ pub(crate) fn filter_v_row_i16_v3(
 
     let (out_chunks, out_tail) = output.as_chunks_mut::<8>();
 
-    for (ci, out_chunk) in out_chunks.iter_mut().enumerate() {
+    // Reuse each paired weight and row-reference pair for 32 components.
+    // Each lane retains exactly the original paired-tap accumulation order.
+    let (blocks4, remainder) = out_chunks.as_chunks_mut::<4>();
+    for (block_index, dst) in blocks4.iter_mut().enumerate() {
+        let base = block_index * 4;
+        let mut acc = [_mm256_setzero_si256(); 4];
+        for (pw, row_pair) in paired_wts.iter().zip(row_chunks.as_chunks::<2>().0) {
+            for lane in 0..4 {
+                let s0 = _mm_loadu_si128(idx(row_pair[0], base + lane));
+                let s1 = _mm_loadu_si128(idx(row_pair[1], base + lane));
+                let lo = _mm_unpacklo_epi16(s0, s1);
+                let hi = _mm_unpackhi_epi16(s0, s1);
+                let v = _mm256_set_m128i(hi, lo);
+                acc[lane] = _mm256_add_epi32(acc[lane], _mm256_madd_epi16(v, *pw));
+            }
+        }
+        for lane in 0..4 {
+            if odd {
+                let v = _mm_loadu_si128(idx(row_chunks[tap_count - 1], base + lane));
+                let z = _mm_setzero_si128();
+                let v = _mm256_set_m128i(_mm_unpackhi_epi16(v, z), _mm_unpacklo_epi16(v, z));
+                acc[lane] = _mm256_add_epi32(acc[lane], _mm256_madd_epi16(v, odd_weight));
+            }
+            let q = _mm256_srai_epi32::<{ I16_PRECISION }>(_mm256_add_epi32(acc[lane], half));
+            let packed =
+                _mm_packs_epi32(_mm256_castsi256_si128(q), _mm256_extracti128_si256::<1>(q));
+            _mm_storeu_si128(&mut dst[lane], packed);
+        }
+    }
+    let block_base = blocks4.len() * 4;
+    for (ci, out_chunk) in remainder.iter_mut().enumerate() {
+        let ci = block_base + ci;
+
         let mut acc = _mm256_setzero_si256();
 
         for (pw, row_pair) in paired_wts.iter().zip(row_chunks.as_chunks::<2>().0) {
@@ -2388,23 +2423,23 @@ pub(crate) fn filter_v_row_i16_v3(
 /// override summons-up to the 16-wide AVX-512F `_mm512_cvtps_ph` when the
 /// `avx512` feature is built and the CPU proves V4 (~1.3 ns amortized summon),
 /// else 8-wide F16C `vcvtps2ph`, else a branchless software tail.
-pub(crate) fn f32_to_f16_row_v3(token: X64V3Token, input: &[f32], output: &mut [u16]) {
+pub(crate) fn f32_to_f16_row_v3_t(token: X64V3Token, input: &[f32], output: &mut [u16]) {
     debug_assert_eq!(input.len(), output.len());
     token.f32_to_f16_slice(input, output);
 }
 
 /// Bulk convert f16 → f32 row via magetypes `F16Convert` (16-wide AVX-512F
 /// summon-up under `avx512`, else 8-wide F16C `vcvtph2ps`). See
-/// [`f32_to_f16_row_v3`].
-pub(crate) fn f16_to_f32_row_v3(token: X64V3Token, input: &[u16], output: &mut [f32]) {
+/// [`f32_to_f16_row_v3_t`].
+pub(crate) fn f16_to_f32_row_v3_t(token: X64V3Token, input: &[u16], output: &mut [f32]) {
     debug_assert_eq!(input.len(), output.len());
     token.f16_to_f32_slice(input, output);
 }
 
 /// Horizontal filter: f32 input → f16 (u16) output using AVX2+F16C.
 /// Accumulates in f32, converts to f16 on store.
-#[archmage::arcane]
-pub(crate) fn filter_h_row_f32_to_f16_v3(
+#[archmage::attune(wrap)]
+pub(crate) fn filter_h_row_f32_to_f16_v3_t(
     _token: X64V3Token,
     input: &[f32],
     output: &mut [u16],
@@ -2413,7 +2448,6 @@ pub(crate) fn filter_h_row_f32_to_f16_v3(
 ) {
     match channels {
         4 => filter_h_4ch_to_f16(_token, input, output, weights),
-        3 => filter_h_3ch_to_f16(_token, input, output, weights),
         _ => filter_h_generic_to_f16(_token, input, output, weights, channels),
     }
 }
@@ -2433,7 +2467,7 @@ pub(crate) fn filter_h_row_f32_to_f16_v3(
 /// `f32_to_f16_row` performs. Consecutive pixels are independent chains that
 /// the out-of-order window overlaps; not benchmarked against the fused
 /// version (this change was made on an aarch64 host).
-#[archmage::rite]
+#[archmage::attune(v3)]
 fn filter_h_4ch_to_f16(
     _token: X64V3Token,
     input: &[f32],
@@ -2460,38 +2494,8 @@ fn filter_h_4ch_to_f16(
     }
 }
 
-/// 3-channel horizontal filter: f32 → f16 output (scalar accumulation).
-#[archmage::rite]
-fn filter_h_3ch_to_f16(
-    _token: X64V3Token,
-    input: &[f32],
-    output: &mut [u16],
-    weights: &F32WeightTable,
-) {
-    for out_x in 0..weights.len() {
-        let left = weights.left[out_x] as usize;
-        let w = weights.weights(out_x);
-        let out_offset = out_x * 3;
-
-        let mut acc0 = 0.0f32;
-        let mut acc1 = 0.0f32;
-        let mut acc2 = 0.0f32;
-
-        for (t, &weight) in w.iter().enumerate() {
-            let in_offset = (left + t) * 3;
-            acc0 += input[in_offset] * weight;
-            acc1 += input[in_offset + 1] * weight;
-            acc2 += input[in_offset + 2] * weight;
-        }
-
-        output[out_offset] = super::scalar::f32_to_f16_soft(acc0);
-        output[out_offset + 1] = super::scalar::f32_to_f16_soft(acc1);
-        output[out_offset + 2] = super::scalar::f32_to_f16_soft(acc2);
-    }
-}
-
 /// Generic-channel horizontal filter: f32 → f16 output (scalar).
-#[archmage::rite]
+#[archmage::attune(v3)]
 fn filter_h_generic_to_f16(
     _token: X64V3Token,
     input: &[f32],
@@ -2517,16 +2521,87 @@ fn filter_h_generic_to_f16(
 /// Streaming V-filter: f16 rows → f32 output using AVX2+F16C.
 ///
 /// Per-tap: load 8 f16 → vcvtph2ps → fmadd_ps. Same 4×8 ILP structure
-/// as filter_v_row_f32_v3 but with f16→f32 conversion per row load.
-#[archmage::arcane]
-pub(crate) fn filter_v_row_f16_v3(
+/// as filter_v_row_f32_v3_t but with f16→f32 conversion per row load.
+#[archmage::attune(wrap)]
+pub(crate) fn filter_v_row_f16_v3_t(
     _token: X64V3Token,
+    rows: &[&[u16]],
+    output: &mut [f32],
+    weights: &[f32],
+) {
+    filter_v_row_f16_inner::<true>(_token, rows, output, weights);
+}
+
+#[cfg(feature = "avx512")]
+#[archmage::attune(_v4_t)]
+pub(super) fn filter_v_row_f16_exact(
+    token: Token,
+    rows: &[&[u16]],
+    output: &mut [f32],
+    weights: &[f32],
+) {
+    debug_assert_eq!(rows.len(), weights.len());
+    let (blocks, tail) = output.as_chunks_mut::<128>();
+    for (i, block) in blocks.iter_mut().enumerate() {
+        filter_v4_f16_block(token, rows, weights, i * 128, block);
+    }
+    let base = blocks.len() * 128;
+    let (blocks, tail) = tail.as_chunks_mut::<64>();
+    debug_assert!(tail.is_empty());
+    for (i, block) in blocks.iter_mut().enumerate() {
+        filter_v4_f16_block(token, rows, weights, base + i * 64, block);
+    }
+}
+
+#[cfg(feature = "avx512")]
+#[inline(always)]
+fn filter_v4_f16_block<const N: usize>(
+    token: X64V4Token,
+    rows: &[&[u16]],
+    weights: &[f32],
+    base: usize,
+    block: &mut [f32; N],
+) {
+    use magetypes::{numerics::HalfConvert, simd::generic::f32x16};
+
+    const HALF: u32 = HalfConvert::new().all_floats().normalize().bits();
+    let mut acc = [f32x16::zero_t(token); 8];
+    for (row, &weight) in rows.iter().zip(weights) {
+        let w = f32x16::splat_t(token, weight);
+        let src = row[base..base + N].as_chunks::<16>().0;
+        for (acc, bits) in acc.iter_mut().zip(src) {
+            *acc += f32x16::from_f16_with_t::<HALF>(token, bits) * w;
+        }
+    }
+    for (dst, acc) in block.as_chunks_mut::<16>().0.iter_mut().zip(acc) {
+        acc.store(dst);
+    }
+}
+
+#[archmage::attune(wrap)]
+pub(super) fn filter_v_row_f16_exact_v3_t(
+    token: X64V3Token,
+    rows: &[&[u16]],
+    output: &mut [f32],
+    weights: &[f32],
+) {
+    filter_v_row_f16_inner::<false>(token, rows, output, weights);
+}
+
+#[archmage::attune(v3)]
+fn filter_v_row_f16_inner<const FUSED: bool>(
+    token: X64V3Token,
     rows: &[&[u16]],
     output: &mut [f32],
     weights: &[f32],
 ) {
     let width = output.len();
     debug_assert_eq!(rows.len(), weights.len());
+
+    if width >= 32 && (!FUSED || width <= 512) {
+        filter_v_f16_short::<FUSED>(token, rows, output, weights);
+        return;
+    }
 
     // Zero the output buffer
     let (out_chunks, out_tail) = output.as_chunks_mut::<8>();
@@ -2566,10 +2641,10 @@ pub(crate) fn filter_v_row_f16_v3(
             let a2 = _mm256_loadu_ps(&oc[2]);
             let a3 = _mm256_loadu_ps(&oc[3]);
 
-            _mm256_storeu_ps(&mut oc[0], _mm256_fmadd_ps(s0, w, a0));
-            _mm256_storeu_ps(&mut oc[1], _mm256_fmadd_ps(s1, w, a1));
-            _mm256_storeu_ps(&mut oc[2], _mm256_fmadd_ps(s2, w, a2));
-            _mm256_storeu_ps(&mut oc[3], _mm256_fmadd_ps(s3, w, a3));
+            _mm256_storeu_ps(&mut oc[0], mul_add_f32x8::<FUSED>(s0, w, a0));
+            _mm256_storeu_ps(&mut oc[1], mul_add_f32x8::<FUSED>(s1, w, a1));
+            _mm256_storeu_ps(&mut oc[2], mul_add_f32x8::<FUSED>(s2, w, a2));
+            _mm256_storeu_ps(&mut oc[3], mul_add_f32x8::<FUSED>(s3, w, a3));
         }
 
         // Remaining 8-element chunks
@@ -2580,7 +2655,7 @@ pub(crate) fn filter_v_row_f16_v3(
             let halfs = _mm_loadu_si128(row_chunk);
             let src = _mm256_cvtph_ps(halfs);
             let acc = _mm256_loadu_ps(out_chunk);
-            _mm256_storeu_ps(out_chunk, _mm256_fmadd_ps(src, w, acc));
+            _mm256_storeu_ps(out_chunk, mul_add_f32x8::<FUSED>(src, w, acc));
         }
 
         // Scalar tail
@@ -2595,8 +2670,8 @@ pub(crate) fn filter_v_row_f16_v3(
 ///
 /// Reads f16 intermediate buffer, accumulates in f32, outputs f32.
 /// Same structure as filter_v_all_u8_i16 but with f16→f32 conversion.
-#[archmage::arcane]
-pub(crate) fn filter_v_all_f16_v3(
+#[archmage::attune(wrap)]
+pub(crate) fn filter_v_all_f16_v3_t(
     _token: X64V3Token,
     intermediate: &[u16],
     output: &mut [f32],
@@ -2688,11 +2763,11 @@ pub(crate) fn filter_v_all_f16_v3(
 /// The array conversions are optimized away since the rites are #[inline(always)].
 macro_rules! tf_x8_wrapper {
     ($name:ident, $rite:path) => {
-        #[archmage::rite]
+        #[archmage::attune(v3)]
         fn $name(_token: X64V3Token, v: __m256) -> __m256 {
             let mut arr = [0.0f32; 8];
             safe_unaligned_simd::x86_64::_mm256_storeu_ps(&mut arr, v);
-            let result = $rite(_token, arr);
+            let result = $rite(arr);
             safe_unaligned_simd::x86_64::_mm256_loadu_ps(&result)
         }
     };
@@ -2700,72 +2775,98 @@ macro_rules! tf_x8_wrapper {
 
 tf_x8_wrapper!(
     srgb_to_linear_x8,
-    linear_srgb::tokens::x8::tf_srgb_to_linear_v3
+    linear_srgb::target_features::x8::srgb_to_linear_v3
 );
 tf_x8_wrapper!(
     srgb_from_linear_x8,
-    linear_srgb::tokens::x8::tf_linear_to_srgb_v3
+    linear_srgb::target_features::x8::linear_to_srgb_v3
 );
 tf_x8_wrapper!(
     bt709_to_linear_x8,
-    linear_srgb::tokens::x8::bt709_to_linear_v3
+    linear_srgb::target_features::x8::bt709_to_linear_v3
 );
 tf_x8_wrapper!(
     bt709_from_linear_x8,
-    linear_srgb::tokens::x8::linear_to_bt709_v3
+    linear_srgb::target_features::x8::linear_to_bt709_v3
 );
-tf_x8_wrapper!(pq_to_linear_x8, linear_srgb::tokens::x8::pq_to_linear_v3);
-tf_x8_wrapper!(pq_from_linear_x8, linear_srgb::tokens::x8::linear_to_pq_v3);
-tf_x8_wrapper!(hlg_to_linear_x8, linear_srgb::tokens::x8::hlg_to_linear_v3);
+tf_x8_wrapper!(
+    pq_to_linear_x8,
+    linear_srgb::target_features::x8::pq_to_linear_v3
+);
+tf_x8_wrapper!(
+    pq_from_linear_x8,
+    linear_srgb::target_features::x8::linear_to_pq_v3
+);
+tf_x8_wrapper!(
+    hlg_to_linear_x8,
+    linear_srgb::target_features::x8::hlg_to_linear_v3
+);
 tf_x8_wrapper!(
     hlg_from_linear_x8,
-    linear_srgb::tokens::x8::linear_to_hlg_v3
+    linear_srgb::target_features::x8::linear_to_hlg_v3
 );
 
 // --- Batch transfer function row processors ---
 
 macro_rules! tf_row_v3 {
     ($name:ident, $tf_x8:ident, $tf_scalar:path) => {
-        #[archmage::arcane]
+        #[archmage::attune(wrap)]
         pub(crate) fn $name(_token: X64V3Token, row: &mut [f32], channels: usize, has_alpha: bool) {
             tf_row_inplace(_token, row, channels, has_alpha, $tf_x8, $tf_scalar);
         }
     };
 }
 
-tf_row_v3!(
-    srgb_to_linear_row_v3,
+macro_rules! srgb_row_v3 {
+    ($name:ident, $tf_x8:ident, $tf_scalar:path, $ext_slice:path) => {
+        #[archmage::attune(wrap)]
+        pub(crate) fn $name(_token: X64V3Token, row: &mut [f32], channels: usize, has_alpha: bool) {
+            srgb_row_inplace(
+                _token, row, channels, has_alpha, $tf_x8, $tf_scalar, $ext_slice,
+            );
+        }
+    };
+}
+
+srgb_row_v3!(
+    srgb_to_linear_row_v3_t,
     srgb_to_linear_x8,
-    fastmath::srgb_to_linear
+    linear_srgb::default::srgb_to_linear,
+    linear_srgb::default::srgb_to_linear_extended_slice
 );
-tf_row_v3!(
-    srgb_from_linear_row_v3,
+srgb_row_v3!(
+    srgb_from_linear_row_v3_t,
     srgb_from_linear_x8,
-    fastmath::srgb_from_linear
+    linear_srgb::default::linear_to_srgb,
+    linear_srgb::default::linear_to_srgb_extended_slice
 );
 tf_row_v3!(
-    bt709_to_linear_row_v3,
+    bt709_to_linear_row_v3_t,
     bt709_to_linear_x8,
     fastmath::bt709_to_linear
 );
 tf_row_v3!(
-    bt709_from_linear_row_v3,
+    bt709_from_linear_row_v3_t,
     bt709_from_linear_x8,
     fastmath::bt709_from_linear
 );
-tf_row_v3!(pq_to_linear_row_v3, pq_to_linear_x8, fastmath::pq_to_linear);
 tf_row_v3!(
-    pq_from_linear_row_v3,
+    pq_to_linear_row_v3_t,
+    pq_to_linear_x8,
+    fastmath::pq_to_linear
+);
+tf_row_v3!(
+    pq_from_linear_row_v3_t,
     pq_from_linear_x8,
     fastmath::pq_from_linear
 );
 tf_row_v3!(
-    hlg_to_linear_row_v3,
+    hlg_to_linear_row_v3_t,
     hlg_to_linear_x8,
     fastmath::hlg_to_linear
 );
 tf_row_v3!(
-    hlg_from_linear_row_v3,
+    hlg_from_linear_row_v3_t,
     hlg_from_linear_x8,
     fastmath::hlg_from_linear
 );
@@ -2776,7 +2877,7 @@ tf_row_v3!(
 /// restoring alpha channels after TF application.
 ///
 /// For no-alpha: processes 8 floats at a time, all values through TF.
-#[archmage::rite]
+#[archmage::attune(v3)]
 fn tf_row_inplace(
     _token: X64V3Token,
     row: &mut [f32],
@@ -2828,168 +2929,361 @@ fn tf_row_inplace(
     }
 }
 
+/// sRGB-specific row processor with single-pass exceptional-lane detection and
+/// batched portable `linear-srgb` extended-slice cold fallback.
+///
+/// Normalized `[0, 1]`, `±0.0`, `NaN`, `±inf`, and alpha lanes retain the exact
+/// normalized evaluation at their original vector/tail positions. On the first
+/// finite out-of-range non-alpha lane, execution transfers to a cold AVX2 loop
+/// that finishes the row in one pass and flushes exceptional lanes through
+/// `extended_slice` in 128-lane batches (1 call for sparse 1920px rows).
+#[archmage::attune(v3)]
+fn srgb_row_inplace(
+    _token: X64V3Token,
+    row: &mut [f32],
+    channels: usize,
+    has_alpha: bool,
+    tf_x8: fn(X64V3Token, __m256) -> __m256,
+    tf_scalar: fn(f32) -> f32,
+    extended_slice: fn(&mut [f32]),
+) {
+    let zero = _mm256_setzero_ps();
+    let one = _mm256_set1_ps(1.0);
+
+    if has_alpha && channels == 4 {
+        let alpha_mask = _mm256_castsi256_ps(_mm256_set_epi32(
+            -1, 0, 0, 0, // pixel 1: alpha lane mask
+            -1, 0, 0, 0, // pixel 0: alpha lane mask
+        ));
+
+        let (chunks, _) = row.as_chunks_mut::<8>();
+        let mut first_hit: Option<(usize, [f32; 8], u32)> = None;
+        for (chunk_i, chunk) in chunks.iter_mut().enumerate() {
+            let v = _mm256_loadu_ps(chunk);
+            let converted = tf_x8(_token, v);
+            let result = _mm256_blendv_ps(converted, v, alpha_mask);
+            let oob = _mm256_andnot_ps(
+                alpha_mask,
+                _mm256_or_ps(
+                    _mm256_cmp_ps::<_CMP_LT_OQ>(v, zero),
+                    _mm256_cmp_ps::<_CMP_GT_OQ>(v, one),
+                ),
+            );
+            let oob_bits = _mm256_movemask_ps(oob) as u32;
+            _mm256_storeu_ps(chunk, result);
+            if oob_bits != 0 {
+                let mut orig = [0.0f32; 8];
+                _mm256_storeu_ps(&mut orig, v);
+                if super::any_finite_oob(&orig, oob_bits) {
+                    first_hit = Some((chunk_i * 8, orig, oob_bits));
+                    break;
+                }
+            }
+        }
+        if let Some((base, orig, oob_bits)) = first_hit {
+            srgb_rgba_finish_mixed_v3(
+                _token,
+                row,
+                base,
+                &orig,
+                oob_bits,
+                tf_x8,
+                tf_scalar,
+                extended_slice,
+            );
+            return;
+        }
+
+        // Scalar tail: 0 or 1 pixel (4 floats), batched into at most 1 extended call
+        let tail_start = (row.len() / 8) * 8;
+        let tail = &mut row[tail_start..];
+        if tail.len() >= 4 {
+            let mut exc_idx = [0usize; 3];
+            let mut exc_val = [0.0f32; 3];
+            let mut exc_count = 0usize;
+            for c in 0..3 {
+                let v = tail[c];
+                if v.is_finite() && !(0.0..=1.0).contains(&v) {
+                    exc_idx[exc_count] = tail_start + c;
+                    exc_val[exc_count] = v;
+                    exc_count += 1;
+                } else {
+                    tail[c] = tf_scalar(v);
+                }
+            }
+            if exc_count > 0 {
+                super::flush_srgb_extended_batch(
+                    row,
+                    &exc_idx[..exc_count],
+                    &mut exc_val[..exc_count],
+                    extended_slice,
+                );
+            }
+        }
+    } else if has_alpha && channels >= 2 {
+        // Non-4ch with alpha: per-pixel, skip last channel, batched flush
+        super::scalar::srgb_row_non4_alpha_batched(row, channels, tf_scalar, extended_slice);
+    } else {
+        // No alpha: process all values flat
+        let (chunks, _) = row.as_chunks_mut::<8>();
+        let mut first_hit: Option<(usize, [f32; 8], u32)> = None;
+        for (chunk_i, chunk) in chunks.iter_mut().enumerate() {
+            let v = _mm256_loadu_ps(chunk);
+            let converted = tf_x8(_token, v);
+            let oob = _mm256_or_ps(
+                _mm256_cmp_ps::<_CMP_LT_OQ>(v, zero),
+                _mm256_cmp_ps::<_CMP_GT_OQ>(v, one),
+            );
+            let oob_bits = _mm256_movemask_ps(oob) as u32;
+            _mm256_storeu_ps(chunk, converted);
+            if oob_bits != 0 {
+                let mut orig = [0.0f32; 8];
+                _mm256_storeu_ps(&mut orig, v);
+                if super::any_finite_oob(&orig, oob_bits) {
+                    first_hit = Some((chunk_i * 8, orig, oob_bits));
+                    break;
+                }
+            }
+        }
+        if let Some((base, orig, oob_bits)) = first_hit {
+            srgb_flat_finish_mixed_v3(
+                _token,
+                row,
+                base,
+                &orig,
+                oob_bits,
+                tf_x8,
+                tf_scalar,
+                extended_slice,
+            );
+            return;
+        }
+        let tail_start = (row.len() / 8) * 8;
+        let tail_len = row.len() - tail_start;
+        if tail_len > 0 {
+            let mut exc_idx = [0usize; 7];
+            let mut exc_val = [0.0f32; 7];
+            let mut exc_count = 0usize;
+            for i in 0..tail_len {
+                let v = row[tail_start + i];
+                if v.is_finite() && !(0.0..=1.0).contains(&v) {
+                    exc_idx[exc_count] = tail_start + i;
+                    exc_val[exc_count] = v;
+                    exc_count += 1;
+                } else {
+                    row[tail_start + i] = tf_scalar(v);
+                }
+            }
+            if exc_count > 0 {
+                super::flush_srgb_extended_batch(
+                    row,
+                    &exc_idx[..exc_count],
+                    &mut exc_val[..exc_count],
+                    extended_slice,
+                );
+            }
+        }
+    }
+}
+
+#[cold]
+#[inline(never)]
+#[archmage::attune(wrap)]
+fn srgb_rgba_finish_mixed_v3(
+    _token: X64V3Token,
+    row: &mut [f32],
+    first_base: usize,
+    first_orig: &[f32; 8],
+    first_oob: u32,
+    tf_x8: fn(X64V3Token, __m256) -> __m256,
+    tf_scalar: fn(f32) -> f32,
+    extended_slice: fn(&mut [f32]),
+) {
+    let mut exc_idx = [0usize; super::SRGB_EXT_BATCH];
+    let mut exc_val = [0.0f32; super::SRGB_EXT_BATCH];
+    let mut exc_count = 0usize;
+
+    super::push_srgb_extended_lanes(
+        row,
+        first_base,
+        first_orig,
+        first_oob,
+        &mut exc_idx,
+        &mut exc_val,
+        &mut exc_count,
+        extended_slice,
+    );
+
+    let zero = _mm256_setzero_ps();
+    let one = _mm256_set1_ps(1.0);
+    let alpha_mask = _mm256_castsi256_ps(_mm256_set_epi32(-1, 0, 0, 0, -1, 0, 0, 0));
+
+    let n_chunks = row.len() / 8;
+    for chunk_i in (first_base / 8 + 1)..n_chunks {
+        let base = chunk_i * 8;
+        let chunk: &mut [f32; 8] = (&mut row[base..base + 8]).try_into().unwrap();
+        let v = _mm256_loadu_ps(chunk);
+        let converted = tf_x8(_token, v);
+        let result = _mm256_blendv_ps(converted, v, alpha_mask);
+        let oob = _mm256_andnot_ps(
+            alpha_mask,
+            _mm256_or_ps(
+                _mm256_cmp_ps::<_CMP_LT_OQ>(v, zero),
+                _mm256_cmp_ps::<_CMP_GT_OQ>(v, one),
+            ),
+        );
+        let oob_bits = _mm256_movemask_ps(oob) as u32;
+        _mm256_storeu_ps(chunk, result);
+        if oob_bits != 0 {
+            let mut orig = [0.0f32; 8];
+            _mm256_storeu_ps(&mut orig, v);
+            super::push_srgb_extended_lanes(
+                row,
+                base,
+                &orig,
+                oob_bits,
+                &mut exc_idx,
+                &mut exc_val,
+                &mut exc_count,
+                extended_slice,
+            );
+        }
+    }
+
+    let tail_start = n_chunks * 8;
+    if row.len() - tail_start >= 4 {
+        for c in 0..3 {
+            let v = row[tail_start + c];
+            if v.is_finite() && !(0.0..=1.0).contains(&v) {
+                exc_idx[exc_count] = tail_start + c;
+                exc_val[exc_count] = v;
+                exc_count += 1;
+                if exc_count == super::SRGB_EXT_BATCH {
+                    super::flush_srgb_extended_batch(
+                        row,
+                        &exc_idx[..],
+                        &mut exc_val[..],
+                        extended_slice,
+                    );
+                    exc_count = 0;
+                }
+            } else {
+                row[tail_start + c] = tf_scalar(v);
+            }
+        }
+    }
+
+    if exc_count > 0 {
+        super::flush_srgb_extended_batch(
+            row,
+            &exc_idx[..exc_count],
+            &mut exc_val[..exc_count],
+            extended_slice,
+        );
+    }
+}
+
+#[cold]
+#[inline(never)]
+#[archmage::attune(wrap)]
+fn srgb_flat_finish_mixed_v3(
+    _token: X64V3Token,
+    row: &mut [f32],
+    first_base: usize,
+    first_orig: &[f32; 8],
+    first_oob: u32,
+    tf_x8: fn(X64V3Token, __m256) -> __m256,
+    tf_scalar: fn(f32) -> f32,
+    extended_slice: fn(&mut [f32]),
+) {
+    let mut exc_idx = [0usize; super::SRGB_EXT_BATCH];
+    let mut exc_val = [0.0f32; super::SRGB_EXT_BATCH];
+    let mut exc_count = 0usize;
+
+    super::push_srgb_extended_lanes(
+        row,
+        first_base,
+        first_orig,
+        first_oob,
+        &mut exc_idx,
+        &mut exc_val,
+        &mut exc_count,
+        extended_slice,
+    );
+
+    let zero = _mm256_setzero_ps();
+    let one = _mm256_set1_ps(1.0);
+
+    let n_chunks = row.len() / 8;
+    for chunk_i in (first_base / 8 + 1)..n_chunks {
+        let base = chunk_i * 8;
+        let chunk: &mut [f32; 8] = (&mut row[base..base + 8]).try_into().unwrap();
+        let v = _mm256_loadu_ps(chunk);
+        let converted = tf_x8(_token, v);
+        let oob = _mm256_or_ps(
+            _mm256_cmp_ps::<_CMP_LT_OQ>(v, zero),
+            _mm256_cmp_ps::<_CMP_GT_OQ>(v, one),
+        );
+        let oob_bits = _mm256_movemask_ps(oob) as u32;
+        _mm256_storeu_ps(chunk, converted);
+        if oob_bits != 0 {
+            let mut orig = [0.0f32; 8];
+            _mm256_storeu_ps(&mut orig, v);
+            super::push_srgb_extended_lanes(
+                row,
+                base,
+                &orig,
+                oob_bits,
+                &mut exc_idx,
+                &mut exc_val,
+                &mut exc_count,
+                extended_slice,
+            );
+        }
+    }
+
+    let tail_start = n_chunks * 8;
+    for i in tail_start..row.len() {
+        let v = row[i];
+        if v.is_finite() && !(0.0..=1.0).contains(&v) {
+            exc_idx[exc_count] = i;
+            exc_val[exc_count] = v;
+            exc_count += 1;
+            if exc_count == super::SRGB_EXT_BATCH {
+                super::flush_srgb_extended_batch(
+                    row,
+                    &exc_idx[..],
+                    &mut exc_val[..],
+                    extended_slice,
+                );
+                exc_count = 0;
+            }
+        } else {
+            row[i] = tf_scalar(v);
+        }
+    }
+
+    if exc_count > 0 {
+        super::flush_srgb_extended_batch(
+            row,
+            &exc_idx[..exc_count],
+            &mut exc_val[..exc_count],
+            extended_slice,
+        );
+    }
+}
+
 // =============================================================================
 // AVX-512 (x86v4) kernels
 // =============================================================================
-
-// Most kernels delegate to AVX2+FMA (v3) since X64V4Token ⊃ X64V3Token.
-// Only kernels with real 512-bit implementations are written natively.
-#[cfg(feature = "avx512")]
-macro_rules! v4_delegate_v3 {
-    ($(fn $name:ident($($arg:ident: $ty:ty),* $(,)?) $(-> $ret:ty)?;)*) => {$(
-        #[archmage::arcane]
-        #[allow(dead_code)]
-        pub(crate) fn $name(_token: X64V4Token, $($arg: $ty),*) $(-> $ret)? {
-            paste_v3!($name)(_token.v3(), $($arg),*)
-        }
-    )*};
-}
-
-// Helper: call the _v3 variant by replacing _v4 suffix.
-// We can't do suffix manipulation in declarative macros, so we use a second
-// macro that takes the original _v4 name and generates the _v3 call.
-#[cfg(feature = "avx512")]
-macro_rules! paste_v3 {
-    (u8_to_f32_row_v4) => {
-        u8_to_f32_row_v3
-    };
-    (f32_to_u8_row_v4) => {
-        f32_to_u8_row_v3
-    };
-    (premultiply_alpha_row_v4) => {
-        premultiply_alpha_row_v3
-    };
-    (unpremultiply_alpha_row_v4) => {
-        unpremultiply_alpha_row_v3
-    };
-    (filter_h_row_f32_v4) => {
-        filter_h_row_f32_v3
-    };
-    (filter_v_row_f32_v4) => {
-        filter_v_row_f32_v3
-    };
-    (filter_h_u8_i16_v4) => {
-        filter_h_u8_i16_v3
-    };
-    (filter_h_u8_i16_4rows_v4) => {
-        filter_h_u8_i16_4rows_v3
-    };
-    (premultiply_u8_row_v4) => {
-        premultiply_u8_row_v3
-    };
-    (unpremultiply_u8_row_v4) => {
-        unpremultiply_u8_row_v3
-    };
-    (srgb_u8_to_linear_f32_v4) => {
-        srgb_u8_to_linear_f32_v3
-    };
-    (linear_f32_to_srgb_u8_v4) => {
-        linear_f32_to_srgb_u8_v3
-    };
-    (filter_h_i16_i16_v4) => {
-        filter_h_i16_i16_v3
-    };
-    (filter_v_all_i16_i16_v4) => {
-        filter_v_all_i16_i16_v3
-    };
-    (filter_v_row_u8_i16_v4) => {
-        filter_v_row_u8_i16_v3
-    };
-    (filter_v_row_i16_v4) => {
-        filter_v_row_i16_v3
-    };
-    (filter_h_u8_to_i16_v4) => {
-        filter_h_u8_to_i16_v3
-    };
-    (filter_h_u8_to_i16_4rows_v4) => {
-        filter_h_u8_to_i16_4rows_v3
-    };
-    (filter_v_all_u8_i16_tiled_v4) => {
-        filter_v_all_u8_i16_tiled_v3
-    };
-    (f32_to_f16_row_v4) => {
-        f32_to_f16_row_v3
-    };
-    (f16_to_f32_row_v4) => {
-        f16_to_f32_row_v3
-    };
-    (filter_h_row_f32_to_f16_v4) => {
-        filter_h_row_f32_to_f16_v3
-    };
-    (filter_v_row_f16_v4) => {
-        filter_v_row_f16_v3
-    };
-    (filter_v_all_f16_v4) => {
-        filter_v_all_f16_v3
-    };
-    (srgb_to_linear_row_v4) => {
-        srgb_to_linear_row_v3
-    };
-    (srgb_from_linear_row_v4) => {
-        srgb_from_linear_row_v3
-    };
-    (bt709_to_linear_row_v4) => {
-        bt709_to_linear_row_v3
-    };
-    (bt709_from_linear_row_v4) => {
-        bt709_from_linear_row_v3
-    };
-    (pq_to_linear_row_v4) => {
-        pq_to_linear_row_v3
-    };
-    (pq_from_linear_row_v4) => {
-        pq_from_linear_row_v3
-    };
-    (hlg_to_linear_row_v4) => {
-        hlg_to_linear_row_v3
-    };
-    (hlg_from_linear_row_v4) => {
-        hlg_from_linear_row_v3
-    };
-}
-
-#[cfg(feature = "avx512")]
-v4_delegate_v3! {
-    fn u8_to_f32_row_v4(input: &[u8], output: &mut [f32]);
-    fn f32_to_u8_row_v4(input: &[f32], output: &mut [u8]);
-    fn premultiply_alpha_row_v4(row: &mut [f32]);
-    fn unpremultiply_alpha_row_v4(row: &mut [f32]);
-    fn filter_h_row_f32_v4(input: &[f32], output: &mut [f32], weights: &F32WeightTable, channels: usize);
-    fn filter_v_row_f32_v4(rows: &[&[f32]], output: &mut [f32], weights: &[f32]);
-    fn filter_h_u8_i16_v4(input: &[u8], output: &mut [u8], weights: &I16WeightTable, channels: usize);
-    fn filter_h_u8_i16_4rows_v4(in0: &[u8], in1: &[u8], in2: &[u8], in3: &[u8], out0: &mut [u8], out1: &mut [u8], out2: &mut [u8], out3: &mut [u8], weights: &I16WeightTable);
-    fn premultiply_u8_row_v4(input: &[u8], output: &mut [u8]);
-    fn unpremultiply_u8_row_v4(row: &mut [u8]);
-    fn srgb_u8_to_linear_f32_v4(input: &[u8], output: &mut [f32], channels: usize, has_alpha: bool);
-    fn linear_f32_to_srgb_u8_v4(input: &[f32], output: &mut [u8], channels: usize, has_alpha: bool);
-    fn filter_h_i16_i16_v4(input: &[i16], output: &mut [i16], weights: &I16WeightTable, channels: usize);
-    fn filter_v_all_i16_i16_v4(intermediate: &[i16], output: &mut [i16], h_row_len: usize, in_h: usize, out_h: usize, weights: &I16WeightTable);
-    fn filter_v_row_u8_i16_v4(rows: &[&[u8]], output: &mut [u8], weights: &[i16]);
-    fn filter_h_u8_to_i16_v4(input: &[u8], output: &mut [i16], weights: &I16WeightTable, channels: usize);
-    fn filter_h_u8_to_i16_4rows_v4(in0: &[u8], in1: &[u8], in2: &[u8], in3: &[u8], out0: &mut [i16], out1: &mut [i16], out2: &mut [i16], out3: &mut [i16], weights: &I16WeightTable);
-    fn filter_v_all_u8_i16_tiled_v4(intermediate: &[u8], output: &mut [u8], h_row_len: usize, in_h: usize, out_h: usize, weights: &I16WeightTable, tile_chunks: usize);
-    fn f32_to_f16_row_v4(input: &[f32], output: &mut [u16]);
-    fn f16_to_f32_row_v4(input: &[u16], output: &mut [f32]);
-    fn filter_h_row_f32_to_f16_v4(input: &[f32], output: &mut [u16], weights: &F32WeightTable, channels: usize);
-    fn filter_v_row_f16_v4(rows: &[&[u16]], output: &mut [f32], weights: &[f32]);
-    fn filter_v_all_f16_v4(intermediate: &[u16], output: &mut [f32], h_row_len: usize, in_h: usize, out_h: usize, weights: &F32WeightTable);
-    fn srgb_to_linear_row_v4(row: &mut [f32], channels: usize, has_alpha: bool);
-    fn srgb_from_linear_row_v4(row: &mut [f32], channels: usize, has_alpha: bool);
-    fn bt709_to_linear_row_v4(row: &mut [f32], channels: usize, has_alpha: bool);
-    fn bt709_from_linear_row_v4(row: &mut [f32], channels: usize, has_alpha: bool);
-    fn pq_to_linear_row_v4(row: &mut [f32], channels: usize, has_alpha: bool);
-    fn pq_from_linear_row_v4(row: &mut [f32], channels: usize, has_alpha: bool);
-    fn hlg_to_linear_row_v4(row: &mut [f32], channels: usize, has_alpha: bool);
-    fn hlg_from_linear_row_v4(row: &mut [f32], channels: usize, has_alpha: bool);
-}
 
 /// Batch vertical filter: u8→u8 via i16 weights, AVX-512.
 ///
 /// Processes 32 bytes per inner-loop iteration (vs 16 for AVX2).
 /// Uses paired output row batching when consecutive rows share the same `left`.
 #[cfg(feature = "avx512")]
-#[archmage::arcane]
-pub(crate) fn filter_v_all_u8_i16_v4(
+#[archmage::attune(wrap)]
+pub(crate) fn filter_v_all_u8_i16_v4_t(
     _token: X64V4Token,
     intermediate: &[u8],
     output: &mut [u8],
@@ -3210,8 +3504,8 @@ pub(crate) fn filter_v_all_u8_i16_v4(
 /// Processes 32 i16 values per inner-loop iteration (vs 8 for AVX2).
 /// Uses 512-bit `vpmaddwd` for paired tap accumulation.
 #[cfg(feature = "avx512")]
-#[archmage::arcane]
-pub(crate) fn filter_v_row_i16_v4(
+#[archmage::attune(wrap)]
+pub(crate) fn filter_v_row_i16_v4_t(
     _token: X64V4Token,
     rows: &[&[i16]],
     output: &mut [i16],
@@ -3224,7 +3518,7 @@ pub(crate) fn filter_v_row_i16_v4(
     // Fall back to AVX2 for extreme upscale (>128 taps exceeds stack arrays).
     const MAX_TAPS: usize = 128;
     if tap_count > MAX_TAPS {
-        filter_v_row_i16_v3(_token.v3(), rows, output, weights);
+        filter_v_row_i16_v3_t(_token.v3(), rows, output, weights);
         return;
     }
 
@@ -3307,5 +3601,214 @@ pub(crate) fn filter_v_row_i16_v4(
         }
         let rounded = (acc + (1 << (I16_PRECISION - 1))) >> I16_PRECISION;
         *out_val = rounded as i16;
+    }
+}
+
+// Keep each component's tap order in a small register block. RGB8 uses this
+// across row widths to avoid loading and storing accumulators after each tap.
+#[archmage::attune(v3)]
+fn filter_v_f16_short<const FUSED: bool>(
+    _token: X64V3Token,
+    rows: &[&[u16]],
+    output: &mut [f32],
+    weights: &[f32],
+) {
+    let (blocks, rest) = output.as_chunks_mut::<32>();
+    for (index, dst) in blocks.iter_mut().enumerate() {
+        let base = index * 32;
+        let mut acc = [_mm256_setzero_ps(); 4];
+        for (row, &weight) in rows.iter().zip(weights) {
+            let w = _mm256_set1_ps(weight);
+            let chunks = row[base..base + 32].as_chunks::<8>().0;
+            for lane in 0..4 {
+                let v = _mm256_cvtph_ps(_mm_loadu_si128(&chunks[lane]));
+                acc[lane] = mul_add_f32x8::<FUSED>(v, w, acc[lane]);
+            }
+        }
+        let dst = dst.as_chunks_mut::<8>().0;
+        for lane in 0..4 {
+            _mm256_storeu_ps(&mut dst[lane], acc[lane]);
+        }
+    }
+    let base = blocks.len() * 32;
+    let (chunks, tail) = rest.as_chunks_mut::<8>();
+    for (index, dst) in chunks.iter_mut().enumerate() {
+        let start = base + index * 8;
+        let mut acc = _mm256_setzero_ps();
+        for (row, &weight) in rows.iter().zip(weights) {
+            let src: &[u16; 8] = row[start..start + 8].try_into().unwrap();
+            let v = _mm256_cvtph_ps(_mm_loadu_si128(src));
+            acc = mul_add_f32x8::<FUSED>(v, _mm256_set1_ps(weight), acc);
+        }
+        _mm256_storeu_ps(dst, acc);
+    }
+    let base = base + chunks.len() * 8;
+    for (index, dst) in tail.iter_mut().enumerate() {
+        let mut acc = 0.0f32;
+        for (row, &weight) in rows.iter().zip(weights) {
+            acc += super::scalar::f16_to_f32_soft(row[base + index]) * weight;
+        }
+        *dst = acc;
+    }
+}
+
+#[cfg(test)]
+mod short_float_vertical_tests {
+    use super::*;
+    #[cfg(not(feature = "std"))]
+    use alloc::{vec, vec::Vec};
+    use archmage::SimdToken;
+    #[test]
+    fn exact_f16_vertical_preserves_scalar_rounding_in_wide_blocks() {
+        let data = [
+            (0..3072).map(|i| (i % 1024) as u16).collect::<Vec<_>>(),
+            (0..3072).map(|i| (i % 1024) as u16 | 0x8000).collect(),
+            (0..3072).map(|i| ((i * 67) % 0x7c00) as u16).collect(),
+        ];
+        let weights = [0.25, -0.187_512_5, 0.031_77];
+        let rows = data.each_ref().map(Vec::as_slice);
+        for width in [1023, 1024, 1025, 3072] {
+            let mut actual = vec![0.0; width];
+            crate::simd::filter_v_row_f16_exact(&rows, &mut actual, &weights);
+            for (col, value) in actual.into_iter().enumerate() {
+                let mut expected = 0.0f32;
+                for (row, weight) in rows.iter().zip(weights) {
+                    expected += super::super::scalar::f16_to_f32_soft(row[col]) * weight;
+                }
+                assert_eq!(
+                    value.to_bits(),
+                    expected.to_bits(),
+                    "width={width} col={col}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn short_f16_vertical_preserves_fma_order() {
+        let fma = X64V3Token::summon().is_some();
+        let mut state = 0x12345678u32;
+        for width in [
+            0, 1, 7, 8, 9, 31, 32, 33, 63, 64, 65, 128, 255, 256, 260, 511, 512, 513, 1024,
+        ] {
+            for taps in [0, 1, 2, 3, 17, 18, 33] {
+                let weights: Vec<f32> = (0..taps)
+                    .map(|t| ((t * 7 % 19) as f32 - 9.0) / 32.0)
+                    .collect();
+                let data: Vec<Vec<u16>> = (0..taps)
+                    .map(|_| {
+                        (0..width + 7)
+                            .map(|_| {
+                                state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+                                // All finite binary16 values, including signed subnormals.
+                                let bits = (state >> 16) as u16;
+                                if bits & 0x7c00 == 0x7c00 {
+                                    bits ^ 0x0400
+                                } else {
+                                    bits
+                                }
+                            })
+                            .collect()
+                    })
+                    .collect();
+                let rows: Vec<&[u16]> = data.iter().map(|r| r.as_slice()).collect();
+                let mut actual = vec![0.0f32; width];
+                crate::simd::filter_v_row_f16(&rows, &mut actual, &weights);
+                for (x, &value) in actual.iter().enumerate() {
+                    let mut expected = 0.0f32;
+                    for (row, &w) in rows.iter().zip(&weights) {
+                        let v = super::super::scalar::f16_to_f32_soft(row[x]);
+                        expected = if fma && x < width / 8 * 8 {
+                            libm::fmaf(v, w, expected)
+                        } else {
+                            expected + v * w
+                        };
+                    }
+                    assert_eq!(
+                        value.to_bits(),
+                        expected.to_bits(),
+                        "width={width} taps={taps} x={x}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod integer_horizontal_tests {
+    use super::*;
+    #[cfg(not(feature = "std"))]
+    use alloc::{vec, vec::Vec};
+    use archmage::SimdToken;
+    #[test]
+    fn four_output_integer_horizontal_matches_i64() {
+        use crate::filter::{Filter, InterpolationDetails};
+        let saturating = X64V3Token::summon().is_some();
+        let mut state = 0x98765432u32;
+        for &filter in Filter::all() {
+            for (iw, ow) in [
+                (1, 1),
+                (3, 7),
+                (17, 9),
+                (9, 17),
+                (256, 129),
+                (129, 256),
+                (256, 17),
+            ] {
+                let w = I16WeightTable::new(iw, ow, &InterpolationDetails::create(filter));
+                let input: Vec<i16> = (0..iw as usize * 4 + w.groups4 * 16)
+                    .map(|_| {
+                        state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+                        (state >> 16) as i16
+                    })
+                    .collect();
+                let mut output = vec![0i16; ow as usize * 4];
+                crate::simd::filter_h_i16_i16(&input, &mut output, &w, 4);
+                let input_u8: Vec<u8> = input.iter().map(|&v| v as u8).collect();
+                let mut output_u8 = vec![0i16; output.len()];
+                crate::simd::filter_h_u8_to_i16(&input_u8, &mut output_u8, &w, 4);
+                for x in 0..ow as usize {
+                    for c in 0..4 {
+                        let sum: i64 = w
+                            .weights(x)
+                            .iter()
+                            .enumerate()
+                            .map(|(t, &weight)| {
+                                i64::from(input[(w.left[x] as usize + t) * 4 + c])
+                                    * i64::from(weight)
+                            })
+                            .sum();
+                        let rounded = (sum + (1 << (I16_PRECISION - 1))) >> I16_PRECISION;
+                        let expected = if saturating {
+                            rounded.clamp(i64::from(i16::MIN), i64::from(i16::MAX)) as i16
+                        } else {
+                            rounded as i16
+                        };
+                        let sum_u8: i64 = w
+                            .weights(x)
+                            .iter()
+                            .enumerate()
+                            .map(|(t, &weight)| {
+                                i64::from(input_u8[(w.left[x] as usize + t) * 4 + c])
+                                    * i64::from(weight)
+                            })
+                            .sum();
+                        let expected_u8 =
+                            ((sum_u8 + (1 << (I16_PRECISION - 1))) >> I16_PRECISION) as i16;
+                        assert_eq!(
+                            output_u8[x * 4 + c],
+                            expected_u8,
+                            "u8 {filter:?} {iw}->{ow} x={x} c={c}"
+                        );
+                        assert_eq!(
+                            output[x * 4 + c],
+                            expected,
+                            "{filter:?} {iw}->{ow} x={x} c={c}"
+                        );
+                    }
+                }
+            }
+        }
     }
 }
