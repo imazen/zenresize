@@ -1339,7 +1339,21 @@ pub(super) fn filter_v_row_f16_impl(
         }
     }
 
-    let offset = blocks.len() * 16;
+    let block_samples = blocks.len() * 16;
+    let (pixels, tail) = tail.as_chunks_mut::<4>();
+    for (index, dst) in pixels.iter_mut().enumerate() {
+        let x = block_samples / 4 + index;
+        let sum = rows
+            .iter()
+            .zip(weights)
+            .fold(F32x4::zero_t(token), |sum, (row, &weight)| {
+                let half = &row.as_chunks::<4>().0[x];
+                sum + F32x4::from_f16_with_t::<HALF>(token, half) * F32x4::splat_t(token, weight)
+            });
+        sum.store(dst);
+    }
+
+    let offset = block_samples + pixels.len() * 4;
     for (index, dst) in tail.iter_mut().enumerate() {
         *dst = rows.iter().zip(weights).fold(0.0, |sum, (row, &weight)| {
             sum + super::scalar::f16_to_f32_soft(row[offset + index]) * weight
