@@ -763,3 +763,726 @@ fn mismatched_oriented_drains_leave_u16_and_f32_rows_available() {
         assert_eq!(actual, expected, "f32 mismatch drain {orientation:?}");
     }
 }
+
+fn gray_u16_format() -> PixelFormat {
+    PixelFormat::GRAY8_SRGB
+        .with_layout(zenresize::SampleLayout::new(
+            zenresize::SampleType::U16,
+            zenresize::ChannelOrder::Gray,
+        ))
+        .unwrap()
+}
+
+fn graya_u16_format() -> PixelFormat {
+    PixelFormat::GRAYA8_SRGB
+        .with_layout(zenresize::SampleLayout::new(
+            zenresize::SampleType::U16,
+            zenresize::ChannelOrder::GrayAlpha,
+        ))
+        .unwrap()
+}
+
+fn gray_f32_format() -> PixelFormat {
+    PixelFormat::GRAY8_SRGB
+        .with_layout(zenresize::SampleLayout::new(
+            zenresize::SampleType::F32,
+            zenresize::ChannelOrder::Gray,
+        ))
+        .unwrap()
+        .with_transfer(zenresize::Transfer::Linear)
+        .unwrap()
+}
+
+fn graya_f32_format() -> PixelFormat {
+    PixelFormat::GRAYA8_SRGB
+        .with_layout(zenresize::SampleLayout::new(
+            zenresize::SampleType::F32,
+            zenresize::ChannelOrder::GrayAlpha,
+        ))
+        .unwrap()
+        .with_transfer(zenresize::Transfer::Linear)
+        .unwrap()
+}
+
+fn to_zenpixels_orientation(o: OrientOutput) -> zenresize::Orientation {
+    match o {
+        OrientOutput::Identity => zenresize::Orientation::Identity,
+        OrientOutput::FlipH => zenresize::Orientation::FlipH,
+        OrientOutput::Rotate180 => zenresize::Orientation::Rotate180,
+        OrientOutput::FlipV => zenresize::Orientation::FlipV,
+        OrientOutput::Transpose => zenresize::Orientation::Transpose,
+        OrientOutput::Rotate90 => zenresize::Orientation::Rotate90,
+        OrientOutput::Transverse => zenresize::Orientation::Transverse,
+        OrientOutput::Rotate270 => zenresize::Orientation::Rotate270,
+        _ => unreachable!("eight EXIF orientations"),
+    }
+}
+
+fn orient_ref<T: Copy + Default>(
+    plain: &[T],
+    w: u32,
+    h: u32,
+    ch: usize,
+    o: OrientOutput,
+) -> Vec<T> {
+    let zp_o = to_zenpixels_orientation(o);
+    let (tw, th) = zp_o.output_dimensions(w, h);
+    assert_eq!((tw, th), o.output_dimensions(w, h));
+    let mut expected = vec![T::default(); (tw as usize) * (th as usize) * ch];
+    for y in 0..h {
+        for x in 0..w {
+            let (dx, dy) = zp_o.map_pixel_coordinates((x, y), (w, h));
+            assert_eq!((dx, dy), turn(o, x, y, w, h));
+            let s = (y as usize * w as usize + x as usize) * ch;
+            let d = (dy as usize * tw as usize + dx as usize) * ch;
+            expected[d..d + ch].copy_from_slice(&plain[s..s + ch]);
+        }
+    }
+    expected
+}
+
+fn make_u8_rows(w: u32, h: u32, ch: usize) -> Vec<Vec<u8>> {
+    (0..h)
+        .map(|y| {
+            let mut row = Vec::with_capacity(w as usize * ch);
+            for x in 0..w {
+                for c in 0..ch {
+                    let v = if c == ch - 1 && (ch == 2 || ch == 4) {
+                        ((x.wrapping_mul(11) ^ y.wrapping_mul(7)) % 200 + 55) as u8
+                    } else {
+                        ((x.wrapping_mul(13))
+                            .wrapping_add(y.wrapping_mul(29))
+                            .wrapping_add((c as u32).wrapping_mul(53)))
+                            as u8
+                    };
+                    row.push(v);
+                }
+            }
+            row
+        })
+        .collect()
+}
+
+fn make_u16_rows(w: u32, h: u32, ch: usize) -> Vec<Vec<u16>> {
+    (0..h)
+        .map(|y| {
+            let mut row = Vec::with_capacity(w as usize * ch);
+            for x in 0..w {
+                for c in 0..ch {
+                    let v = if c == ch - 1 && (ch == 2 || ch == 4) {
+                        ((x * 313 + y * 571) % 50_000 + 15_535) as u16
+                    } else {
+                        ((x * 733 + y * 1109 + (c as u32) * 4099) % 65_535) as u16
+                    };
+                    row.push(v);
+                }
+            }
+            row
+        })
+        .collect()
+}
+
+fn make_f32_rows(w: u32, h: u32, ch: usize) -> Vec<Vec<f32>> {
+    (0..h)
+        .map(|y| {
+            let mut row = Vec::with_capacity(w as usize * ch);
+            for x in 0..w {
+                for c in 0..ch {
+                    let v = if c == ch - 1 && (ch == 2 || ch == 4) {
+                        0.25 + ((x * 7 + y * 13) % 75) as f32 / 100.0
+                    } else {
+                        ((x * 17 + y * 31 + (c as u32) * 59) % 256) as f32 / 255.0
+                    };
+                    row.push(v);
+                }
+            }
+            row
+        })
+        .collect()
+}
+
+fn run_u8_stream<B: zenresize::Background>(
+    r: &mut StreamingResize<B>,
+    rows: &[Vec<u8>],
+) -> Vec<u8> {
+    let mut out = Vec::new();
+    for row in rows {
+        r.push_row(row).unwrap();
+        while let Some(s) = r.next_output_row() {
+            out.extend_from_slice(s);
+        }
+    }
+    r.finish();
+    while let Some(s) = r.next_output_row() {
+        out.extend_from_slice(s);
+    }
+    out
+}
+
+fn run_u16_stream<B: zenresize::Background>(
+    r: &mut StreamingResize<B>,
+    rows: &[Vec<u16>],
+) -> Vec<u16> {
+    let mut out = Vec::new();
+    for row in rows {
+        r.push_row_u16(row).unwrap();
+        while let Some(s) = r.next_output_row_u16() {
+            out.extend_from_slice(s);
+        }
+    }
+    r.finish();
+    while let Some(s) = r.next_output_row_u16() {
+        out.extend_from_slice(s);
+    }
+    out
+}
+
+fn run_f32_stream<B: zenresize::Background>(
+    r: &mut StreamingResize<B>,
+    rows: &[Vec<f32>],
+) -> Vec<f32> {
+    let mut out = Vec::new();
+    for row in rows {
+        r.push_row_f32(row).unwrap();
+        while let Some(s) = r.next_output_row_f32() {
+            out.extend_from_slice(s);
+        }
+    }
+    r.finish();
+    while let Some(s) = r.next_output_row_f32() {
+        out.extend_from_slice(s);
+    }
+    out
+}
+
+#[test]
+fn all_twelve_formats_and_edge_dims_across_all_eight_orientations() {
+    let cases = [
+        (73u32, 67u32, 53u32, 37u32),
+        (1, 1, 1, 1),
+        (1, 35, 1, 35),
+        (35, 1, 35, 1),
+        (7, 9, 7, 9),
+        (16, 16, 16, 16),
+        (32, 32, 32, 32),
+        (33, 31, 33, 31),
+    ];
+
+    let u8_formats = [
+        PixelFormat::GRAY8_SRGB,
+        PixelFormat::GRAYA8_SRGB,
+        PixelFormat::RGB8_SRGB,
+        PixelFormat::RGBA8_SRGB,
+    ];
+    let u16_formats = [
+        gray_u16_format(),
+        graya_u16_format(),
+        PixelFormat::RGB16_SRGB,
+        PixelFormat::RGBA16_SRGB,
+    ];
+    let f32_formats = [
+        gray_f32_format(),
+        graya_f32_format(),
+        PixelFormat::RGBF32_LINEAR,
+        PixelFormat::RGBAF32_LINEAR,
+    ];
+
+    for (in_w, in_h, out_w, out_h) in cases {
+        for fmt in &u8_formats {
+            let ch = fmt.layout().channels();
+            let cfg = ResizeConfig::builder(in_w, in_h, out_w, out_h)
+                .filter(Filter::Robidoux)
+                .format(fmt.clone())
+                .build();
+            let rows = make_u8_rows(in_w, in_h, ch);
+            let plain = run_u8_stream(&mut StreamingResize::new(&cfg), &rows);
+            for o in ORIENTATIONS {
+                let expected = orient_ref(&plain, out_w, out_h, ch, o);
+                let mut r = StreamingResize::new(&cfg).with_orientation(o);
+                assert_eq!(
+                    run_u8_stream(&mut r, &rows),
+                    expected,
+                    "u8 ch={ch} {in_w}x{in_h}->{out_w}x{out_h} {o:?}"
+                );
+                r.reset();
+                assert_eq!(
+                    run_u8_stream(&mut r, &rows),
+                    expected,
+                    "u8 reset ch={ch} {in_w}x{in_h}->{out_w}x{out_h} {o:?}"
+                );
+            }
+        }
+
+        for fmt in &u16_formats {
+            let ch = fmt.layout().channels();
+            let cfg = ResizeConfig::builder(in_w, in_h, out_w, out_h)
+                .filter(Filter::Robidoux)
+                .format(fmt.clone())
+                .build();
+            let rows = make_u16_rows(in_w, in_h, ch);
+            let plain = run_u16_stream(&mut StreamingResize::new(&cfg), &rows);
+            for o in ORIENTATIONS {
+                let expected = orient_ref(&plain, out_w, out_h, ch, o);
+                let mut r = StreamingResize::new(&cfg).with_orientation(o);
+                assert_eq!(
+                    run_u16_stream(&mut r, &rows),
+                    expected,
+                    "u16 ch={ch} {in_w}x{in_h}->{out_w}x{out_h} {o:?}"
+                );
+                r.reset();
+                assert_eq!(
+                    run_u16_stream(&mut r, &rows),
+                    expected,
+                    "u16 reset ch={ch} {in_w}x{in_h}->{out_w}x{out_h} {o:?}"
+                );
+            }
+        }
+
+        for fmt in &f32_formats {
+            let ch = fmt.layout().channels();
+            let cfg = ResizeConfig::builder(in_w, in_h, out_w, out_h)
+                .filter(Filter::Robidoux)
+                .format(fmt.clone())
+                .build();
+            let rows = make_f32_rows(in_w, in_h, ch);
+            let plain = run_f32_stream(&mut StreamingResize::new(&cfg), &rows);
+            for o in ORIENTATIONS {
+                let expected = orient_ref(&plain, out_w, out_h, ch, o);
+                let exp_bits: Vec<u32> = expected.iter().map(|v| v.to_bits()).collect();
+                let mut r = StreamingResize::new(&cfg).with_orientation(o);
+                let got = run_f32_stream(&mut r, &rows);
+                assert_eq!(
+                    got.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                    exp_bits,
+                    "f32 ch={ch} {in_w}x{in_h}->{out_w}x{out_h} {o:?}"
+                );
+                r.reset();
+                let got2 = run_f32_stream(&mut r, &rows);
+                assert_eq!(
+                    got2.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                    exp_bits,
+                    "f32 reset ch={ch} {in_w}x{in_h}->{out_w}x{out_h} {o:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn straight_alpha_f32_path_bit_identical_across_all_eight_orientations_and_padding() {
+    // Sharp opaque-colored to transparent-nonzero-RGB step under Lanczos + linear
+    // F32 path produces ringing with 0 < alpha <= 1/1024 and alpha < 0.
+    // Every orientation (and padded Identity) must match Identity bit-for-bit
+    // via fused unpremul_and_encode_u8.
+    let (in_w, in_h, out_w, out_h) = (32u32, 24u32, 21u32, 17u32);
+    let rows: Vec<Vec<u8>> = (0..in_h)
+        .map(|y| {
+            (0..in_w)
+                .flat_map(|x| {
+                    if x < in_w / 2 && y < in_h / 2 {
+                        [240u8, 120, 40, 255]
+                    } else if (x + y) % 5 == 0 {
+                        // Tiny non-zero alpha with bright color to probe threshold
+                        [255, 200, 100, 1]
+                    } else {
+                        // Transparent with non-zero RGB
+                        [200, 150, 90, 0]
+                    }
+                })
+                .collect()
+        })
+        .collect();
+
+    for padded in [false, true] {
+        let mut builder = ResizeConfig::builder(in_w, in_h, out_w, out_h)
+            .filter(Filter::Lanczos)
+            .format(PixelFormat::RGBA8_SRGB)
+            .linear();
+        if padded {
+            builder = builder
+                .padding(1, 3, 2, 4)
+                .padding_color([0.0, 0.0, 0.0, 0.0]);
+        }
+        let cfg = builder.build();
+        let (pw, ph) = (cfg.total_output_width(), cfg.total_output_height());
+        let plain = run_u8_stream(&mut StreamingResize::new(&cfg), &rows);
+
+        // Check padded Identity matches unpadded Identity bit-for-bit in the content window.
+        if padded {
+            let unpadded_cfg = ResizeConfig::builder(in_w, in_h, out_w, out_h)
+                .filter(Filter::Lanczos)
+                .format(PixelFormat::RGBA8_SRGB)
+                .linear()
+                .build();
+            let unpadded = run_u8_stream(&mut StreamingResize::new(&unpadded_cfg), &rows);
+            for y in 0..out_h {
+                let p_off = ((y + 1) * pw + 4) as usize * 4;
+                let u_off = (y * out_w) as usize * 4;
+                assert_eq!(
+                    &plain[p_off..p_off + out_w as usize * 4],
+                    &unpadded[u_off..u_off + out_w as usize * 4],
+                    "padded Identity content diverged from unpadded Identity at row {y}"
+                );
+            }
+        }
+
+        for o in ORIENTATIONS {
+            let expected = orient_ref(&plain, pw, ph, 4, o);
+            let got = run_u8_stream(&mut StreamingResize::new(&cfg).with_orientation(o), &rows);
+            assert_eq!(got, expected, "straight-alpha F32 padded={padded} {o:?}");
+        }
+    }
+}
+
+#[test]
+fn all_three_streaming_paths_and_paired_rows_across_all_orientations() {
+    let (in_w, in_h, out_w, out_h) = (40u32, 30u32, 30u32, 22u32);
+    let configs = [
+        (
+            "I16Srgb",
+            ResizeConfig::builder(in_w, in_h, out_w, out_h)
+                .filter(Filter::Robidoux)
+                .format(PixelFormat::RGBA8_SRGB)
+                .srgb()
+                .build(),
+            zenresize::WorkingFormat::I16Srgb,
+        ),
+        (
+            "I16Linear",
+            ResizeConfig::builder(in_w, in_h, out_w, out_h)
+                .filter(Filter::Robidoux)
+                .format(PixelFormat::RGBX8_SRGB)
+                .linear()
+                .build(),
+            zenresize::WorkingFormat::I16Linear,
+        ),
+        (
+            "F32",
+            ResizeConfig::builder(in_w, in_h, out_w, out_h)
+                .filter(Filter::Lanczos)
+                .format(PixelFormat::RGBA8_SRGB)
+                .linear()
+                .build(),
+            zenresize::WorkingFormat::F32,
+        ),
+    ];
+
+    for (label, cfg, expected_wf) in configs {
+        let ch = cfg.channels();
+        let rows = make_u8_rows(in_w, in_h, ch);
+        let mut base = StreamingResize::new(&cfg);
+        assert_eq!(base.working_format(), expected_wf, "{label}");
+        let plain = run_u8_stream(&mut base, &rows);
+        for o in ORIENTATIONS {
+            let expected = orient_ref(&plain, out_w, out_h, ch, o);
+            let got = run_u8_stream(&mut StreamingResize::new(&cfg).with_orientation(o), &rows);
+            assert_eq!(got, expected, "{label} {o:?}");
+        }
+    }
+}
+
+#[test]
+fn crop_padding_mask_composite_batch_and_mixed_bitdepth_all_orientations() {
+    use zenresize::{RoundedRectMask, SolidBackground};
+
+    // 1. source_region crop + uneven padding across all 8 orientations (U8/U16/F32)
+    {
+        let (in_w, in_h, out_w, out_h) = (48u32, 40u32, 19u32, 15u32);
+        let cfg_u8 = ResizeConfig::builder(in_w, in_h, out_w, out_h)
+            .filter(Filter::Robidoux)
+            .format(PixelFormat::RGBA8_SRGB)
+            .crop(5, 7, 30, 25)
+            .padding(2, 4, 1, 3)
+            .padding_color([0.1, 0.3, 0.7, 1.0])
+            .build();
+        let (pw, ph) = (cfg_u8.total_output_width(), cfg_u8.total_output_height());
+        let rows = make_u8_rows(in_w, in_h, 4);
+        let plain = run_u8_stream(&mut StreamingResize::new(&cfg_u8), &rows);
+        for o in ORIENTATIONS {
+            let expected = orient_ref(&plain, pw, ph, 4, o);
+            let got = run_u8_stream(
+                &mut StreamingResize::new(&cfg_u8).with_orientation(o),
+                &rows,
+            );
+            assert_eq!(got, expected, "crop+pad u8 {o:?}");
+        }
+
+        // U16 crop+pad + next_output_row_u16_into
+        let cfg_u16 = ResizeConfig::builder(in_w, in_h, out_w, out_h)
+            .filter(Filter::Robidoux)
+            .format(PixelFormat::RGBA16_SRGB)
+            .crop(5, 7, 30, 25)
+            .padding(2, 4, 1, 3)
+            .padding_color([0.1, 0.3, 0.7, 1.0])
+            .build();
+        let rows_u16 = make_u16_rows(in_w, in_h, 4);
+        let plain_u16 = run_u16_stream(&mut StreamingResize::new(&cfg_u16), &rows_u16);
+        for o in ORIENTATIONS {
+            let expected = orient_ref(&plain_u16, pw, ph, 4, o);
+            let mut r = StreamingResize::new(&cfg_u16).with_orientation(o);
+            let row_len = r.output_row_len();
+            let mut dst = vec![0xbeefu16; row_len + 2];
+            let mut got = Vec::new();
+            for row in &rows_u16 {
+                r.push_row_u16(row).unwrap();
+                while r.next_output_row_u16_into(&mut dst) {
+                    assert_eq!(&dst[row_len..], &[0xbeef, 0xbeef]);
+                    got.extend_from_slice(&dst[..row_len]);
+                }
+            }
+            r.finish();
+            while r.next_output_row_u16_into(&mut dst) {
+                assert_eq!(&dst[row_len..], &[0xbeef, 0xbeef]);
+                got.extend_from_slice(&dst[..row_len]);
+            }
+            assert_eq!(got, expected, "crop+pad u16_into {o:?}");
+        }
+    }
+
+    // 2. with_mask + with_background(SolidBackground) across all 8 orientations
+    {
+        let (in_w, in_h, out_w, out_h) = (28u32, 22u32, 20u32, 16u32);
+        let cfg = ResizeConfig::builder(in_w, in_h, out_w, out_h)
+            .filter(Filter::Lanczos)
+            .format(PixelFormat::RGBA8_SRGB)
+            .build();
+        let rows = make_u8_rows(in_w, in_h, 4);
+        let bg = SolidBackground::from_srgb_u8(240, 245, 250, 255, PixelFormat::RGBA8_SRGB);
+        let plain = run_u8_stream(
+            &mut StreamingResize::with_background(&cfg, bg.clone())
+                .unwrap()
+                .with_mask(RoundedRectMask::uniform(out_w, out_h, 6.0)),
+            &rows,
+        );
+        for o in ORIENTATIONS {
+            let expected = orient_ref(&plain, out_w, out_h, 4, o);
+            let got = run_u8_stream(
+                &mut StreamingResize::with_background(&cfg, bg.clone())
+                    .unwrap()
+                    .with_mask(RoundedRectMask::uniform(out_w, out_h, 6.0))
+                    .with_orientation(o),
+                &rows,
+            );
+            assert_eq!(got, expected, "mask+bg {o:?}");
+        }
+    }
+
+    // 3. Bug 3 regression: narrow RGBA8 & GRAYA8 + Filter::Box + with_mask (switch_to_f32_path align)
+    for fmt in [PixelFormat::RGBA8_SRGB, PixelFormat::GRAYA8_SRGB] {
+        let ch = fmt.layout().channels();
+        let cfg = ResizeConfig::builder(3, 3, 3, 3)
+            .filter(Filter::Box)
+            .format(fmt)
+            .srgb()
+            .build();
+        let rows = make_u8_rows(3, 3, ch);
+        let plain = run_u8_stream(
+            &mut StreamingResize::new(&cfg).with_mask(RoundedRectMask::uniform(3, 3, 1.0)),
+            &rows,
+        );
+        let got = run_u8_stream(
+            &mut StreamingResize::new(&cfg)
+                .with_mask(RoundedRectMask::uniform(3, 3, 1.0))
+                .with_orientation(OrientOutput::Rotate90),
+            &rows,
+        );
+        assert_eq!(got, orient_ref(&plain, 3, 3, ch, OrientOutput::Rotate90));
+    }
+
+    // 4. Batch push_rows with_batch_hint(8) across all 8 orientations
+    {
+        let (in_w, in_h, out_w, out_h) = (45u32, 37u32, 29u32, 23u32);
+        let cfg = ResizeConfig::builder(in_w, in_h, out_w, out_h)
+            .filter(Filter::Lanczos)
+            .format(PixelFormat::RGBA8_SRGB)
+            .build();
+        let rows = make_u8_rows(in_w, in_h, 4);
+        let stride = in_w as usize * 4 + 7;
+        let mut flat = vec![0xeeu8; stride * in_h as usize];
+        for (y, row) in rows.iter().enumerate() {
+            flat[y * stride..y * stride + row.len()].copy_from_slice(row);
+        }
+        let plain = run_u8_stream(&mut StreamingResize::new(&cfg), &rows);
+        for o in ORIENTATIONS {
+            let expected = orient_ref(&plain, out_w, out_h, 4, o);
+            let mut r = StreamingResize::with_batch_hint(&cfg, 8).with_orientation(o);
+            let mut out = Vec::new();
+            let mut y = 0u32;
+            while y < in_h {
+                let batch = (in_h - y).min(8);
+                let avail = r
+                    .push_rows(&flat[y as usize * stride..], stride, batch)
+                    .unwrap();
+                let mut drained = 0u32;
+                while let Some(row) = r.next_output_row() {
+                    out.extend_from_slice(row);
+                    drained += 1;
+                }
+                assert_eq!(drained, avail, "batch avail mismatch {o:?}");
+                y += batch;
+            }
+            let rem = r.finish();
+            let mut drained = 0u32;
+            while let Some(row) = r.next_output_row() {
+                out.extend_from_slice(row);
+                drained += 1;
+            }
+            assert_eq!(drained, rem, "batch finish mismatch {o:?}");
+            assert_eq!(out, expected, "batch push_rows {o:?}");
+        }
+    }
+
+    // 5. Mixed bit-depth input/output across all 8 orientations
+    {
+        let (in_w, in_h, out_w, out_h) = (21u32, 17u32, 13u32, 11u32);
+        // RGBA8 -> RGBAF32
+        let cfg_8_to_f32 = ResizeConfig::builder(in_w, in_h, out_w, out_h)
+            .input(PixelFormat::RGBA8_SRGB)
+            .output(PixelFormat::RGBAF32_LINEAR)
+            .build();
+        let rows_u8 = make_u8_rows(in_w, in_h, 4);
+        let run_8_to_f32 = |r: &mut StreamingResize| -> Vec<u32> {
+            let mut out = Vec::new();
+            for row in &rows_u8 {
+                r.push_row(row).unwrap();
+                while let Some(s) = r.next_output_row_f32() {
+                    out.extend(s.iter().map(|v| v.to_bits()));
+                }
+            }
+            r.finish();
+            while let Some(s) = r.next_output_row_f32() {
+                out.extend(s.iter().map(|v| v.to_bits()));
+            }
+            out
+        };
+        let plain = run_8_to_f32(&mut StreamingResize::new(&cfg_8_to_f32));
+        for o in ORIENTATIONS {
+            let expected = orient_ref(&plain, out_w, out_h, 4, o);
+            let got = run_8_to_f32(&mut StreamingResize::new(&cfg_8_to_f32).with_orientation(o));
+            assert_eq!(got, expected, "u8->f32 {o:?}");
+        }
+
+        // RGBAF32 -> RGBA8
+        let cfg_f32_to_8 = ResizeConfig::builder(in_w, in_h, out_w, out_h)
+            .input(PixelFormat::RGBAF32_LINEAR)
+            .output(PixelFormat::RGBA8_SRGB)
+            .build();
+        let rows_f32 = make_f32_rows(in_w, in_h, 4);
+        let run_f32_to_8 = |r: &mut StreamingResize| -> Vec<u8> {
+            let mut out = Vec::new();
+            for row in &rows_f32 {
+                r.push_row_f32(row).unwrap();
+                while let Some(s) = r.next_output_row() {
+                    out.extend_from_slice(s);
+                }
+            }
+            r.finish();
+            while let Some(s) = r.next_output_row() {
+                out.extend_from_slice(s);
+            }
+            out
+        };
+        let plain = run_f32_to_8(&mut StreamingResize::new(&cfg_f32_to_8));
+        for o in ORIENTATIONS {
+            let expected = orient_ref(&plain, out_w, out_h, 4, o);
+            let got = run_f32_to_8(&mut StreamingResize::new(&cfg_f32_to_8).with_orientation(o));
+            assert_eq!(got, expected, "f32->u8 {o:?}");
+        }
+
+        // RGBA16 -> RGBA8
+        let cfg_16_to_8 = ResizeConfig::builder(in_w, in_h, out_w, out_h)
+            .input(PixelFormat::RGBA16_SRGB)
+            .output(PixelFormat::RGBA8_SRGB)
+            .build();
+        let rows_u16 = make_u16_rows(in_w, in_h, 4);
+        let run_16_to_8 = |r: &mut StreamingResize| -> Vec<u8> {
+            let mut out = Vec::new();
+            for row in &rows_u16 {
+                r.push_row_u16(row).unwrap();
+                while let Some(s) = r.next_output_row() {
+                    out.extend_from_slice(s);
+                }
+            }
+            r.finish();
+            while let Some(s) = r.next_output_row() {
+                out.extend_from_slice(s);
+            }
+            out
+        };
+        let plain = run_16_to_8(&mut StreamingResize::new(&cfg_16_to_8));
+        for o in ORIENTATIONS {
+            let expected = orient_ref(&plain, out_w, out_h, 4, o);
+            let got = run_16_to_8(&mut StreamingResize::new(&cfg_16_to_8).with_orientation(o));
+            assert_eq!(got, expected, "u16->u8 {o:?}");
+        }
+    }
+}
+
+#[test]
+fn initial_input_rows_needed_and_incomplete_finish_safety_after_reset() {
+    let cfg = ResizeConfig::builder(24, 20, 12, 10)
+        .filter(Filter::Robidoux)
+        .format(PixelFormat::RGBA8_SRGB)
+        .padding(2, 1, 2, 1)
+        .build();
+    let cfg_cropped = ResizeConfig::builder(24, 20, 12, 10)
+        .filter(Filter::Robidoux)
+        .format(PixelFormat::RGBA8_SRGB)
+        .crop(2, 3, 16, 12)
+        .padding(2, 1, 2, 1)
+        .build();
+
+    for o in ORIENTATIONS {
+        let r = StreamingResize::new(&cfg).with_orientation(o);
+        let rc = StreamingResize::new(&cfg_cropped).with_orientation(o);
+        if o.keeps_row_index() {
+            // pad_top > 0 -> top padding rows available immediately
+            assert_eq!(r.initial_input_rows_needed(), 0, "{o:?}");
+            assert_eq!(rc.initial_input_rows_needed(), 0, "cropped {o:?}");
+        } else {
+            assert_eq!(r.initial_input_rows_needed(), 20, "{o:?}");
+            assert_eq!(rc.initial_input_rows_needed(), 15, "cropped {o:?}");
+        }
+    }
+
+    // Bug 2 regression: partial stream + finish() after reset() must return 0
+    // rows instead of leaking stale frame-1 pixels from orient_buf.
+    let frame1 = make_u8_rows(24, 20, 4);
+    let frame3: Vec<Vec<u8>> = frame1
+        .iter()
+        .map(|r| r.iter().map(|&b| b.wrapping_add(77)).collect())
+        .collect();
+    let plain3 = run_u8_stream(&mut StreamingResize::new(&cfg), &frame3);
+    let (pw, ph) = (cfg.total_output_width(), cfg.total_output_height());
+
+    for o in [
+        OrientOutput::FlipV,
+        OrientOutput::Rotate180,
+        OrientOutput::Transpose,
+        OrientOutput::Rotate90,
+        OrientOutput::Transverse,
+        OrientOutput::Rotate270,
+    ] {
+        let mut r = StreamingResize::new(&cfg).with_orientation(o);
+        let out1 = run_u8_stream(&mut r, &frame1);
+        assert_eq!(out1.len(), (pw * ph * 4) as usize);
+
+        // Reset, push only half of frame 2, then call finish().
+        r.reset();
+        for row in &frame1[..10] {
+            r.push_row(row).unwrap();
+        }
+        assert_eq!(
+            r.finish(),
+            0,
+            "incomplete stream must not emit oriented rows for {o:?}"
+        );
+        assert!(r.next_output_row().is_none(), "{o:?}");
+        assert_eq!(r.output_rows_available(), 0, "{o:?}");
+
+        // Reset again and process frame 3 completely.
+        r.reset();
+        let out3 = run_u8_stream(&mut r, &frame3);
+        assert_eq!(out3, orient_ref(&plain3, pw, ph, 4, o), "frame 3 {o:?}");
+    }
+}

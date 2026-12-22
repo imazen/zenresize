@@ -46,6 +46,7 @@ pub mod composite;
 pub mod filter;
 pub mod fit;
 mod math;
+mod orient;
 pub(crate) mod pixel;
 pub mod plane;
 pub(crate) mod resize;
