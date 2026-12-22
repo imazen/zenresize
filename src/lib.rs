@@ -1,13 +1,13 @@
-//! High-quality image resampling with 33 filters, streaming API, and SIMD acceleration.
+//! Pure safe-Rust image resampling with 33 filters, streaming API, and SIMD acceleration.
 //!
 //! `zenresize` provides a standalone resize library extracted from the zenimage/imageflow
 //! image processing pipeline. It supports:
 //!
-//! - All 31 resampling filters from imageflow (Lanczos, Robidoux, Mitchell, etc.)
-//! - Row-at-a-time streaming API with V-first pipeline for pipeline integration
-//! - Built-in sRGB/linear conversion and alpha premultiply/unpremultiply
-//! - u8, i16, and f32 pixel format support
-//! - archmage-based SIMD (AVX2+FMA on x86, NEON on ARM)
+//! - 33 resampling filters (Lanczos, Robidoux, Mitchell, MagicKernelSharp, etc.)
+//! - Row-at-a-time streaming API with V-first pipeline, crop, padding, masking, compositing, and 1×-RAM EXIF orientation
+//! - Built-in sRGB/BT.709/PQ/HLG linear conversion and alpha premultiply/unpremultiply
+//! - `u8`, `u16`, `i16`, and `f32` pixel format support (1-, 2-, 3-, and 4-channel including `GrayAlpha`), plus optional `f16` / cross-gamut conversion via the `convert` feature
+//! - archmage-based SIMD (AVX2+FMA and optional AVX-512 on x86-64, NEON on AArch64, SIMD128 on WASM)
 //!
 //! # Quick Start
 //!

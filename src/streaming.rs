@@ -616,8 +616,24 @@ impl StreamingResize<NoBackground> {
     /// The `batch_hint` controls the ring buffer size: `max_taps + batch_hint + 2`.
     /// Set this to the number of rows you'll push per batch (e.g., 8 for zenjpeg).
     /// Without a hint (or 0), the buffer is sized for one-at-a-time push/drain.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `config` fails [`ResizeConfig::validate`]. Prefer
+    /// [`try_with_batch_hint`](Self::try_with_batch_hint) when dimensions come
+    /// from untrusted input.
     pub fn with_batch_hint(config: &ResizeConfig, batch_hint: u32) -> Self {
         Self::new_inner(config, NoBackground, false, batch_hint)
+    }
+
+    /// Fallible counterpart to [`with_batch_hint`](Self::with_batch_hint):
+    /// returns the [`ResizeConfig::validate`] error instead of panicking.
+    pub fn try_with_batch_hint(
+        config: &ResizeConfig,
+        batch_hint: u32,
+    ) -> Result<Self, At<ConfigError>> {
+        config.validate().map_err(|msg| at!(ConfigError(msg)))?;
+        Ok(Self::new_inner(config, NoBackground, false, batch_hint))
     }
 }
 
@@ -2217,6 +2233,31 @@ impl<B: Background> StreamingResize<B> {
         let row = self.produce_unoriented_row_f32_mut(true)?;
         orient::flip_h_samples(row, channels);
         Some(&*row)
+    }
+
+    /// Pull the next `f32` output row directly into a caller-provided slice.
+    ///
+    /// `dst` must have length `>= self.output_row_len()`. Returns `true` if a row
+    /// was written, or `false` if more input is needed, all rows have been emitted,
+    /// or a non-identity orientation was configured with a non-`F32` output format.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `dst.len() < self.output_row_len()`.
+    pub fn next_output_row_f32_into(&mut self, dst: &mut [f32]) -> bool {
+        let row_len = self.output_row_len();
+        assert!(
+            dst.len() >= row_len,
+            "dst buffer too small: {} < {}",
+            dst.len(),
+            row_len
+        );
+        if let Some(row) = self.next_output_row_f32() {
+            dst[..row_len].copy_from_slice(row);
+            true
+        } else {
+            false
+        }
     }
 
     fn produce_unoriented_row_f32_mut(&mut self, restore_padding: bool) -> Option<&mut [f32]> {
