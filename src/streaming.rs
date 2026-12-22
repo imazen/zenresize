@@ -1,4 +1,5 @@
 //! Row-at-a-time streaming resize state machine.
+#![allow(deprecated)]
 //!
 //! The streaming resizer uses vertical-first architecture with lazy pull-based
 //! output production and natural backpressure:
@@ -44,6 +45,7 @@ use crate::filter::InterpolationDetails;
 use crate::math::f64_ceil;
 use crate::pixel::{ConfigError, ResizeConfig};
 use crate::simd;
+#[allow(deprecated)]
 use crate::transfer::{Bt709, Hlg, Pq, Srgb, TransferCurve};
 use crate::weights::{F32WeightTable, I16WeightTable};
 use whereat::{At, ResultAtExt, at};

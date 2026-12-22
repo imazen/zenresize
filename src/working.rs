@@ -1,3 +1,4 @@
+#![allow(deprecated)]
 //! Working-space types and conversion traits.
 //!
 //! The resize pipeline converts input elements to a working type for filtering,

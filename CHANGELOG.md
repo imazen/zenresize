@@ -6,11 +6,17 @@
 
 ### QUEUED BREAKING CHANGES
 
-- Replace `ConfigError(pub &'static str)` and `&'static str` validation errors on `ResizeConfig::validate` / `resize_hfirst_streaming*` with a structured `#[non_exhaustive]` error enum.
-- Revisit legacy `imgref` free functions (`resize_3ch`, `resize_4ch`, `resize_gray8`) taking dummy-dimension `ResizeConfig` arguments in favor of typed view helpers (evaluating PRs `#14` and `#45`).
-- Evaluate adding `Resizer::with_mask` / `Resizer::with_orientation` parity and bounding `Background: Send` where appropriate.
+- Remove deprecated legacy free functions (`resize_3ch`, `resize_4ch`, `resize_gray8`, `resize_hfirst_streaming`, `resize_hfirst_streaming_f32`) and make deprecated internal plumbing (`TransferCurve`, `Bt709`, `Hlg`, `NoTransfer`, `Pq`, `Srgb`, `Element`) crate-private.
+- Replace `ConfigError(pub &'static str)` and `&'static str` validation errors on `ResizeConfig::validate` with a structured `#[non_exhaustive]` error enum.
+- Evaluate adding `Resizer::with_mask` / `Resizer::with_orientation` parity, typed one-shot helpers (`#14`, `#45`), and bounding `Background: Send` where appropriate.
 
 ## [0.4.1] - 2026-12-22
+
+### Deprecated
+
+- `resize_3ch`, `resize_4ch`, and `resize_gray8` (bound on deprecated `rgb::ComponentSlice` and overwrite dummy `ResizeConfig` dimensions; use `Resizer`, `StreamingResize`, or `ConvertedResize` under `feature = "convert"` instead).
+- `resize_hfirst_streaming` and `resize_hfirst_streaming_f32` (experimental benchmark helpers; use `Resizer` or `StreamingResize` instead).
+- `TransferCurve`, `Bt709`, `Hlg`, `NoTransfer`, `Pq`, `Srgb`, and `Element` (internal plumbing scheduled to become crate-private in `0.5.0`; configure `Transfer` on `ResizeConfig`'s input/output `PixelFormat` or use `zenpixels-convert` instead).
 
 ### Added
 

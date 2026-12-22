@@ -142,11 +142,16 @@ fn validate_pixel_format(format: &PixelFormat) -> Result<(), &'static str> {
 /// Implemented for `u8`, `u16`, and `f32`. Determines the memory layout of
 /// input and output pixel data. The resize pipeline converts elements to a
 /// working type internally — see the `WorkingType` trait.
+#[deprecated(
+    since = "0.4.1",
+    note = "internal trait scheduled to become crate-private in 0.5.0; use typed Resizer / StreamingResize methods or ConvertedResize instead"
+)]
 pub trait Element: Copy + Default + Send + Sync + 'static {
     /// Allocate a zeroed output buffer of the given length.
     fn alloc_output(len: usize) -> Vec<Self>;
 }
 
+#[allow(deprecated)]
 impl Element for u8 {
     #[inline]
     fn alloc_output(len: usize) -> Vec<Self> {
@@ -154,6 +159,7 @@ impl Element for u8 {
     }
 }
 
+#[allow(deprecated)]
 impl Element for u16 {
     #[inline]
     fn alloc_output(len: usize) -> Vec<Self> {
@@ -161,6 +167,7 @@ impl Element for u16 {
     }
 }
 
+#[allow(deprecated)]
 impl Element for f32 {
     #[inline]
     fn alloc_output(len: usize) -> Vec<Self> {

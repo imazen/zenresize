@@ -1,3 +1,4 @@
+#![allow(deprecated)]
 //! Fullframe vs streaming benchmark using zenbench interleaved measurement.
 //!
 //! Resource-gated, interleaved, paired comparison — reliable results on busy systems.

@@ -1,3 +1,4 @@
+#![allow(deprecated)]
 //! Head-to-head benchmark: fullframe Resizer vs StreamingResize.
 //!
 //! Tests both performance and output quality across:

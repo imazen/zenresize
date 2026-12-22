@@ -72,9 +72,9 @@ pub use zenpixels::{
 // Re-exports: minimal public API
 pub use filter::Filter;
 pub use fit::{FitMode, fit_cover_source_crop, fit_dims};
-pub use pixel::{
-    ConfigError, Element, LobeRatio, Padding, ResizeConfig, ResizeConfigBuilder, SourceRegion,
-};
+#[allow(deprecated)]
+pub use pixel::Element;
+pub use pixel::{ConfigError, LobeRatio, Padding, ResizeConfig, ResizeConfigBuilder, SourceRegion};
 pub use plane::PlaneResizer;
 pub use resize::Resizer;
 pub use streaming::{OrientOutput, StreamingError, StreamingResize, WorkingFormat};
@@ -90,10 +90,12 @@ pub use zenblend::mask::{
     RoundedRectMask, SpanKind, mask_pixel_align,
 };
 
+#[allow(deprecated)]
 pub use resize::{
     resize_3ch, resize_4ch, resize_gray8, resize_hfirst_streaming, resize_hfirst_streaming_f32,
 };
 
+#[allow(deprecated)]
 pub use transfer::{Bt709, Hlg, NoTransfer, Pq, Srgb, TransferCurve};
 
 // zennode node definitions
