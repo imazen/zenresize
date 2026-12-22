@@ -223,6 +223,62 @@ pub(crate) fn unsharp_mask_f32(
     }
 }
 
+/// In-place Gaussian blur of a u16 buffer (width × height × channels).
+pub(crate) fn blur_u16(data: &mut [u16], width: u32, height: u32, channels: usize, sigma: f32) {
+    if sigma <= 0.0 || width == 0 || height == 0 {
+        return;
+    }
+    let len = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|v| v.checked_mul(channels))
+        .expect("blur_u16: width * height * channels overflows usize");
+
+    let mut f32_buf = vec![0.0f32; len];
+    for (dst, &src) in f32_buf.iter_mut().zip(&data[..len]) {
+        *dst = src as f32 / 65535.0;
+    }
+
+    blur_f32(&mut f32_buf, width, height, channels, sigma);
+
+    for (dst, &src) in data[..len].iter_mut().zip(&f32_buf) {
+        *dst = (src.clamp(0.0, 1.0) * 65535.0 + 0.5) as u16;
+    }
+}
+
+/// In-place unsharp mask of a u16 buffer (width × height × channels).
+pub(crate) fn unsharp_mask_u16(
+    data: &mut [u16],
+    width: u32,
+    height: u32,
+    channels: usize,
+    amount: f32,
+    sigma: f32,
+) {
+    if amount <= 0.0 || sigma <= 0.0 || width == 0 || height == 0 {
+        return;
+    }
+    let len = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|v| v.checked_mul(channels))
+        .expect("unsharp_mask_u16: width * height * channels overflows usize");
+
+    let mut original = vec![0.0f32; len];
+    for (dst, &src) in original.iter_mut().zip(&data[..len]) {
+        *dst = src as f32 / 65535.0;
+    }
+
+    let mut blurred = original.clone();
+    blur_f32(&mut blurred, width, height, channels, sigma);
+
+    for (dst, (&orig, &blur)) in data[..len]
+        .iter_mut()
+        .zip(original.iter().zip(blurred.iter()))
+    {
+        let v = (orig + amount * (orig - blur)).clamp(0.0, 1.0);
+        *dst = (v * 65535.0 + 0.5) as u16;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

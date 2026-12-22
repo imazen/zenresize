@@ -564,3 +564,75 @@ fn convert_error_paths_display_and_native_wide_swizzles() {
             .unwrap();
     }
 }
+
+#[test]
+fn converted_resize_allocating_returns_pixel_buf_with_metadata() {
+    use zenpixels::{ColorOrigin, HdrMetadata, Orientation};
+
+    // 1. Native route: BGRA8 -> RGBA16 with orientation + HDR metadata
+    let mut cfg = ResizeConfig::builder(16, 12, 8, 6)
+        .filter(Filter::Lanczos)
+        .build();
+    cfg.input = PixelFormat::BGRA8_SRGB;
+    cfg.output = PixelFormat::RGBA16_SRGB;
+
+    let in_bytes: Vec<u8> = (0..16 * 12 * 4).map(|i| (i % 251) as u8).collect();
+    let mut hdr = HdrMetadata::default();
+    hdr.content_light_level = Some(zenpixels::ContentLightLevel {
+        max_content_light_level: 1000,
+        max_frame_average_light_level: 400,
+    });
+    let origin = ColorOrigin::assumed();
+    let src = PixelView::from_bytes(&in_bytes, 16, 12, &cfg.input)
+        .unwrap()
+        .with_orientation(Orientation::Rotate90)
+        .with_hdr(hdr.clone())
+        .with_origin(&origin);
+
+    let mut conv = ConvertedResize::try_new(&cfg, LIMITS).unwrap();
+    let out_buf = conv.resize(src.reborrow(), &Unstoppable).unwrap();
+    assert_eq!(out_buf.size(), (8, 6));
+    assert_eq!(out_buf.format(), &cfg.output);
+    assert_eq!(out_buf.orientation(), Orientation::Rotate90);
+    assert_eq!(out_buf.hdr_ref(), Some(&hdr));
+
+    // Must match resize_into byte-for-byte
+    let mut expected = vec![0u8; 8 * 6 * 8];
+    let dst = PixelViewMut::from_bytes(&mut expected, 8, 6, &cfg.output)
+        .unwrap()
+        .with_orientation(Orientation::Rotate90);
+    conv.resize_into(src, dst, &Unstoppable).unwrap();
+    assert_eq!(out_buf.as_contiguous_bytes().unwrap(), expected.as_slice());
+
+    // 2. Converted route: Display P3 -> sRGB RGBA8 clears ColorOrigin when color changes
+    let mut p3_cfg = ResizeConfig::builder(12, 10, 6, 5)
+        .filter(Filter::Lanczos)
+        .build();
+    p3_cfg.input = PixelFormat::RGBA8_DISPLAY_P3;
+    p3_cfg.output = PixelFormat::RGBA8_SRGB;
+    let p3_bytes = vec![180u8; 12 * 10 * 4];
+    let p3_src = PixelView::from_bytes(&p3_bytes, 12, 10, &p3_cfg.input)
+        .unwrap()
+        .with_orientation(Orientation::FlipH);
+    let p3_out = ConvertedResize::try_new(&p3_cfg, LIMITS)
+        .unwrap()
+        .resize(p3_src, &Unstoppable)
+        .unwrap();
+    assert_eq!(p3_out.size(), (6, 5));
+    assert_eq!(p3_out.format(), &PixelFormat::RGBA8_SRGB);
+    assert_eq!(p3_out.orientation(), Orientation::FlipH);
+
+    // 3. Mismatched input view returns ConvertResizeError::Views before allocating
+    let bad = PixelView::from_bytes(&in_bytes[..8 * 8 * 4], 8, 8, &cfg.input).unwrap();
+    let err = conv.resize(bad, &Unstoppable).unwrap_err();
+    assert!(matches!(err.error(), ConvertResizeError::Views));
+
+    // 4. Pre-cancelled stop token returns Stopped without allocating
+    let stop = StopAfter::new(0);
+    let src2 = PixelView::from_bytes(&in_bytes, 16, 12, &cfg.input).unwrap();
+    let err = conv.resize(src2, &stop).unwrap_err();
+    assert!(matches!(
+        err.error(),
+        ConvertResizeError::Stopped(StopReason::Cancelled)
+    ));
+}

@@ -4,8 +4,27 @@
 //! with both transfer functions {Srgb, Linear} on input and output (where applicable).
 
 use zenresize::{
-    Filter, PixelFormat, ResizeConfig, Resizer, SampleType, StreamingResize, Transfer,
+    Filter, PixelFormat, PixelView, PixelViewMut, ResizeConfig, Resizer, SampleType,
+    StreamingResize, Transfer,
 };
+
+fn resize_u8_view(config: &ResizeConfig, input: &[u8]) -> zenresize::PixelBuf {
+    let view =
+        PixelView::from_bytes(input, config.in_width, config.in_height, &config.input).unwrap();
+    Resizer::new(config).resize(view).unwrap()
+}
+
+fn resize_u16_view(config: &ResizeConfig, input: &[u16]) -> zenresize::PixelBuf {
+    let view =
+        PixelView::from_samples(input, config.in_width, config.in_height, &config.input).unwrap();
+    Resizer::new(config).resize(view).unwrap()
+}
+
+fn resize_f32_view(config: &ResizeConfig, input: &[f32]) -> zenresize::PixelBuf {
+    let view =
+        PixelView::from_samples(input, config.in_width, config.in_height, &config.input).unwrap();
+    Resizer::new(config).resize(view).unwrap()
+}
 
 const IN_W: u32 = 40;
 const IN_H: u32 = 40;
@@ -62,7 +81,7 @@ fn same_format_u8_srgb() {
         .linear()
         .build();
     let input = make_u8_image(128, 64, 32, 255);
-    let output = Resizer::new(&config).resize(&input);
+    let output = Resizer::new(&config).resize_u8(&input);
     assert_eq!(output.len(), OUT_W as usize * OUT_H as usize * CH);
     for pixel in output.as_chunks::<CH>().0 {
         assert!(
@@ -145,7 +164,7 @@ fn cross_u8_to_f32() {
         .linear()
         .build();
     let input = make_u8_image(128, 64, 32, 255);
-    let output = Resizer::new(&config).resize_u8_to_f32(&input);
+    let output = resize_u8_view(&config, &input).into_vec::<f32>().unwrap();
     assert_eq!(output.len(), OUT_W as usize * OUT_H as usize * CH);
     // 128 sRGB ≈ 0.216 linear
     for pixel in output.as_chunks::<CH>().0 {
@@ -164,7 +183,7 @@ fn cross_f32_to_u8() {
         .build();
     // 0.216 linear ≈ 128 sRGB, 0.0514 ≈ 64, 0.01444 ≈ 32
     let input = make_f32_image(0.2158605, 0.05126946, 0.01444384, 1.0);
-    let output = Resizer::new(&config).resize_f32_to_u8(&input);
+    let output = resize_f32_view(&config, &input).into_vec::<u8>().unwrap();
     assert_eq!(output.len(), OUT_W as usize * OUT_H as usize * CH);
     for pixel in output.as_chunks::<CH>().0 {
         assert!(
@@ -195,7 +214,7 @@ fn cross_u8_to_u16() {
         .linear()
         .build();
     let input = make_u8_image(128, 128, 128, 255);
-    let output = Resizer::new(&config).resize_u8_to_u16(&input);
+    let output = resize_u8_view(&config, &input).into_vec::<u16>().unwrap();
     assert_eq!(output.len(), OUT_W as usize * OUT_H as usize * CH);
     // sRGB 128 ≈ Encoded16 32768 (both ~50% in their encoded space)
     for pixel in output.as_chunks::<CH>().0 {
@@ -221,7 +240,7 @@ fn cross_u16_to_u8() {
         .linear()
         .build();
     let input = make_u16_image(32768, 32768, 32768, 65535);
-    let output = Resizer::new(&config).resize_u16_to_u8(&input);
+    let output = resize_u16_view(&config, &input).into_vec::<u8>().unwrap();
     assert_eq!(output.len(), OUT_W as usize * OUT_H as usize * CH);
     // Encoded16 32768 ≈ sRGB 128
     for pixel in output.as_chunks::<CH>().0 {
@@ -242,7 +261,7 @@ fn cross_u16_to_f32() {
         .output(PixelFormat::RGBAF32_LINEAR)
         .build();
     let input = make_u16_image(32768, 0, 65535, 65535);
-    let output = Resizer::new(&config).resize_u16_to_f32(&input);
+    let output = resize_u16_view(&config, &input).into_vec::<f32>().unwrap();
     assert_eq!(output.len(), OUT_W as usize * OUT_H as usize * CH);
     // 32768/65535 ≈ 0.5 encoded → ~0.214 linear (sRGB)
     for pixel in output.as_chunks::<CH>().0 {
@@ -262,7 +281,7 @@ fn cross_f32_to_u16() {
         .build();
     // 0.5 linear → ~0.735 sRGB → ~48163 u16
     let input = make_f32_image(0.5, 0.0, 1.0, 1.0);
-    let output = Resizer::new(&config).resize_f32_to_u16(&input);
+    let output = resize_f32_view(&config, &input).into_vec::<u16>().unwrap();
     assert_eq!(output.len(), OUT_W as usize * OUT_H as usize * CH);
     for pixel in output.as_chunks::<CH>().0 {
         assert!(
@@ -292,7 +311,7 @@ fn roundtrip_u8_f32_u8() {
         .linear()
         .build();
     let input = make_u8_image(200, 100, 50, 255);
-    let direct_output = Resizer::new(&direct_config).resize(&input);
+    let direct_output = Resizer::new(&direct_config).resize_u8(&input);
 
     // u8 → f32
     let to_f32_config = ResizeConfig::builder(IN_W, IN_H, OUT_W, OUT_H)
@@ -301,7 +320,7 @@ fn roundtrip_u8_f32_u8() {
         .output(PixelFormat::RGBAF32_LINEAR)
         .linear()
         .build();
-    let f32_output = Resizer::new(&to_f32_config).resize_u8_to_f32(&input);
+    let f32_output = resize_u8_view(&to_f32_config, &input);
 
     // f32 → u8 (identity resize, same dimensions)
     let to_u8_config = ResizeConfig::builder(OUT_W, OUT_H, OUT_W, OUT_H)
@@ -310,7 +329,11 @@ fn roundtrip_u8_f32_u8() {
         .output(PixelFormat::RGBA8_SRGB)
         .linear()
         .build();
-    let roundtrip_output = Resizer::new(&to_u8_config).resize_f32_to_u8(&f32_output);
+    let roundtrip_output = Resizer::new(&to_u8_config)
+        .resize(f32_output.as_view())
+        .unwrap()
+        .into_vec::<u8>()
+        .unwrap();
 
     assert_eq!(direct_output.len(), roundtrip_output.len());
     for (i, (&a, &b)) in direct_output
@@ -337,7 +360,7 @@ fn roundtrip_u8_u16_u8() {
         .linear()
         .build();
     let input = make_u8_image(200, 100, 50, 255);
-    let direct_output = Resizer::new(&direct_config).resize(&input);
+    let direct_output = Resizer::new(&direct_config).resize_u8(&input);
 
     // u8 → u16
     let to_u16_config = ResizeConfig::builder(IN_W, IN_H, OUT_W, OUT_H)
@@ -346,7 +369,7 @@ fn roundtrip_u8_u16_u8() {
         .output(PixelFormat::RGBA16_SRGB)
         .linear()
         .build();
-    let u16_output = Resizer::new(&to_u16_config).resize_u8_to_u16(&input);
+    let u16_output = resize_u8_view(&to_u16_config, &input);
 
     // u16 → u8 (identity resize)
     let to_u8_config = ResizeConfig::builder(OUT_W, OUT_H, OUT_W, OUT_H)
@@ -355,7 +378,11 @@ fn roundtrip_u8_u16_u8() {
         .output(PixelFormat::RGBA8_SRGB)
         .linear()
         .build();
-    let roundtrip_output = Resizer::new(&to_u8_config).resize_u16_to_u8(&u16_output);
+    let roundtrip_output = Resizer::new(&to_u8_config)
+        .resize(u16_output.as_view())
+        .unwrap()
+        .into_vec::<u8>()
+        .unwrap();
 
     assert_eq!(direct_output.len(), roundtrip_output.len());
     for (i, (&a, &b)) in direct_output
@@ -386,7 +413,7 @@ fn tf_srgb_decode_linear_output() {
         .output(PixelFormat::RGBAF32_LINEAR)
         .build();
     let input = make_u8_image(128, 128, 128, 255);
-    let output = Resizer::new(&config).resize_u8_to_f32(&input);
+    let output = resize_u8_view(&config, &input).into_vec::<f32>().unwrap();
 
     // 128 sRGB → ~0.216 linear
     for pixel in output.as_chunks::<CH>().0 {
@@ -404,7 +431,7 @@ fn tf_linear_input_srgb_encode() {
         .build();
     // 0.216 linear → ~128 sRGB
     let input = make_f32_image(0.2158605, 0.2158605, 0.2158605, 1.0);
-    let output = Resizer::new(&config).resize_f32_to_u8(&input);
+    let output = resize_f32_view(&config, &input).into_vec::<u8>().unwrap();
 
     for pixel in output.as_chunks::<CH>().0 {
         assert!(
@@ -437,8 +464,8 @@ fn tf_none_decode_srgb_encode_shifts_brightness() {
         .build();
 
     let input = make_u8_image(128, 128, 128, 255);
-    let output_none_srgb = Resizer::new(&config_none_srgb).resize(&input);
-    let output_srgb_srgb = Resizer::new(&config_srgb_srgb).resize(&input);
+    let output_none_srgb = Resizer::new(&config_none_srgb).resize_u8(&input);
+    let output_srgb_srgb = Resizer::new(&config_srgb_srgb).resize_u8(&input);
 
     // They should produce DIFFERENT results because the input decode is different
     assert_ne!(
@@ -457,7 +484,7 @@ fn tf_u16_srgb_to_u8_srgb() {
         .build();
     // u16 32768 ≈ sRGB 128
     let input = make_u16_image(32768, 32768, 32768, 65535);
-    let output = Resizer::new(&config).resize_u16_to_u8(&input);
+    let output = resize_u16_view(&config, &input).into_vec::<u8>().unwrap();
 
     for pixel in output.as_chunks::<CH>().0 {
         assert!(
@@ -488,7 +515,7 @@ fn tf_u16_none_to_u8_none() {
         .build();
     // u16 32768 ≈ 0.5 → u8 128 (identity both ways)
     let input = make_u16_image(32768, 16384, 65535, 65535);
-    let output = Resizer::new(&config).resize_u16_to_u8(&input);
+    let output = resize_u16_view(&config, &input).into_vec::<u8>().unwrap();
 
     for pixel in output.as_chunks::<CH>().0 {
         assert!(
@@ -522,7 +549,7 @@ fn streaming_matches_fullframe_u8_to_f32() {
     let input = make_u8_image(180, 90, 45, 255);
 
     // Fullframe
-    let fullframe = Resizer::new(&config).resize_u8_to_f32(&input);
+    let fullframe = resize_u8_view(&config, &input).into_vec::<f32>().unwrap();
 
     // Streaming: push u8 rows, pull f32 rows
     let mut resizer = StreamingResize::new(&config);
@@ -564,7 +591,7 @@ fn streaming_matches_fullframe_u16_to_u8() {
     let input = make_u16_image(40000, 20000, 10000, 65535);
 
     // Fullframe
-    let fullframe = Resizer::new(&config).resize_u16_to_u8(&input);
+    let fullframe = resize_u16_view(&config, &input).into_vec::<u8>().unwrap();
 
     // Streaming: push u16 rows, pull u8 rows
     let mut resizer = StreamingResize::new(&config);
@@ -648,59 +675,42 @@ fn all_9_pairs_smoke_test() {
         let mut resizer = Resizer::new(&config);
         let out_len = OUT_W as usize * OUT_H as usize * CH;
 
-        match in_fmt.layout().sample() {
+        let out_buf = match in_fmt.layout().sample() {
             SampleType::U8 => {
                 let input = make_u8_image(128, 128, 128, 255);
-                match out_fmt.layout().sample() {
-                    SampleType::U8 => {
-                        let output = resizer.resize(&input);
-                        assert_eq!(output.len(), out_len, "{label}: wrong u8 output length");
-                    }
-                    SampleType::F32 => {
-                        let output = resizer.resize_u8_to_f32(&input);
-                        assert_eq!(output.len(), out_len, "{label}: wrong f32 output length");
-                    }
-                    _ => {
-                        let output = resizer.resize_u8_to_u16(&input);
-                        assert_eq!(output.len(), out_len, "{label}: wrong u16 output length");
-                    }
-                }
+                let view = PixelView::from_bytes(&input, IN_W, IN_H, in_fmt).unwrap();
+                resizer.resize(view).unwrap()
             }
             SampleType::F32 => {
                 let input = make_f32_image(0.5, 0.5, 0.5, 1.0);
-                match out_fmt.layout().sample() {
-                    SampleType::U8 => {
-                        let output = resizer.resize_f32_to_u8(&input);
-                        assert_eq!(output.len(), out_len, "{label}: wrong u8 output length");
-                    }
-                    SampleType::F32 => {
-                        let output = resizer.resize_f32(&input);
-                        assert_eq!(output.len(), out_len, "{label}: wrong f32 output length");
-                    }
-                    _ => {
-                        let output = resizer.resize_f32_to_u16(&input);
-                        assert_eq!(output.len(), out_len, "{label}: wrong u16 output length");
-                    }
-                }
+                let view = PixelView::from_samples(&input, IN_W, IN_H, in_fmt).unwrap();
+                resizer.resize(view).unwrap()
             }
             SampleType::U16 => {
                 let input = make_u16_image(32768, 32768, 32768, 65535);
-                match out_fmt.layout().sample() {
-                    SampleType::U8 => {
-                        let output = resizer.resize_u16_to_u8(&input);
-                        assert_eq!(output.len(), out_len, "{label}: wrong u8 output length");
-                    }
-                    SampleType::F32 => {
-                        let output = resizer.resize_u16_to_f32(&input);
-                        assert_eq!(output.len(), out_len, "{label}: wrong f32 output length");
-                    }
-                    _ => {
-                        let output = resizer.resize_u16(&input);
-                        assert_eq!(output.len(), out_len, "{label}: wrong u16 output length");
-                    }
-                }
+                let view = PixelView::from_samples(&input, IN_W, IN_H, in_fmt).unwrap();
+                resizer.resize(view).unwrap()
             }
             _ => unreachable!(),
+        };
+        assert_eq!(out_buf.size(), (OUT_W, OUT_H), "{label}: wrong output dims");
+        assert_eq!(out_buf.format(), out_fmt, "{label}: wrong output format");
+        match out_fmt.layout().sample() {
+            SampleType::U8 => assert_eq!(
+                out_buf.into_vec::<u8>().unwrap().len(),
+                out_len,
+                "{label}: wrong u8 output length"
+            ),
+            SampleType::F32 => assert_eq!(
+                out_buf.into_vec::<f32>().unwrap().len(),
+                out_len,
+                "{label}: wrong f32 output length"
+            ),
+            _ => assert_eq!(
+                out_buf.into_vec::<u16>().unwrap().len(),
+                out_len,
+                "{label}: wrong u16 output length"
+            ),
         }
     }
 }
@@ -721,7 +731,7 @@ fn transfer_matrix_u8_to_u8() {
                 .output(PixelFormat::RGBA8_SRGB.with_transfer(*out_tf).unwrap())
                 .build();
             let input = make_u8_image(128, 128, 128, 255);
-            let output = Resizer::new(&config).resize(&input);
+            let output = Resizer::new(&config).resize_u8(&input);
             assert_eq!(
                 output.len(),
                 OUT_W as usize * OUT_H as usize * CH,
@@ -791,9 +801,11 @@ fn into_matches_alloc_u8_to_f32() {
         .build();
     let input = make_u8_image(128, 64, 32, 255);
 
-    let alloc_output = Resizer::new(&config).resize_u8_to_f32(&input);
+    let alloc_output = resize_u8_view(&config, &input).into_vec::<f32>().unwrap();
     let mut into_output = vec![0.0f32; alloc_output.len()];
-    Resizer::new(&config).resize_u8_to_f32_into(&input, &mut into_output);
+    let src = PixelView::from_bytes(&input, IN_W, IN_H, &config.input).unwrap();
+    let dst = PixelViewMut::from_samples(&mut into_output, OUT_W, OUT_H, &config.output).unwrap();
+    Resizer::new(&config).resize_into(src, dst).unwrap();
 
     assert_eq!(alloc_output, into_output);
 }
@@ -808,9 +820,11 @@ fn into_matches_alloc_f32_to_u8() {
         .build();
     let input = make_f32_image(0.5, 0.3, 0.1, 1.0);
 
-    let alloc_output = Resizer::new(&config).resize_f32_to_u8(&input);
+    let alloc_output = resize_f32_view(&config, &input).into_vec::<u8>().unwrap();
     let mut into_output = vec![0u8; alloc_output.len()];
-    Resizer::new(&config).resize_f32_to_u8_into(&input, &mut into_output);
+    let src = PixelView::from_samples(&input, IN_W, IN_H, &config.input).unwrap();
+    let dst = PixelViewMut::from_bytes(&mut into_output, OUT_W, OUT_H, &config.output).unwrap();
+    Resizer::new(&config).resize_into(src, dst).unwrap();
 
     assert_eq!(alloc_output, into_output);
 }

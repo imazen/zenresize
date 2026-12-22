@@ -60,7 +60,7 @@ fn zen_benchmarks() -> impl IntoBenchmarks {
                     .format(zenresize::PixelFormat::RGBX8_SRGB)
                     .srgb()
                     .build();
-                black_box(zenresize::Resizer::new(&config).resize(&img.rgba))
+                black_box(zenresize::Resizer::new(&config).resize_u8(&img.rgba))
             })
         }),
         // sRGB downscale 50%, 576→288
@@ -72,7 +72,7 @@ fn zen_benchmarks() -> impl IntoBenchmarks {
                     .format(zenresize::PixelFormat::RGBX8_SRGB)
                     .srgb()
                     .build();
-                black_box(zenresize::Resizer::new(&config).resize(&img.rgba))
+                black_box(zenresize::Resizer::new(&config).resize_u8(&img.rgba))
             })
         }),
         // Linear downscale 50% (alpha-premultiply path)
@@ -84,7 +84,7 @@ fn zen_benchmarks() -> impl IntoBenchmarks {
                     .format(zenresize::PixelFormat::RGBA8_SRGB)
                     .linear()
                     .build();
-                black_box(zenresize::Resizer::new(&config).resize(&img.rgba))
+                black_box(zenresize::Resizer::new(&config).resize_u8(&img.rgba))
             })
         }),
         // sRGB upscale 200%, 256→512
@@ -96,7 +96,7 @@ fn zen_benchmarks() -> impl IntoBenchmarks {
                     .format(zenresize::PixelFormat::RGBX8_SRGB)
                     .srgb()
                     .build();
-                black_box(zenresize::Resizer::new(&config).resize(&img.rgba))
+                black_box(zenresize::Resizer::new(&config).resize_u8(&img.rgba))
             })
         }),
         // Cached-weights Resizer path
@@ -108,7 +108,7 @@ fn zen_benchmarks() -> impl IntoBenchmarks {
                 .srgb()
                 .build();
             let mut resizer = zenresize::Resizer::new(&config);
-            b.iter(move || black_box(resizer.resize(&img.rgba)))
+            b.iter(move || black_box(resizer.resize_u8(&img.rgba)))
         }),
     ]
 }

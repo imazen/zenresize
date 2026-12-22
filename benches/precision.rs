@@ -41,7 +41,7 @@ fn main() {
         .format(zenresize::PixelFormat::RGBX8_SRGB)
         .linear()
         .build();
-    let zen_linear_u8 = zenresize::Resizer::new(&config_linear).resize(&rgba);
+    let zen_linear_u8 = zenresize::Resizer::new(&config_linear).resize_u8(&rgba);
 
     // === zenresize sRGB u8→u8 ===
     let config_srgb = zenresize::ResizeConfig::builder(w, h, out_w, out_h)
@@ -49,7 +49,7 @@ fn main() {
         .format(zenresize::PixelFormat::RGBX8_SRGB)
         .srgb()
         .build();
-    let zen_srgb_u8 = zenresize::Resizer::new(&config_srgb).resize(&rgba);
+    let zen_srgb_u8 = zenresize::Resizer::new(&config_srgb).resize_u8(&rgba);
 
     // === Competitors ===
     // pic-scale-safe f32

@@ -45,7 +45,7 @@ fn zen_srgb(src: &[u8], iw: u32, ih: u32, ow: u32, oh: u32) -> Vec<u8> {
         .format(zenresize::PixelFormat::RGBA8_SRGB)
         .srgb()
         .build();
-    zenresize::Resizer::new(&config).resize(src)
+    zenresize::Resizer::new(&config).resize_u8(src)
 }
 
 fn zen_srgb_i16(src: &[u8], iw: u32, ih: u32, ow: u32, oh: u32) -> Vec<u8> {
@@ -54,7 +54,7 @@ fn zen_srgb_i16(src: &[u8], iw: u32, ih: u32, ow: u32, oh: u32) -> Vec<u8> {
         .format(zenresize::PixelFormat::RGBX8_SRGB)
         .srgb()
         .build();
-    zenresize::Resizer::new(&config).resize(src)
+    zenresize::Resizer::new(&config).resize_u8(src)
 }
 
 fn zen_linear(src: &[u8], iw: u32, ih: u32, ow: u32, oh: u32) -> Vec<u8> {
@@ -63,7 +63,7 @@ fn zen_linear(src: &[u8], iw: u32, ih: u32, ow: u32, oh: u32) -> Vec<u8> {
         .format(zenresize::PixelFormat::RGBA8_SRGB)
         .linear()
         .build();
-    zenresize::Resizer::new(&config).resize(src)
+    zenresize::Resizer::new(&config).resize_u8(src)
 }
 
 fn zen_linear_i16(src: &[u8], iw: u32, ih: u32, ow: u32, oh: u32) -> Vec<u8> {
@@ -72,7 +72,7 @@ fn zen_linear_i16(src: &[u8], iw: u32, ih: u32, ow: u32, oh: u32) -> Vec<u8> {
         .format(zenresize::PixelFormat::RGBX8_SRGB)
         .linear()
         .build();
-    zenresize::Resizer::new(&config).resize(src)
+    zenresize::Resizer::new(&config).resize_u8(src)
 }
 
 fn zen_f32(src_f32: &[f32], iw: u32, ih: u32, ow: u32, oh: u32) -> Vec<f32> {

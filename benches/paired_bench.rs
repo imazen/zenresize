@@ -88,7 +88,7 @@ fn run_zenresize_srgb(img: &TestImage, out_w: u32, out_h: u32) -> Vec<u8> {
         .format(zenresize::PixelFormat::RGBX8_SRGB)
         .srgb()
         .build();
-    zenresize::Resizer::new(&config).resize(&img.rgba)
+    zenresize::Resizer::new(&config).resize_u8(&img.rgba)
 }
 
 fn run_zenresize_linear(img: &TestImage, out_w: u32, out_h: u32) -> Vec<u8> {
@@ -97,7 +97,7 @@ fn run_zenresize_linear(img: &TestImage, out_w: u32, out_h: u32) -> Vec<u8> {
         .format(zenresize::PixelFormat::RGBA8_SRGB)
         .linear()
         .build();
-    zenresize::Resizer::new(&config).resize(&img.rgba)
+    zenresize::Resizer::new(&config).resize_u8(&img.rgba)
 }
 
 fn run_zenresize_linear_i16(img: &TestImage, out_w: u32, out_h: u32) -> Vec<u8> {
@@ -106,7 +106,7 @@ fn run_zenresize_linear_i16(img: &TestImage, out_w: u32, out_h: u32) -> Vec<u8> 
         .format(zenresize::PixelFormat::RGBX8_SRGB)
         .linear()
         .build();
-    zenresize::Resizer::new(&config).resize(&img.rgba)
+    zenresize::Resizer::new(&config).resize_u8(&img.rgba)
 }
 
 fn run_picscale_srgb(img: &TestImage, out_w: u32, out_h: u32) -> Vec<u8> {
@@ -503,13 +503,13 @@ fn main() {
 
         // Warmup
         for _ in 0..5 {
-            let _ = resizer.resize(&img.rgba);
+            let _ = resizer.resize_u8(&img.rgba);
         }
 
         let mut times = Vec::with_capacity(rounds);
         for _ in 0..rounds {
             let start = Instant::now();
-            let result = resizer.resize(&img.rgba);
+            let result = resizer.resize_u8(&img.rgba);
             let elapsed = start.elapsed();
             std::hint::black_box(&result);
             times.push(elapsed.as_secs_f64() * 1000.0);

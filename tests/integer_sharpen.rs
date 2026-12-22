@@ -31,8 +31,8 @@ fn integer_sharpen_changes_pixels_in_both_pipelines() {
                 [v, v, v, 255]
             })
             .collect();
-        let expected = Resizer::new(&sharp).resize(&input);
-        assert_ne!(Resizer::new(&plain).resize(&input), expected);
+        let expected = Resizer::new(&sharp).resize_u8(&input);
+        assert_ne!(Resizer::new(&plain).resize_u8(&input), expected);
         let mut actual = Vec::new();
         for row in input.as_chunks::<{ 33 * 4 }>().0 {
             stream.push_row(row).unwrap();

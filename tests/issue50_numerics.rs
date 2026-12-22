@@ -1,8 +1,7 @@
-#![allow(deprecated)]
 //! Exact PQ integer-boundary and signed floating-point sRGB tests (issue #50).
 
 use linear_srgb::default::{linear_to_srgb_extended_slice, srgb_to_linear_extended_slice};
-use zenresize::{Pq, Srgb, TransferCurve};
+use zenresize::transfer::{Pq, Srgb, TransferCurve};
 
 /// Independent ST 2084 EOTF (signal -> normalized linear) in f64.
 fn st2084_eotf_f64(signal: f64) -> f64 {

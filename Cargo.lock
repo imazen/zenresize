@@ -585,12 +585,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "imgref"
-version = "1.12.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6e44b0a4eaa4c82f441d50a963f2d5f05a787240aeee097597033e72accfd22f"
-
-[[package]]
 name = "indexmap"
 version = "2.14.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1688,7 +1682,7 @@ dependencies = [
 
 [[package]]
 name = "zenresize"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "archmage",
  "bytemuck",
@@ -1698,7 +1692,6 @@ dependencies = [
  "how-far",
  "how-far-really",
  "image",
- "imgref",
  "libm",
  "linear-srgb",
  "magetypes",

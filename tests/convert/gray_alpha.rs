@@ -136,7 +136,7 @@ fn raw_gray_alpha_matches_scalar_with_pitch_and_padding() {
                 builder.srgb()
             }
             .build();
-            let output = zenresize::Resizer::new(&config).resize(&input);
+            let output = zenresize::Resizer::new(&config).resize_u8(&input);
             assert_eq!(&output[..2], &[64, 128]);
 
             let mut stream = zenresize::StreamingResize::new(&config);

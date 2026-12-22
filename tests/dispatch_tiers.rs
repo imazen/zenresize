@@ -31,10 +31,10 @@ fn dispatch_all_tiers_constant_color() {
     let cfg = config_srgb(in_w, in_h, out_w, out_h);
 
     // Reference result with all tiers enabled
-    let reference = Resizer::new(&cfg).resize(&input);
+    let reference = Resizer::new(&cfg).resize_u8(&input);
 
     let report = for_each_token_permutation(CompileTimePolicy::Warn, |perm| {
-        let result = Resizer::new(&cfg).resize(&input);
+        let result = Resizer::new(&cfg).resize_u8(&input);
         assert_eq!(
             result.len(),
             reference.len(),
@@ -73,10 +73,10 @@ fn dispatch_all_tiers_gradient() {
     }
 
     let cfg = config_srgb(in_w, in_h, out_w, out_h);
-    let reference = Resizer::new(&cfg).resize(&input);
+    let reference = Resizer::new(&cfg).resize_u8(&input);
 
     let report = for_each_token_permutation(CompileTimePolicy::Warn, |perm| {
-        let result = Resizer::new(&cfg).resize(&input);
+        let result = Resizer::new(&cfg).resize_u8(&input);
         for (i, (&a, &b)) in reference.iter().zip(result.iter()).enumerate() {
             assert!(
                 (a as i16 - b as i16).unsigned_abs() <= 1,
@@ -110,10 +110,10 @@ fn dispatch_all_tiers_upscale() {
     }
 
     let cfg = config_srgb(in_w, in_h, out_w, out_h);
-    let reference = Resizer::new(&cfg).resize(&input);
+    let reference = Resizer::new(&cfg).resize_u8(&input);
 
     let report = for_each_token_permutation(CompileTimePolicy::Warn, |perm| {
-        let result = Resizer::new(&cfg).resize(&input);
+        let result = Resizer::new(&cfg).resize_u8(&input);
         for (i, (&a, &b)) in reference.iter().zip(result.iter()).enumerate() {
             assert!(
                 (a as i16 - b as i16).unsigned_abs() <= 1,

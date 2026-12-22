@@ -5,7 +5,9 @@ use core::fmt;
 
 use how_far::{Stop, StopReason};
 use whereat::{At, at};
-use zenpixels::{AlphaMode, HlgRendering, PixelFormat, PixelView, PixelViewMut};
+use zenpixels::{
+    AlphaMode, HlgRendering, PixelBuf, PixelFormat, PixelView, PixelViewMut, Transfer,
+};
 use zenpixels_convert::{Accelerators, AlphaPolicy, ConvertPolicy, RowPlan};
 
 use crate::{ResizeConfig, StreamingResize};
@@ -212,6 +214,48 @@ impl ConvertedResize {
     /// Conservatively estimated peak bytes for the owned streaming buffers.
     pub const fn estimated_working_bytes(&self) -> u64 {
         self.estimated_bytes
+    }
+
+    /// Resize in storage order, allocating and returning an owned [`PixelBuf`].
+    ///
+    /// Preserves `input.orientation()`, preserves `ColorOrigin` when the color
+    /// space is unchanged, and preserves `HdrMetadata` when the color space is
+    /// unchanged or output is linear. The plan can be reused after the call returns.
+    pub fn resize(
+        &mut self,
+        input: PixelView<'_>,
+        stop: &dyn Stop,
+    ) -> Result<PixelBuf, At<ConvertResizeError>> {
+        if input.size() != (self.config.in_width, self.config.in_height)
+            || input.format() != &self.config.input
+        {
+            return Err(at!(ConvertResizeError::Views));
+        }
+        check_stop(stop)?;
+        let out_fmt = self.config.output.clone();
+        let mut out_buf = if out_fmt.color().alpha() == AlphaMode::Opaque
+            && out_fmt.layout().order().has_alpha_slot()
+        {
+            PixelBuf::new(self.config.out_width, self.config.out_height, out_fmt)
+        } else {
+            PixelBuf::new_raw_zeroed(self.config.out_width, self.config.out_height, out_fmt)
+        }
+        .map_err(|why| at!(ConvertResizeError::Allocation).at_data(|| why))?;
+        out_buf.set_orientation(input.orientation());
+        self.resize_into(input.reborrow(), out_buf.as_view_mut(), stop)?;
+        if self.config.output.color() == self.config.input.color() {
+            if let Some(origin) = input.origin() {
+                out_buf.set_origin(origin.clone());
+            }
+            if let Some(hdr) = input.hdr_ref() {
+                out_buf.set_hdr(hdr.clone());
+            }
+        } else if self.config.output.transfer() == Some(Transfer::Linear)
+            && let Some(hdr) = input.hdr_ref()
+        {
+            out_buf.set_hdr(hdr.clone());
+        }
+        Ok(out_buf)
     }
 
     /// Resize in storage order into a caller-owned view.

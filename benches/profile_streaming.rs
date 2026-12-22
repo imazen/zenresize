@@ -161,7 +161,7 @@ fn main() {
 
     for _ in 0..5 {
         let mut resizer = zenresize::Resizer::new(&config);
-        let output = resizer.resize(&full_input);
+        let output = resizer.resize_u8(&full_input);
         assert_eq!(output.len(), out_w as usize * out_h as usize * channels);
         std::hint::black_box(&output);
     }
