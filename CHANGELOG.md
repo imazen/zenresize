@@ -4,6 +4,38 @@
 
 ## [Unreleased]
 
+### QUEUED BREAKING CHANGES
+
+- Replace `ConfigError(pub &'static str)` and `&'static str` validation errors on `ResizeConfig::validate` / `resize_hfirst_streaming*` with a structured `#[non_exhaustive]` error enum.
+- Revisit legacy `imgref` free functions (`resize_3ch`, `resize_4ch`, `resize_gray8`) taking dummy-dimension `ResizeConfig` arguments in favor of typed view helpers (evaluating PRs `#14` and `#45`).
+- Evaluate adding `Resizer::with_mask` / `Resizer::with_orientation` parity and bounding `Background: Send` where appropriate.
+
+## [0.4.1] - 2026-12-22
+
+### Added
+
+- Optional `convert` feature (`ConvertedResize`, `ConvertResizeLimits`, `ConvertResizeError`) for bounded-strip `zenpixels` `PixelView` → `PixelViewMut` resizing with pre-allocation pixel/memory/tap-work admission budgets and cooperative `how-far` cancellation (`#48`, `#61`).
+- Native 2-channel `GrayAlpha` resampling (`GRAYA8`, `GRAYA16`, `GRAYAF32`, and `GRAYAF16` via `convert`) with premultiplied linear-light filtering (`#53`).
+- `U16` and `F32` post-resize streaming orientation (`StreamingResize::with_orientation`) across all 8 EXIF `OrientOutput` transforms in 1× output-frame RAM, using 32-row L1-tiled SIMD transpose kernels (AVX2, NEON, WASM SIMD128, and cache-tiled scalar fallback) (`#62`).
+- `StreamingResize::try_with_batch_hint` (fallible counterpart to `with_batch_hint`) and `StreamingResize::next_output_row_f32_into` (caller-owned `f32` row drain matching `next_output_row_into` / `next_output_row_u16_into`).
+
+### Fixed
+
+- Honor `OrientOutput` in caller-owned `u8` row drains (`StreamingResize::next_output_row_into`) (`#43`).
+- Route straight-alpha `RGBA8_SRGB` on `StreamingPath::F32` through fused `produce_next_f32_composited` + `unpremul_and_encode_u8` across all orientations and padded `Identity` (`#62`).
+- Guard `StreamingResize` orientation finalization on full row capture after `reset()`, retain `orient_strip` capacity across `reset()`, and return `crop_y_end` from `initial_input_rows_needed()` for non-row-local orientations (`#62`).
+- Align `switch_to_f32_path()` `v_cache` rows to `RGB_F16_ROW_ALIGN` (`16`) and populate x86 `rgb_upscale` / `rgb_downscale` state (`#62`).
+- Support bare-metal `no_std` targets (`thumbv7em-none-eabihf`) in `src/math.rs` via `libm` fallbacks (`#60`).
+- Isolate SIMD tier permutation tests from parallel test threads (`#59`).
+
+### Performance
+
+- Vectorize packed `RGB8` horizontal and vertical filtering with scalar-exact rounding, whole-vector row alignment, exact 2× horizontal specialization, and AVX-512 repeated-phase downscale batching (`#44`, `#47`, `#50`, `#52`).
+- Bypass premultiplication/unpremultiplication on opaque `RGBA8` rows (`#51`).
+- Accelerate linear-light and Q14 horizontal `RGBA8` kernels on AArch64 NEON (`#54`, `#55`).
+- Store half-rounded `f32` ring-buffer rows on `wasm32` to avoid repeated per-tap software `f16` decode (`#56`).
+- Migrate resize SIMD dispatch tuning to `attune` (`#46`).
+
 ## [0.4.0] - 2026-12-09
 
 ### Breaking changes

@@ -2,6 +2,7 @@
 
 <!-- crates.io:skip-start -->
 [![crates.io](https://img.shields.io/crates/v/zenresize?style=flat-square)](https://crates.io/crates/zenresize)
+[![lib.rs](https://img.shields.io/badge/lib.rs-zenresize-1d4ed8?style=flat-square)](https://lib.rs/crates/zenresize)
 [![docs.rs](https://img.shields.io/docsrs/zenresize/latest?style=flat-square)](https://docs.rs/zenresize/latest/zenresize/)
 [![MSRV](https://img.shields.io/badge/MSRV-1.93-52525b?style=flat-square)](https://github.com/imazen/zenresize/blob/main/Cargo.toml)
 [![fuzzing](https://img.shields.io/badge/fuzzing-continuous-0f766e?style=flat-square)](#license--support)
@@ -16,7 +17,7 @@
   </picture>
 </a>
 
-High-quality image resampling with crop, resize, compositing, and canvas padding in streaming or full-frame modes.
+Pure safe-Rust image resampling with crop, resize, compositing, EXIF orientation, and canvas padding in streaming or full-frame modes.
 
 ## Quick start
 
@@ -42,7 +43,7 @@ assert_eq!(output.len(), 512 * 384 * 4);
 
 ## Optional pixel conversion
 
-Enable `convert` to resize between zenpixels descriptors with `ConvertedResize`. Compatible 1-, 3-, and 4-channel u8 and u16 layouts and linear f16 and f32 layouts use native streaming. Matching RGBA or BGRA views keep the original channel order throughout. A red/blue swap between compatible layouts uses the row converter at the output. Compatible integer depth changes also use the native input and output kernels.
+Enable `convert` to resize between zenpixels descriptors with `ConvertedResize`. Compatible 1-, 2-, 3-, and 4-channel u8 and u16 layouts and linear f16 and f32 layouts use native streaming. Matching RGBA or BGRA views keep the original channel order throughout. A red/blue swap between compatible layouts uses the row converter at the output. Compatible integer depth changes also use the native input and output kernels.
 
 Gamut and other format changes use premultiplied linear RGBA f32 in strips of at most 1,024 pixels. The converter enables bulk sRGB transfer, strip packing, and byte-layout kernels. The plan owns one decoded input row alongside the normal ring and coefficients and writes into the caller's output without a second full image.
 
@@ -53,7 +54,7 @@ Gamut and other format changes use premultiplied linear RGBA f32 in strips of at
 
 `Resizer::resize` returns the output `Vec` directly and is infallible from the caller's view — it **panics** on misuse (a pixel-format mismatch, or an `input` whose length isn't `input_row_len() × in_height`). Validate inputs up front, or use the streaming API for a fallible path.
 
-`StreamingResize::push_row` returns `Result<(), whereat::At<StreamingError>>`, and the `with_background` / `with_mask` constructors return `Result<Self, whereat::At<CompositeError>>` — the error plus the source location it was raised at, which is what a server wants in structured logs. Pull both with the `whereat::At` accessors (re-exported as `zenresize::At`; `StreamingError` is `#[non_exhaustive]`, so keep a wildcard arm):
+`StreamingResize::push_row` returns `Result<(), whereat::At<StreamingError>>`, `try_new` / `try_with_batch_hint` return `Result<Self, whereat::At<ConfigError>>`, and `with_background` returns `Result<Self, whereat::At<CompositeError>>` (`with_mask` is infallible). Each error carries the source location it was raised at, which is what a server wants in structured logs. Pull both with the `whereat::At` accessors (re-exported as `zenresize::At`; `StreamingError` is `#[non_exhaustive]`, so keep a wildcard arm):
 
 ```rust
 use zenresize::{StreamingResize, StreamingError};
@@ -73,7 +74,7 @@ match stream.push_row(row) {
 }
 ```
 
-`ResizeConfig::validate` caps output at **120 MP** by default (`max_output_pixels`, `Some(120_000_000)` — large enough for 108 MP phone photos) and rejects zero/NaN/∞/out-of-range configs, so untrusted *target* dimensions can't trigger a runaway allocation. Lift or tighten the cap via the `max_output_pixels` field. There's no built-in cancellation token — cancel cooperatively at the `push_row` / `next_output_row` boundary.
+`ResizeConfig::validate` caps output at **120 MP** by default (`max_output_pixels`, `Some(120_000_000)` — large enough for 108 MP phone photos) and rejects zero/NaN/∞/out-of-range configs, so untrusted *target* dimensions can't trigger a runaway allocation. Lift or tighten the cap via the `max_output_pixels` field. On the raw streaming API, cancel cooperatively at the `push_row` / `next_output_row` boundary; with `feature = "convert"`, `ConvertedResize::resize_into` also accepts a `&dyn how_far::Stop` token and checks it between rows and conversion strips.
 
 ## Operations
 
@@ -253,7 +254,7 @@ let config = ResizeConfig::builder(800, 600, 400, 300)
     .build();
 
 let bg = SolidBackground::white(PixelFormat::RGBA8_SRGB);
-let mask = RoundedRectMask::new(400, 300, 20.0);
+let mask = RoundedRectMask::uniform(400, 300, 20.0);
 let stream = StreamingResize::with_background(&config, bg)
     .expect("compositing config")
     .with_mask(mask);
@@ -369,6 +370,12 @@ let mut resizer = StreamingResize::new(&config).with_orientation(orient.into());
 `then`, `inverse`, `from_exif`, `to_exif`, `swaps_axes`, `keeps_row_index` — so you can
 build up composed transforms (e.g. EXIF orient + explicit 180°) and hand
 the result to zenresize with one `.into()`.
+
+`with_orientation` works across `u8`, `u16`, and `f32` outputs in 1× output-frame RAM:
+`FlipH` reverses rows in place with zero buffering, `FlipV` and `Rotate180` capture
+directly in inverted row order, and axis-swapping transforms (`Transpose`, `Rotate90`,
+`Transverse`, `Rotate270`) flush 32-row SIMD tiles (AVX2, NEON, WASM SIMD128, or
+cache-tiled scalar fallback) directly into the single oriented output buffer.
 
 ## Output Padding
 
@@ -526,13 +533,14 @@ config.total_output_row_len() // total_output_width * channels
 | RGBX sRGB | 4 (no alpha) | u8 | sRGB | `RGBX8_SRGB` |
 | RGB sRGB | 3 | u8 | sRGB | `RGB8_SRGB` |
 | Gray sRGB | 1 | u8 | sRGB | `GRAY8_SRGB` |
+| GrayAlpha sRGB | 2 (straight alpha) | u8 | sRGB | `GRAYA8_SRGB` |
 | BGRA sRGB | 4 (straight alpha) | u8 | sRGB | `BGRA8_SRGB` |
 | RGBA linear | 4 (straight alpha) | f32 | Linear | `RGBAF32_LINEAR` |
 | RGB linear | 3 | f32 | Linear | `RGBF32_LINEAR` |
 | RGBA sRGB | 4 (straight alpha) | u16 | sRGB | `RGBA16_SRGB` |
 | RGB sRGB | 3 | u16 | sRGB | `RGB16_SRGB` |
 
-Cross-format resize is supported: any input type to any output type (u8 <-> u16 <-> f32).
+Cross-format resize is supported: any input type to any output type (u8 <-> u16 <-> f32), including 2-channel `GrayAlpha` (`GRAYA8`, `GRAYA16`, `GRAYAF32`, plus `GRAYAF16` via `convert`).
 
 ### Transfer functions
 
@@ -625,7 +633,8 @@ The imgref functions override the config's dimensions, formats, and stride. Filt
 | Feature | Default | Description |
 |---------|---------|-------------|
 | `std` | yes | Enables the std library. Disable for `no_std` + `alloc`. |
-| `avx512` | no | Native AVX-512 V-filter kernel (x86-64 only). |
+| `convert` | no | Enables `ConvertedResize`, `ConvertResizeLimits`, and `ConvertResizeError` for bounded-strip `zenpixels` view conversion (including `f16` and cross-gamut routes) with cooperative `how-far` cancellation. |
+| `avx512` | no | Native AVX-512 V-filter and RGB8 downscale kernels (x86-64 only). |
 | `pretty-safe` | no | Replaces bounds-checked indexing with `get_unchecked` in SIMD kernels where bounds are proven by prior guards. ~17% fewer instructions on x86-64. Introduces `unsafe`; the default build is `#![forbid(unsafe_code)]`. |
 | `bench-simd-competitors` | no | Enables SIMD on pic-scale for the benchmark comparison (off by default, so pic-scale runs scalar-only). |
 
@@ -675,10 +684,10 @@ apples-to-apples per-call comparison (which `paired_bench` does).
 
 ## Limitations
 
-- No f16 sample type (f32 and u16 cover HDR use cases)
-- No narrow/video signal range -- full range only
+- Native `Resizer` / `StreamingResize` accept `u8`, `u16`, and `f32` directly; use `ConvertedResize` (`feature = "convert"`) for linear `f16` (`RGBAF16_LINEAR`, `GRAYAF16_LINEAR`) or cross-gamut / narrow-range / channel-swizzle routes
+- Native resizer requires full signal range (narrow/video range requires `convert` or prior expansion)
 - Premultiplied input is incompatible with compositing (unpremultiply first, or the pipeline returns `CompositeError::PremultipliedInput`)
-- GrayAlpha, Oklab, ICC, and display-referred HLG pixel formats are not supported
+- Oklab, external ICC CMS transforms, and display-referred HLG (`HlgMode::Display(_)`) are not supported directly (convert to a parametric working space first)
 
 ## License & Support
 
@@ -716,7 +725,7 @@ See [LICENSE-COMMERCIAL](https://github.com/imazen/zenresize/blob/main/LICENSE-C
 | Rust foundations | [archmage] · [magetypes] · [magemath] · [enough] · [how-far] · [how-far-really] · [whereat] · [zenbench] · [winarm-cpufeatures] · [cargo-copter] · [cargo-read] |
 | Products & catalog | [Imageflow] ([.NET][imageflow-dotnet] · [Node][imageflow-node] · [Go][imageflow-go]) · [Imageflow Server] · [ImageResizer] (C#) · [All 80+ crates & support tiers](https://www.imazen.io/open-source) · [All Products Pack](https://www.imazen.io/pricing) |
 
-<sub>¹ 100% safe, pure-Rust codecs</sub>
+<sub>¹ Pure safe-Rust codecs</sub>
 
 [Imazen Open Source](https://www.imazen.io/open-source) · [All Products Pack ($1+)](https://www.imazen.io/pricing) · [@imazen](https://github.com/imazen) · [@lilith](https://github.com/lilith) · [lib.rs/~lilith](https://lib.rs/~lilith)
 
@@ -729,7 +738,7 @@ See [LICENSE-COMMERCIAL](https://github.com/imazen/zenresize/blob/main/LICENSE-C
 [zenjxl-decoder]: https://github.com/imazen/zenjxl-decoder
 [jxl-encoder]: https://github.com/imazen/jxl-encoder
 [zenbitmaps]: https://github.com/imazen/zenbitmaps
-[zentiff]: https://github.com/imazen/zenextras
+[zentiff]: https://github.com/imazen/zentiff
 [ultrahdr]: https://github.com/imazen/ultrahdr
 [rav1d-safe]: https://github.com/imazen/rav1d-safe
 [zenavif-parse]: https://github.com/imazen/zenavif

@@ -1,7 +1,7 @@
 # Manual-dispatch only: runs the issue #3 mask ladder (benches/mask_e2e.rs) on
 # x86-64 runners, which have the AVX2 i16 kernels that no machine in the dev
 # fleet's aarch64 half can execute (Rosetta exposes SSE4.2 but not AVX2/FMA, so
-# a local --target x86_64-apple-darwin build compiles the V3 kernels without
+# a local x86-64 macOS target build compiles the V3 kernels without
 # ever running them).
 #
 # Shared CI runners have noisy ABSOLUTE timings. Only zenbench's in-run paired

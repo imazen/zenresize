@@ -477,3 +477,90 @@ fn native_and_converted_output_cancel_mid_drain_and_retry_exactly() {
         }));
     }
 }
+
+#[test]
+fn convert_error_paths_display_and_native_wide_swizzles() {
+    use zenpixels::{ChannelOrder, Orientation, SampleLayout, SampleType, Transfer};
+
+    // 1. Config rejections (padding, post_blur_sigma, post_sharpen, zero dims)
+    let bad_configs = [
+        ResizeConfig::builder(8, 8, 4, 4).padding_uniform(2).build(),
+        ResizeConfig::builder(8, 8, 4, 4).post_blur(1.0).build(),
+        ResizeConfig::builder(8, 8, 4, 4).post_sharpen(0.5).build(),
+        ResizeConfig::builder(0, 8, 4, 4).build(),
+    ];
+    for cfg in bad_configs {
+        let err = ConvertedResize::try_new(&cfg, LIMITS).err().unwrap();
+        assert!(matches!(err.error(), ConvertResizeError::Config));
+        assert_eq!(err.error().as_stop_reason(), None);
+        assert!(!format!("{}", err.error()).is_empty());
+    }
+
+    // 2. Limit rejection (byte budget) + Display
+    let big_cfg = ResizeConfig::builder(64, 64, 32, 32).build();
+    let tiny_mem = ConvertResizeLimits::new(1_000_000, 64, 100_000_000);
+    let lim_err = ConvertedResize::try_new(&big_cfg, tiny_mem).err().unwrap();
+    assert!(matches!(lim_err.error(), ConvertResizeError::Limit));
+    assert!(!format!("{}", lim_err.error()).is_empty());
+
+    // 3. Views mismatch rejection (dimensions, format, orientation)
+    let cfg = ResizeConfig::builder(8, 8, 4, 4)
+        .format(PixelFormat::RGBA8_SRGB)
+        .build();
+    let mut conv = ConvertedResize::try_new(&cfg, LIMITS).unwrap();
+    let in_buf = vec![128u8; 8 * 8 * 4];
+    let mut out_buf = vec![0u8; 4 * 4 * 4];
+    let bad_src = PixelView::from_bytes(&in_buf[..4 * 4 * 4], 4, 4, &cfg.input).unwrap();
+    let dst = PixelViewMut::from_bytes(&mut out_buf, 4, 4, &cfg.output).unwrap();
+    let view_err = conv.resize_into(bad_src, dst, &Unstoppable).unwrap_err();
+    assert!(matches!(view_err.error(), ConvertResizeError::Views));
+    assert!(!format!("{}", view_err.error()).is_empty());
+
+    let oriented_src = PixelView::from_bytes(&in_buf, 8, 8, &cfg.input)
+        .unwrap()
+        .with_orientation(Orientation::Rotate90);
+    let dst = PixelViewMut::from_bytes(&mut out_buf, 4, 4, &cfg.output).unwrap();
+    let orient_err = conv
+        .resize_into(oriented_src, dst, &Unstoppable)
+        .unwrap_err();
+    assert!(matches!(orient_err.error(), ConvertResizeError::Views));
+
+    // 4. Display coverage on remaining ConvertResizeError variants
+    for err in [
+        ConvertResizeError::Allocation,
+        ConvertResizeError::Conversion,
+        ConvertResizeError::Stream,
+        ConvertResizeError::Stopped(StopReason::Cancelled),
+    ] {
+        assert!(!format!("{err}").is_empty());
+    }
+
+    // 5. Native transfer change (sRGB -> Linear) and wide-sample native channel swap (RGBA <-> BGRA)
+    let bgra16 = PixelFormat::RGBA16_SRGB
+        .with_layout(SampleLayout::new(SampleType::U16, ChannelOrder::Bgra))
+        .unwrap();
+    let rgba8_linear = PixelFormat::RGBA8_SRGB
+        .with_transfer(Transfer::Linear)
+        .unwrap();
+    let bgraf32 = PixelFormat::RGBAF32_LINEAR
+        .with_layout(SampleLayout::new(SampleType::F32, ChannelOrder::Bgra))
+        .unwrap();
+    for (in_fmt, out_fmt) in [
+        (PixelFormat::RGBA8_SRGB, rgba8_linear),
+        (PixelFormat::RGBA16_SRGB, bgra16),
+        (PixelFormat::RGBAF32_LINEAR, bgraf32),
+    ] {
+        let mut c = ResizeConfig::builder(16, 12, 8, 6)
+            .filter(Filter::Lanczos)
+            .build();
+        c.input = in_fmt;
+        c.output = out_fmt;
+        let in_bytes = vec![64u8; 16 * 12 * c.input.layout().bytes_per_pixel()];
+        let mut out_bytes = vec![0u8; 8 * 6 * c.output.layout().bytes_per_pixel()];
+        let (s, d) = views(&in_bytes, &mut out_bytes, &c);
+        ConvertedResize::try_new(&c, LIMITS)
+            .unwrap()
+            .resize_into(s, d, &Unstoppable)
+            .unwrap();
+    }
+}
