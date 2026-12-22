@@ -60,7 +60,7 @@ fn resize_srgb(src: &[u8], w: u32, h: u32, ow: u32, oh: u32) -> Vec<u8> {
         .format(zenresize::PixelFormat::RGBA8_SRGB)
         .srgb()
         .build();
-    zenresize::Resizer::new(&config).resize(src)
+    zenresize::Resizer::new(&config).resize_u8(src)
 }
 
 fn resize_linear(src: &[u8], w: u32, h: u32, ow: u32, oh: u32) -> Vec<u8> {
@@ -69,7 +69,7 @@ fn resize_linear(src: &[u8], w: u32, h: u32, ow: u32, oh: u32) -> Vec<u8> {
         .format(zenresize::PixelFormat::RGBA8_SRGB)
         .linear()
         .build();
-    zenresize::Resizer::new(&config).resize(src)
+    zenresize::Resizer::new(&config).resize_u8(src)
 }
 
 /// (label, in_w, in_h, out_w, out_h). Downscale and upscale hit different

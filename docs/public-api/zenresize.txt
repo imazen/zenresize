@@ -6,37 +6,40 @@
 # impls omitted; re-export duplicates annotated `[also: path]`.
 # DO NOT EDIT BY HAND — commit regenerated changes with the code.
 #
-# files: zenresize.txt 307 lines (supported surface) | zenresize.features.txt 18 added (features: avx512,bench-simd-competitors,convert,pretty-safe,std) | zenresize.internal.txt 195 lines (238 hidden + 0 excluded-feature)
+# files: zenresize.txt 283 lines (supported surface) | zenresize.features.txt 19 added (features: avx512,bench-simd-competitors,convert,pretty-safe,std) | zenresize.internal.txt 298 lines (401 hidden + 0 excluded-feature)
 
 ## summary
 #
 #   pub modules                                 4
-#   pub types (struct/enum/trait/alias)        35
+#   pub types (struct/enum/trait/alias)        28
 #   pub consts/statics                          4
-#   free functions                             17
-#   inherent methods                          156
+#   free functions                             14
+#   inherent methods                          137
 #   struct fields                              27
-#   enum variants                              27
-#   re-exports                                 25
-#   trait roster entries (type × trait)        88
-#   auto-trait-complete types                  21
+#   enum variants                              32
+#   re-exports                                 31
+#   trait roster entries (type × trait)        71
+#   auto-trait-complete types                  17
 #   auto-trait exceptions                       2
 #
 # per-module pub lines:
-#   (root)                          241
+#   (root)                          223
 #   composite                        34
 #   fit                               7
 #   plane                            13
 
-## items (281 lines)
+## items (263 lines)
 
 pub mod zenresize
 pub use AlphaMode
 pub use At
 pub use BlendMode
+pub use BufferError
 pub use ChannelOrder
+pub use ColorOrigin
 pub use ColorSpace
 pub use Filter
+pub use HdrMetadata
 pub use HlgMode
 pub use LinearGradientMask
 pub use MaskFill
@@ -44,7 +47,10 @@ pub use MaskSource
 pub use MaskSpan
 pub use MaskSpans
 pub use Orientation
+pub use PixelBuf
 pub use PixelFormat
+pub use PixelView
+pub use PixelViewMut
 pub use Primaries
 pub use RadialGradientMask
 pub use ResultAtExt
@@ -107,6 +113,12 @@ pub const fn OrientOutput::is_identity(self) -> bool
 pub const fn OrientOutput::keeps_row_index(self) -> bool
 pub const fn OrientOutput::output_dimensions(self, u32, u32) -> (u32, u32)
 pub const fn OrientOutput::swaps_axes(self) -> bool
+#[non_exhaustive] pub enum ResizeError
+pub ResizeError::Buffer(zenpixels::pixel_ops::BufferError)
+pub ResizeError::Composite(composite::CompositeError)
+pub ResizeError::Config(ConfigError)
+pub ResizeError::Stream(StreamingError)
+pub ResizeError::ViewMismatch(&'static str)
 #[non_exhaustive] pub enum StreamingError
 pub StreamingError::AlreadyFinished
 pub StreamingError::InputTooShort
@@ -115,11 +127,8 @@ pub StreamingError::RingBufferOverflow
 pub WorkingFormat::F32
 pub WorkingFormat::I16Linear
 pub WorkingFormat::I16Srgb
-pub struct Bt709
 pub struct ConfigError(pub &'static str)
-pub struct Hlg
 pub struct NoBackground [also: composite]
-pub struct NoTransfer
 pub struct Padding
 pub Padding::bottom: u32
 pub Padding::color: [f32; 4]
@@ -136,7 +145,6 @@ pub fn plane::PlaneResizer::new(Filter, u32, u32, u32, u32) -> Self
 pub fn plane::PlaneResizer::resize_plane(&mut self, &[i16], usize, &mut [i16], usize)
 pub fn plane::PlaneResizer::src_height(&self) -> usize
 pub fn plane::PlaneResizer::src_width(&self) -> usize
-pub struct Pq
 #[non_exhaustive] pub struct ResizeConfig
 pub ResizeConfig::filter: crate::filter::Filter
 pub ResizeConfig::in_height: u32
@@ -162,6 +170,7 @@ pub fn ResizeConfig::effective_in_stride(&self) -> usize
 pub fn ResizeConfig::effective_input_transfer(&self) -> zenpixels::color::Transfer
 pub fn ResizeConfig::effective_out_stride(&self) -> usize
 pub fn ResizeConfig::effective_output_transfer(&self) -> zenpixels::color::Transfer
+pub fn ResizeConfig::from_view(&zenpixels::pixel::view::PixelView<'_>, u32, u32) -> ResizeConfigBuilder
 pub fn ResizeConfig::input_row_len(&self) -> usize
 pub fn ResizeConfig::input_sample_type(&self) -> zenpixels::layout::SampleType
 pub fn ResizeConfig::needs_linearization(&self) -> bool
@@ -203,26 +212,19 @@ pub fn Resizer<composite::NoBackground>::new(&ResizeConfig) -> Self
 pub fn Resizer<composite::NoBackground>::try_new(&ResizeConfig) -> core::result::Result<Self, whereat::at::At<ConfigError>>
 pub fn Resizer<B>::background_mut(&mut self) -> &mut B
 pub fn Resizer<B>::into_background(self) -> B
-pub fn Resizer<B>::resize(&mut self, &[u8]) -> alloc::vec::Vec<u8>
+pub fn Resizer<B>::orientation(&self) -> OrientOutput
+pub fn Resizer<B>::resize(&mut self, zenpixels::pixel::view::PixelView<'_>) -> core::result::Result<zenpixels::pixel::buf::PixelBuf, whereat::at::At<ResizeError>>
 pub fn Resizer<B>::resize_f32(&mut self, &[f32]) -> alloc::vec::Vec<f32>
 pub fn Resizer<B>::resize_f32_into(&mut self, &[f32], &mut [f32])
-pub fn Resizer<B>::resize_f32_to_u16(&mut self, &[f32]) -> alloc::vec::Vec<u16>
-pub fn Resizer<B>::resize_f32_to_u16_into(&mut self, &[f32], &mut [u16])
-pub fn Resizer<B>::resize_f32_to_u8(&mut self, &[f32]) -> alloc::vec::Vec<u8>
-pub fn Resizer<B>::resize_f32_to_u8_into(&mut self, &[f32], &mut [u8])
-pub fn Resizer<B>::resize_into(&mut self, &[u8], &mut [u8])
+pub fn Resizer<B>::resize_into(&mut self, zenpixels::pixel::view::PixelView<'_>, zenpixels::pixel::view::PixelViewMut<'_>) -> core::result::Result<(), whereat::at::At<ResizeError>>
 pub fn Resizer<B>::resize_u16(&mut self, &[u16]) -> alloc::vec::Vec<u16>
 pub fn Resizer<B>::resize_u16_into(&mut self, &[u16], &mut [u16])
-pub fn Resizer<B>::resize_u16_to_f32(&mut self, &[u16]) -> alloc::vec::Vec<f32>
-pub fn Resizer<B>::resize_u16_to_f32_into(&mut self, &[u16], &mut [f32])
-pub fn Resizer<B>::resize_u16_to_u8(&mut self, &[u16]) -> alloc::vec::Vec<u8>
-pub fn Resizer<B>::resize_u16_to_u8_into(&mut self, &[u16], &mut [u8])
-pub fn Resizer<B>::resize_u8_to_f32(&mut self, &[u8]) -> alloc::vec::Vec<f32>
-pub fn Resizer<B>::resize_u8_to_f32_into(&mut self, &[u8], &mut [f32])
-pub fn Resizer<B>::resize_u8_to_u16(&mut self, &[u8]) -> alloc::vec::Vec<u16>
-pub fn Resizer<B>::resize_u8_to_u16_into(&mut self, &[u8], &mut [u16])
+pub fn Resizer<B>::resize_u8(&mut self, &[u8]) -> alloc::vec::Vec<u8>
+pub fn Resizer<B>::resize_u8_into(&mut self, &[u8], &mut [u8])
 pub fn Resizer<B>::with_background(&ResizeConfig, B) -> core::result::Result<Self, whereat::at::At<composite::CompositeError>>
 pub fn Resizer<B>::with_blend_mode(self, zenblend::BlendMode) -> Self
+pub fn Resizer<B>::with_mask(self, impl zenblend::mask::MaskSource + core::marker::Send + 'static) -> Self
+pub fn Resizer<B>::with_orientation(self, impl core::convert::Into<OrientOutput>) -> Self
 pub struct SliceBackground<'a> [also: composite]
 pub fn composite::SliceBackground<'a>::new(&'a [f32], usize) -> Self
 pub struct SolidBackground [also: composite]
@@ -236,7 +238,6 @@ pub SourceRegion::height: u32
 pub SourceRegion::width: u32
 pub SourceRegion::x: u32
 pub SourceRegion::y: u32
-pub struct Srgb
 pub struct StreamedBackground [also: composite]
 pub fn composite::StreamedBackground::new(usize, usize) -> Self
 pub fn composite::StreamedBackground::push_row(&mut self, &[f32])
@@ -277,54 +278,31 @@ pub fn StreamingResize<B>::total_rows_emitted(&self) -> u32
 pub fn StreamingResize<B>::with_background(&ResizeConfig, B) -> core::result::Result<Self, whereat::at::At<composite::CompositeError>>
 pub fn StreamingResize<B>::with_blend_mode(self, zenblend::BlendMode) -> Self
 pub fn StreamingResize<B>::with_mask(self, impl zenblend::mask::MaskSource + core::marker::Send + 'static) -> Self
-pub fn StreamingResize<B>::with_orientation(self, OrientOutput) -> Self
+pub fn StreamingResize<B>::with_orientation(self, impl core::convert::Into<OrientOutput>) -> Self
 pub fn StreamingResize<B>::working_format(&self) -> WorkingFormat
 pub trait Background [also: composite]
 pub fn Background::fill_row(&mut self, &mut [f32], u32, u8)
 pub fn Background::is_opaque(&self) -> bool
 pub fn Background::is_transparent(&self) -> bool
 pub fn Background::solid_pixel(&self) -> core::option::Option<&[f32; 4]>
-pub trait Element: core::marker::Copy + core::default::Default + core::marker::Send + core::marker::Sync + 'static
-pub fn Element::alloc_output(usize) -> alloc::vec::Vec<Self>
-pub trait TransferCurve: core::marker::Send + core::marker::Sync + 'static
-pub type TransferCurve::Luts: core::marker::Send + core::marker::Sync
-pub fn TransferCurve::build_luts(&self) -> Self::Luts
-pub fn TransferCurve::f32_to_linear_inplace(&self, &mut [f32], usize, bool, bool)
-pub fn TransferCurve::from_linear(&self, f32) -> f32
-pub fn TransferCurve::is_identity(&self) -> bool
-pub fn TransferCurve::linear_f32_to_u16(&self, &[f32], &mut [u16], &Self::Luts, usize, bool, bool)
-pub fn TransferCurve::linear_f32_to_u8(&self, &[f32], &mut [u8], &Self::Luts, usize, bool, bool)
-pub fn TransferCurve::linear_i12_to_u8(&self, &[i16], &mut [u8], &Self::Luts)
-pub fn TransferCurve::linear_to_f32_inplace(&self, &mut [f32], usize, bool, bool)
-pub fn TransferCurve::to_linear(&self, f32) -> f32
-pub fn TransferCurve::u16_to_linear_f32(&self, &[u16], &mut [f32], &Self::Luts, usize, bool, bool)
-pub fn TransferCurve::u8_to_linear_f32(&self, &[u8], &mut [f32], &Self::Luts, usize, bool, bool)
-pub fn TransferCurve::u8_to_linear_i12(&self, &[u8], &mut [i16], &Self::Luts)
 pub fn composite_over_premul(&mut [f32], &[f32], u8) [also: composite]
 pub fn composite_over_solid_opaque_premul(&mut [f32], &[f32; 4]) [also: composite]
 pub fn composite_over_solid_premul(&mut [f32], &[f32; 4]) [also: composite]
 pub fn fit_cover_source_crop(u32, u32, u32, u32) -> (u32, u32, u32, u32) [also: fit]
 pub fn fit_dims(u32, u32, u32, u32, fit::FitMode) -> (u32, u32) [also: fit]
-pub fn resize_3ch<P>(imgref::ImgRef<'_, P>, u32, u32, &ResizeConfig) -> imgref::ImgVec<P> where P: core::marker::Copy + rgb::legacy::internal::pixel::ComponentSlice<u8> + core::default::Default
-pub fn resize_4ch<P>(imgref::ImgRef<'_, P>, u32, u32, impl core::convert::Into<zenpixels::color::PixelFormat>, &ResizeConfig) -> imgref::ImgVec<P> where P: core::marker::Copy + rgb::legacy::internal::pixel::ComponentSlice<u8> + core::default::Default
-pub fn resize_gray8(imgref::ImgRef<'_, u8>, u32, u32, &ResizeConfig) -> imgref::ImgVec<u8>
-pub fn resize_hfirst_streaming(&ResizeConfig, &[u8]) -> core::result::Result<alloc::vec::Vec<u8>, &'static str>
-pub fn resize_hfirst_streaming_f32(&ResizeConfig, &[u8]) -> core::result::Result<alloc::vec::Vec<u8>, &'static str>
+pub fn resize(zenpixels::pixel::view::PixelView<'_>, u32, u32, crate::filter::Filter) -> core::result::Result<zenpixels::pixel::buf::PixelBuf, whereat::at::At<ResizeError>>
+pub fn resize_to_fit(zenpixels::pixel::view::PixelView<'_>, u32, u32, crate::filter::Filter) -> core::result::Result<zenpixels::pixel::buf::PixelBuf, whereat::at::At<ResizeError>>
 pub fn unpremultiply_f32_row(&mut [f32]) [also: composite]
 
-## trait impls (23 types)
+## trait impls (17 types)
 
-Bt709: Clone, Copy, Debug, Default, TransferCurve
 ConfigError: Clone, Copy, Debug, Display, Eq, Error, PartialEq
-Hlg: Clone, Copy, Debug, Default, TransferCurve
 LobeRatio: Clone, Debug, Default, PartialEq
-NoTransfer: Clone, Copy, Debug, Default, TransferCurve
 OrientOutput: Clone, Copy, Debug, Default, Eq, From<zenpixels::orientation::Orientation>, PartialEq
 Padding: Clone, Debug, Default, PartialEq
-Pq: Clone, Copy, Debug, Default, TransferCurve
 ResizeConfig: Clone, Debug
+ResizeError: Clone, Debug, Display, Eq, Error, From<ConfigError>, From<StreamingError>, From<composite::CompositeError>, From<zenpixels::pixel_ops::BufferError>, PartialEq
 SourceRegion: Clone, Debug, Eq, PartialEq
-Srgb: Clone, Copy, Debug, Default, TransferCurve
 StreamingError: Clone, Debug, Display, Eq, Error, PartialEq
 WorkingFormat: Clone, Copy, Debug, Eq, PartialEq
 composite::CompositeError: Clone, Debug, Display, Eq, Error, PartialEq
@@ -333,13 +311,11 @@ composite::SliceBackground<'_>: composite::Background
 composite::SliceBackground<'a>: Clone, Copy
 composite::SolidBackground: Clone, composite::Background
 composite::StreamedBackground: composite::Background
-f32: Element
 fit::FitMode: Clone, Copy, Debug, Default, Eq, PartialEq
-u16: Element
-u8: Element
+zenpixels::orientation::Orientation: From<OrientOutput>
 
 ## auto traits
 
-21 types implement all of: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+17 types implement all of: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 Resizer<B>: !Freeze !RefUnwindSafe !Send !Sync !Unpin !UnwindSafe
 StreamingResize<B>: !Freeze !RefUnwindSafe !Send !Sync !Unpin !UnwindSafe

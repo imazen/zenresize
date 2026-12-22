@@ -1,5 +1,4 @@
 //! Row-at-a-time streaming resize state machine.
-#![allow(deprecated)]
 //!
 //! The streaming resizer uses vertical-first architecture with lazy pull-based
 //! output production and natural backpressure:
@@ -45,7 +44,6 @@ use crate::filter::InterpolationDetails;
 use crate::math::f64_ceil;
 use crate::pixel::{ConfigError, ResizeConfig};
 use crate::simd;
-#[allow(deprecated)]
 use crate::transfer::{Bt709, Hlg, Pq, Srgb, TransferCurve};
 use crate::weights::{F32WeightTable, I16WeightTable};
 use whereat::{At, ResultAtExt, at};
@@ -291,6 +289,21 @@ impl From<zenpixels::Orientation> for OrientOutput {
     }
 }
 
+impl From<OrientOutput> for zenpixels::Orientation {
+    fn from(o: OrientOutput) -> Self {
+        match o {
+            OrientOutput::Identity => Self::Identity,
+            OrientOutput::FlipH => Self::FlipH,
+            OrientOutput::Rotate180 => Self::Rotate180,
+            OrientOutput::FlipV => Self::FlipV,
+            OrientOutput::Transpose => Self::Transpose,
+            OrientOutput::Rotate90 => Self::Rotate90,
+            OrientOutput::Transverse => Self::Transverse,
+            OrientOutput::Rotate270 => Self::Rotate270,
+        }
+    }
+}
+
 /// Build V-filter row references from a ring buffer cache.
 ///
 /// Uses a 128-slot stack array for the common case (up to ~21× downscale with
@@ -388,8 +401,7 @@ impl core::fmt::Display for StreamingError {
     }
 }
 
-#[cfg(feature = "std")]
-impl std::error::Error for StreamingError {}
+impl core::error::Error for StreamingError {}
 
 use crate::orient::{self, ORIENT_STRIP_GUARD, ORIENT_TILE};
 
@@ -668,7 +680,8 @@ impl<B: Background> StreamingResize<B> {
     /// # Panics
     ///
     /// Panics if rows have already been pushed.
-    pub fn with_orientation(mut self, orient: OrientOutput) -> Self {
+    pub fn with_orientation(mut self, orient: impl Into<OrientOutput>) -> Self {
+        let orient = orient.into();
         assert_eq!(
             self.input_rows_received, 0,
             "with_orientation must be called before pushing rows"
@@ -4533,7 +4546,7 @@ mod tests {
         // Fullframe
         let fullframe = {
             use crate::resize::Resizer;
-            Resizer::new(&config).resize(&input)
+            Resizer::new(&config).resize_u8(&input)
         };
 
         // Streaming
@@ -4590,7 +4603,7 @@ mod tests {
         // Fullframe
         let fullframe = {
             use crate::resize::Resizer;
-            Resizer::new(&config).resize(&input)
+            Resizer::new(&config).resize_u8(&input)
         };
 
         // Streaming
@@ -4862,7 +4875,7 @@ mod tests {
         // Fullframe
         let fullframe = {
             use crate::resize::Resizer;
-            Resizer::new(&config).resize(&input)
+            Resizer::new(&config).resize_u8(&input)
         };
 
         // Streaming

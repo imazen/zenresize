@@ -1,8 +1,7 @@
-#![allow(deprecated)]
 //! Compare zenresize transfer functions against the `palette` crate (sRGB)
 //! and f64 reference implementations (BT.709, PQ, HLG).
 
-use zenresize::{Bt709, Hlg, NoTransfer, Pq, Srgb, TransferCurve};
+use zenresize::transfer::{Bt709, Hlg, NoTransfer, Pq, Srgb, TransferCurve};
 
 // ============================================================================
 // f64 reference implementations — same formulas, double precision

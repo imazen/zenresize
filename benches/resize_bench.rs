@@ -55,7 +55,7 @@ fn bench_zenresize_srgb(img: &TestImage, out_w: u32, out_h: u32) -> Vec<u8> {
         .format(zenresize::PixelFormat::RGBA8_SRGB)
         .srgb()
         .build();
-    zenresize::Resizer::new(&config).resize(&img.rgba)
+    zenresize::Resizer::new(&config).resize_u8(&img.rgba)
 }
 
 fn bench_zenresize_linear(img: &TestImage, out_w: u32, out_h: u32) -> Vec<u8> {
@@ -64,7 +64,7 @@ fn bench_zenresize_linear(img: &TestImage, out_w: u32, out_h: u32) -> Vec<u8> {
         .format(zenresize::PixelFormat::RGBA8_SRGB)
         .linear()
         .build();
-    zenresize::Resizer::new(&config).resize(&img.rgba)
+    zenresize::Resizer::new(&config).resize_u8(&img.rgba)
 }
 
 // ---------------------------------------------------------------------------

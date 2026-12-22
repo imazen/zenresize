@@ -177,7 +177,7 @@ fn mitchell_comparison_and_integer_constant_preservation() {
                 .build();
             let input: Vec<u8> = (0..w * h).flat_map(|_| [80, 120, 160, 255]).collect();
             let expected: Vec<u8> = (0..ow * oh).flat_map(|_| [80, 120, 160, 255]).collect();
-            assert_eq!(Resizer::new(&config).resize(&input), expected);
+            assert_eq!(Resizer::new(&config).resize_u8(&input), expected);
             let mut stream = StreamingResize::new(&config);
             let mut output = Vec::new();
             for row in input.chunks_exact(w as usize * 4) {

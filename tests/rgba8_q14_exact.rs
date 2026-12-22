@@ -72,7 +72,7 @@ fn q14_rgba8_matches_scalar_with_opaque_and_mixed_alpha() {
                 .in_stride(stride)
                 .srgb()
                 .build();
-            let full = Resizer::new(&config).resize(&input);
+            let full = Resizer::new(&config).resize_u8(&input);
             let mut stream = StreamingResize::new(&config);
             let mut actual = Vec::new();
             for row in input.chunks_exact(stride) {

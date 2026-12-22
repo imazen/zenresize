@@ -153,7 +153,7 @@ fn main() {
         run_streaming(&cfg_srgb, &row4k, 3000, 600);
         run_streaming(&cfg_linear, &row2k4, 1500, 750);
         run_streaming(&cfg_f32, &row2k3, 1500, 750);
-        let out = Resizer::new(&cfg_ff).resize(&ff_input);
+        let out = Resizer::new(&cfg_ff).resize_u8(&ff_input);
         assert_eq!(out.len(), 1000 * 750 * 4);
         std::hint::black_box(&out);
         progress!("resize");

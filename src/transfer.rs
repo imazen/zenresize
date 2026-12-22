@@ -1,4 +1,3 @@
-#![allow(deprecated)]
 //! Transfer function traits and implementations.
 //!
 //! A transfer function (TF) maps between a perceptual/encoded space and linear light.
@@ -73,10 +72,6 @@ fn unpremultiply_to_scratch(src: &[f32], f: impl FnOnce(&[f32])) {
 /// methods have default implementations that call these in a loop, but
 /// optimized implementations should override the batch methods with LUT-based
 /// or SIMD-based versions.
-#[deprecated(
-    since = "0.4.1",
-    note = "internal transfer-curve plumbing scheduled to become crate-private in 0.5.0; configure Transfer on ResizeConfig's input/output PixelFormat (or use zenpixels-convert) instead"
-)]
 pub trait TransferCurve: Send + Sync + 'static {
     /// Cached state (LUTs, etc.). Built once by `build_luts()`, passed to batch methods.
     ///
@@ -200,10 +195,6 @@ pub trait TransferCurve: Send + Sync + 'static {
 /// Used when pixel data is already in the desired space, or when
 /// resizing should happen in the encoded domain (gamma-space resize).
 /// All batch methods are trivial copies/scales.
-#[deprecated(
-    since = "0.4.1",
-    note = "internal transfer-curve plumbing scheduled to become crate-private in 0.5.0; configure Transfer on ResizeConfig's input/output PixelFormat (or use zenpixels-convert) instead"
-)]
 #[derive(Debug, Clone, Copy, Default)]
 pub struct NoTransfer;
 
@@ -356,10 +347,6 @@ impl TransferCurve for NoTransfer {
 ///
 /// For u16 input, values are normalized to [0, 1] and passed through the
 /// scalar sRGB curve. This is slower than the u8 LUT path but exact.
-#[deprecated(
-    since = "0.4.1",
-    note = "internal transfer-curve plumbing scheduled to become crate-private in 0.5.0; configure Transfer on ResizeConfig's input/output PixelFormat (or use zenpixels-convert) instead"
-)]
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Srgb;
 
@@ -539,10 +526,6 @@ impl TransferCurve for Srgb {
 /// Close to sRGB but with a different linear toe segment. For u8 input the
 /// difference from sRGB is small enough that LUT-based fast paths are not
 /// provided — the scalar curve is used via the default batch implementations.
-#[deprecated(
-    since = "0.4.1",
-    note = "internal transfer-curve plumbing scheduled to become crate-private in 0.5.0; configure Transfer on ResizeConfig's input/output PixelFormat (or use zenpixels-convert) instead"
-)]
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Bt709;
 
@@ -744,10 +727,6 @@ impl TransferCurve for Bt709 {
 /// For resize purposes, the pipeline works in normalized PQ signal space,
 /// so `to_linear` / `from_linear` map between [0, 1] signal and [0, 1]
 /// normalized linear (where 1.0 = 10000 cd/m²).
-#[deprecated(
-    since = "0.4.1",
-    note = "internal transfer-curve plumbing scheduled to become crate-private in 0.5.0; configure Transfer on ResizeConfig's input/output PixelFormat (or use zenpixels-convert) instead"
-)]
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Pq;
 
@@ -946,10 +925,6 @@ impl TransferCurve for Pq {
 /// The OETF maps linear light [0, 1] to signal [0, 1]. `to_linear` is the
 /// inverse OETF (signal → scene linear). `from_linear` is the OETF (scene
 /// linear → signal).
-#[deprecated(
-    since = "0.4.1",
-    note = "internal transfer-curve plumbing scheduled to become crate-private in 0.5.0; configure Transfer on ResizeConfig's input/output PixelFormat (or use zenpixels-convert) instead"
-)]
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Hlg;
 

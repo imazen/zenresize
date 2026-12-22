@@ -54,7 +54,7 @@ fn planar_vs_interleaved(c: &mut Criterion) {
             let mut resizer = Resizer::new(&config);
 
             group.bench_with_input(BenchmarkId::new("rgbx_interleaved", label), &(), |b, _| {
-                b.iter(|| resizer.resize_into(&input, &mut output));
+                b.iter(|| resizer.resize_u8_into(&input, &mut output));
             });
         }
 
@@ -70,7 +70,7 @@ fn planar_vs_interleaved(c: &mut Criterion) {
             let mut resizer = Resizer::new(&config);
 
             group.bench_with_input(BenchmarkId::new("rgba_interleaved", label), &(), |b, _| {
-                b.iter(|| resizer.resize_into(&input, &mut output));
+                b.iter(|| resizer.resize_u8_into(&input, &mut output));
             });
         }
 

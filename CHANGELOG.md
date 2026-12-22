@@ -6,27 +6,32 @@
 
 ### QUEUED BREAKING CHANGES
 
-- Remove deprecated legacy free functions (`resize_3ch`, `resize_4ch`, `resize_gray8`, `resize_hfirst_streaming`, `resize_hfirst_streaming_f32`) and make deprecated internal plumbing (`TransferCurve`, `Bt709`, `Hlg`, `NoTransfer`, `Pq`, `Srgb`, `Element`) crate-private.
 - Replace `ConfigError(pub &'static str)` and `&'static str` validation errors on `ResizeConfig::validate` with a structured `#[non_exhaustive]` error enum.
-- Evaluate adding `Resizer::with_mask` / `Resizer::with_orientation` parity, typed one-shot helpers (`#14`, `#45`), and bounding `Background: Send` where appropriate.
+- Evaluate bounding `Background: Send` where appropriate.
 
-## [0.4.1] - 2026-12-22
+## [0.5.0] - 2026-12-22
 
-### Deprecated
+### Breaking Changes
 
-- `resize_3ch`, `resize_4ch`, and `resize_gray8` (bound on deprecated `rgb::ComponentSlice` and overwrite dummy `ResizeConfig` dimensions; use `Resizer`, `StreamingResize`, or `ConvertedResize` under `feature = "convert"` instead).
-- `resize_hfirst_streaming` and `resize_hfirst_streaming_f32` (experimental benchmark helpers; use `Resizer` or `StreamingResize` instead).
-- `TransferCurve`, `Bt709`, `Hlg`, `NoTransfer`, `Pq`, `Srgb`, and `Element` (internal plumbing scheduled to become crate-private in `0.5.0`; configure `Transfer` on `ResizeConfig`'s input/output `PixelFormat` or use `zenpixels-convert` instead).
+- **`zenpixels` 0.6 carrier-native `Resizer` API:** `Resizer::resize(&mut self, input: PixelView<'_>) -> Result<PixelBuf, At<ResizeError>>` and `Resizer::resize_into(&mut self, input: PixelView<'_>, output: PixelViewMut<'_>) -> Result<(), At<ResizeError>>` replace the panicking u8-only `Resizer::resize(&[u8])` / `resize_into(&[u8], &mut [u8])` methods. The primary carrier methods handle all native sample types (`u8`, `u16`, `f32`) and cross-depth conversions (`u8 <-> u16 <-> f32`), strided and multi-band `PixelBuf`s, padding, compositing, masking, post-filters, and 1×-RAM orientation while preserving `HdrMetadata`, `ColorOrigin`, and `Orientation`.
+- **Collapsed raw-slice combinators on `Resizer`:** Removed all 12 panicking cross-type slice combinators (`resize_u8_to_f32[_into]`, `resize_f32_to_u8[_into]`, `resize_u8_to_u16[_into]`, `resize_u16_to_u8[_into]`, `resize_u16_to_f32[_into]`, `resize_f32_to_u16[_into]`) in favor of `Resizer::resize` / `Resizer::resize_into`. Renamed the u8-only slice helpers to `resize_u8` / `resize_u8_into` alongside `resize_u16` / `resize_u16_into` and `resize_f32` / `resize_f32_into`.
+- **Dropped `imgref` and `rgb` from production `[dependencies]`:** Removed legacy `resize_3ch`, `resize_4ch`, and `resize_gray8` (replaced by `zenresize::resize` / `zenresize::resize_to_fit` taking `PixelView` and returning `Result<PixelBuf, At<ResizeError>>`).
+- **Removed internal / experimental surface:** Removed `resize_hfirst_streaming`, `resize_hfirst_streaming_f32`, `Element`, and dead internal `working` module. Removed `TransferCurve`, `Bt709`, `Hlg`, `NoTransfer`, `Pq`, and `Srgb` from the crate root (now `#[doc(hidden)]` under `transfer`; configure `Transfer` on `ResizeConfig`'s `PixelFormat` or use `zenpixels-convert` instead).
 
 ### Added
 
-- Optional `convert` feature (`ConvertedResize`, `ConvertResizeLimits`, `ConvertResizeError`) for bounded-strip `zenpixels` `PixelView` → `PixelViewMut` resizing with pre-allocation pixel/memory/tap-work admission budgets and cooperative `how-far` cancellation (`#48`, `#61`).
-- Native 2-channel `GrayAlpha` resampling (`GRAYA8`, `GRAYA16`, `GRAYAF32`, and `GRAYAF16` via `convert`) with premultiplied linear-light filtering (`#53`).
-- `U16` and `F32` post-resize streaming orientation (`StreamingResize::with_orientation`) across all 8 EXIF `OrientOutput` transforms in 1× output-frame RAM, using 32-row L1-tiled SIMD transpose kernels (AVX2, NEON, WASM SIMD128, and cache-tiled scalar fallback) (`#62`).
-- `StreamingResize::try_with_batch_hint` (fallible counterpart to `with_batch_hint`) and `StreamingResize::next_output_row_f32_into` (caller-owned `f32` row drain matching `next_output_row_into` / `next_output_row_u16_into`).
+- **One-shot `zenpixels` helpers & builder convenience:** `zenresize::resize(PixelView, out_w, out_h, Filter)`, `zenresize::resize_to_fit(PixelView, max_w, max_h, Filter)`, `ResizeConfig::from_view(&PixelView, out_w, out_h)`, and `ResizeError`.
+- **Root `zenpixels` carrier re-exports:** `PixelBuf`, `PixelView`, `PixelViewMut`, `BufferError`, `ColorOrigin`, `HdrMetadata`.
+- **`Resizer` parity with `StreamingResize`:** `Resizer::with_orientation`, `Resizer::orientation`, and `Resizer::with_mask`; `StreamingResize::with_orientation` and `Resizer::with_orientation` now accept `impl Into<OrientOutput>` (pass `zenpixels::Orientation` directly without `.into()`), plus `From<OrientOutput> for Orientation`.
+- **Optional `convert` feature (`#48`, `#61`):** `ConvertedResize` (both `resize_into` and allocating `resize -> Result<PixelBuf, At<ConvertResizeError>>`), `ConvertResizeLimits`, and `ConvertResizeError` for bounded-strip `zenpixels` view conversion (including `f16` and cross-gamut routes) with pre-allocation pixel/memory/tap budgets and cooperative `how-far` cancellation.
+- **Native 2-channel `GrayAlpha` resampling (`#53`):** `GRAYA8`, `GRAYA16`, `GRAYAF32`, and `GRAYAF16` (via `convert`) with premultiplied linear-light filtering.
+- **1×-RAM tiled post-resize orientation for `U8`, `U16`, and `F32` (`#62`):** `with_orientation` across all 8 EXIF `OrientOutput` transforms using 32-row L1-tiled SIMD transpose kernels (AVX2, NEON, WASM SIMD128, and cache-tiled scalar fallback).
+- **`StreamingResize::try_with_batch_hint` and `next_output_row_f32_into`** for fallible batched streaming and caller-owned `f32` row drains.
+- **Unconditional `core::error::Error` impls** on `ConfigError`, `CompositeError`, `StreamingError`, and `ResizeError` in `no_std` builds.
 
 ### Fixed
 
+- Apply `post_sharpen` and `post_blur_sigma` uniformly across `U8`, `U16`, and `F32` outputs (including strided/multi-band views and oriented dimensions).
 - Honor `OrientOutput` in caller-owned `u8` row drains (`StreamingResize::next_output_row_into`) (`#43`).
 - Route straight-alpha `RGBA8_SRGB` on `StreamingPath::F32` through fused `produce_next_f32_composited` + `unpremul_and_encode_u8` across all orientations and padded `Identity` (`#62`).
 - Guard `StreamingResize` orientation finalization on full row capture after `reset()`, retain `orient_strip` capacity across `reset()`, and return `crop_y_end` from `initial_input_rows_needed()` for non-row-local orientations (`#62`).

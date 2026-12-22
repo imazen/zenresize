@@ -36,7 +36,7 @@ fn main() {
     // Profile with Resizer (cached weights) for pure resize cost
     let mut resizer = zenresize::Resizer::new(&config);
     for _ in 0..10 {
-        let result = resizer.resize(&rgba);
+        let result = resizer.resize_u8(&rgba);
         std::hint::black_box(&result);
     }
 }

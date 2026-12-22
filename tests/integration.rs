@@ -84,7 +84,7 @@ fn streaming_matches_fullframe_downscale() {
     let input = gradient_image(40, 40);
 
     // Full-frame
-    let full_output = Resizer::new(&config).resize(&input);
+    let full_output = Resizer::new(&config).resize_u8(&input);
 
     // Streaming
     let stream_output = streaming_collect(&config, &input);
@@ -107,7 +107,7 @@ fn streaming_matches_fullframe_upscale() {
     let config = config_srgb(10, 10, 30, 30);
     let input = gradient_image(10, 10);
 
-    let full_output = Resizer::new(&config).resize(&input);
+    let full_output = Resizer::new(&config).resize_u8(&input);
     let stream_output = streaming_collect(&config, &input);
 
     let max_diff: u8 = full_output
@@ -128,7 +128,7 @@ fn streaming_matches_fullframe_linear() {
     let config = config_linear(30, 30, 15, 15);
     let input = gradient_image(30, 30);
 
-    let full_output = Resizer::new(&config).resize(&input);
+    let full_output = Resizer::new(&config).resize_u8(&input);
     let stream_output = streaming_collect(&config, &input);
 
     let max_diff: u8 = full_output
@@ -156,7 +156,7 @@ fn streaming_matches_fullframe_srgb_1024() {
         .srgb()
         .build();
     let input = gradient_image(1024, 1024);
-    let full_output = Resizer::new(&config).resize(&input);
+    let full_output = Resizer::new(&config).resize_u8(&input);
     let stream_output = streaming_collect(&config, &input);
     let max_diff: u8 = full_output
         .iter()
@@ -175,7 +175,7 @@ fn streaming_matches_fullframe_linear_1024() {
         .linear()
         .build();
     let input = gradient_image(1024, 1024);
-    let full_output = Resizer::new(&config).resize(&input);
+    let full_output = Resizer::new(&config).resize_u8(&input);
     let stream_output = streaming_collect(&config, &input);
     let max_diff: u8 = full_output
         .iter()
@@ -194,7 +194,7 @@ fn streaming_matches_fullframe_srgb_upscale() {
         .srgb()
         .build();
     let input = gradient_image(512, 512);
-    let full_output = Resizer::new(&config).resize(&input);
+    let full_output = Resizer::new(&config).resize_u8(&input);
     let stream_output = streaming_collect(&config, &input);
     let max_diff: u8 = full_output
         .iter()
@@ -213,7 +213,7 @@ fn streaming_matches_fullframe_linear_upscale() {
         .linear()
         .build();
     let input = gradient_image(512, 512);
-    let full_output = Resizer::new(&config).resize(&input);
+    let full_output = Resizer::new(&config).resize_u8(&input);
     let stream_output = streaming_collect(&config, &input);
     let max_diff: u8 = full_output
         .iter()
@@ -232,7 +232,7 @@ fn streaming_matches_fullframe_srgb_10x() {
         .srgb()
         .build();
     let input = gradient_image(2000, 1500);
-    let full_output = Resizer::new(&config).resize(&input);
+    let full_output = Resizer::new(&config).resize_u8(&input);
     let stream_output = streaming_collect(&config, &input);
     let max_diff: u8 = full_output
         .iter()
@@ -251,7 +251,7 @@ fn streaming_matches_fullframe_linear_10x() {
         .linear()
         .build();
     let input = gradient_image(2000, 1500);
-    let full_output = Resizer::new(&config).resize(&input);
+    let full_output = Resizer::new(&config).resize_u8(&input);
     let stream_output = streaming_collect(&config, &input);
     let max_diff: u8 = full_output
         .iter()
@@ -270,7 +270,7 @@ fn streaming_matches_fullframe_f32_1024() {
         .linear()
         .build();
     let input = gradient_image_3ch(1024, 1024);
-    let full_output = Resizer::new(&config).resize(&input);
+    let full_output = Resizer::new(&config).resize_u8(&input);
     let stream_output = streaming_collect(&config, &input);
     let max_diff: u8 = full_output
         .iter()
@@ -329,7 +329,7 @@ fn all_filters_produce_valid_output() {
             .srgb()
             .build();
 
-        let output = Resizer::new(&config).resize(&input);
+        let output = Resizer::new(&config).resize_u8(&input);
         assert_eq!(
             output.len(),
             16 * 16 * 4,
@@ -356,7 +356,7 @@ fn all_filters_produce_valid_output() {
 fn resize_1x1_to_1x1() {
     let config = config_srgb(1, 1, 1, 1);
     let input = vec![128, 64, 32, 255];
-    let output = Resizer::new(&config).resize(&input);
+    let output = Resizer::new(&config).resize_u8(&input);
     assert_eq!(output.len(), 4);
     // Single pixel should be approximately preserved
     assert!((output[0] as i16 - 128).unsigned_abs() <= 2);
@@ -369,7 +369,7 @@ fn resize_1x1_to_1x1() {
 fn resize_1xn() {
     let config = config_srgb(1, 10, 1, 5);
     let input = vec![128u8; 10 * 4];
-    let output = Resizer::new(&config).resize(&input);
+    let output = Resizer::new(&config).resize_u8(&input);
     assert_eq!(output.len(), 5 * 4);
 }
 
@@ -377,7 +377,7 @@ fn resize_1xn() {
 fn resize_nx1() {
     let config = config_srgb(10, 1, 5, 1);
     let input = vec![128u8; 10 * 4];
-    let output = Resizer::new(&config).resize(&input);
+    let output = Resizer::new(&config).resize_u8(&input);
     assert_eq!(output.len(), 5 * 4);
 }
 
@@ -385,7 +385,7 @@ fn resize_nx1() {
 fn resize_same_size() {
     let config = config_srgb(20, 20, 20, 20);
     let input = gradient_image(20, 20);
-    let output = Resizer::new(&config).resize(&input);
+    let output = Resizer::new(&config).resize_u8(&input);
     assert_eq!(output.len(), input.len());
 
     // Same-size resize should be very close to identity
@@ -406,7 +406,7 @@ fn resize_same_size() {
 fn resize_non_square() {
     let config = config_srgb(100, 50, 30, 75);
     let input = gradient_image(100, 50);
-    let output = Resizer::new(&config).resize(&input);
+    let output = Resizer::new(&config).resize_u8(&input);
     assert_eq!(output.len(), 30 * 75 * 4);
 }
 
@@ -414,7 +414,7 @@ fn resize_non_square() {
 fn resize_large_downscale() {
     let config = config_srgb(200, 200, 10, 10);
     let input = vec![128u8; 200 * 200 * 4];
-    let output = Resizer::new(&config).resize(&input);
+    let output = Resizer::new(&config).resize_u8(&input);
     assert_eq!(output.len(), 10 * 10 * 4);
 
     // Constant input → output should be close to constant
@@ -431,7 +431,7 @@ fn resize_large_downscale() {
 fn resize_large_upscale() {
     let config = config_srgb(5, 5, 100, 100);
     let input = vec![100u8; 5 * 5 * 4];
-    let output = Resizer::new(&config).resize(&input);
+    let output = Resizer::new(&config).resize_u8(&input);
     assert_eq!(output.len(), 100 * 100 * 4);
 }
 
@@ -447,7 +447,7 @@ fn resize_rgb_3ch() {
         .build();
 
     let input = vec![128u8; 20 * 20 * 3];
-    let output = Resizer::new(&config).resize(&input);
+    let output = Resizer::new(&config).resize_u8(&input);
     assert_eq!(output.len(), 10 * 10 * 3);
 }
 
@@ -459,7 +459,7 @@ fn resize_gray_1ch() {
         .build();
 
     let input = vec![128u8; 20 * 20];
-    let output = Resizer::new(&config).resize(&input);
+    let output = Resizer::new(&config).resize_u8(&input);
     assert_eq!(output.len(), 10 * 10);
 }
 
@@ -478,7 +478,7 @@ fn resize_rgbx_no_premul() {
         px[2] = 32;
         px[3] = 0; // padding
     }
-    let output = Resizer::new(&config).resize(&input);
+    let output = Resizer::new(&config).resize_u8(&input);
     assert_eq!(output.len(), 10 * 10 * 4);
 }
 
@@ -501,7 +501,7 @@ fn resize_premultiplied_alpha() {
         px[2] = 16;
         px[3] = 128; // alpha
     }
-    let output = Resizer::new(&config).resize(&input);
+    let output = Resizer::new(&config).resize_u8(&input);
     assert_eq!(output.len(), 10 * 10 * 4);
 
     // Constant input → output should be close to constant
@@ -573,8 +573,8 @@ fn linear_and_srgb_produce_different_results() {
     let config_lin = config_linear(30, 30, 15, 15);
     let config_s = config_srgb(30, 30, 15, 15);
 
-    let out_lin = Resizer::new(&config_lin).resize(&input);
-    let out_srgb = Resizer::new(&config_s).resize(&input);
+    let out_lin = Resizer::new(&config_lin).resize_u8(&input);
+    let out_srgb = Resizer::new(&config_s).resize_u8(&input);
 
     // They should produce different results (linear is gamma-correct)
     assert_ne!(
@@ -596,7 +596,7 @@ fn strided_input_matches_tight() {
     // Tight input
     let tight_input = gradient_image(w, h);
     let config_tight = config_srgb(w, h, 10, 10);
-    let out_tight = Resizer::new(&config_tight).resize(&tight_input);
+    let out_tight = Resizer::new(&config_tight).resize_u8(&tight_input);
 
     // Strided input (16 bytes of padding per row)
     let padding = 16;
@@ -615,7 +615,7 @@ fn strided_input_matches_tight() {
         .in_stride(padded_stride)
         .build();
 
-    let out_strided = Resizer::new(&config_strided).resize(&strided_input);
+    let out_strided = Resizer::new(&config_strided).resize_u8(&strided_input);
     assert_eq!(
         out_tight, out_strided,
         "strided input should match tight input"
@@ -636,7 +636,7 @@ fn interleaved_push_drain_produces_correct_output() {
     assert_eq!(output.len(), 10 * 10 * 4);
 
     // Compare with fullframe
-    let fullframe = Resizer::new(&config).resize(&input);
+    let fullframe = Resizer::new(&config).resize_u8(&input);
     let max_diff: u8 = fullframe
         .iter()
         .zip(output.iter())
@@ -667,7 +667,7 @@ fn linear_i16_matches_f32_downscale() {
     let input = gradient_image(64, 64);
 
     // Full-frame: uses i16 linear path (linearize + 4ch + !has_alpha)
-    let i16_output = Resizer::new(&config).resize(&input);
+    let i16_output = Resizer::new(&config).resize_u8(&input);
 
     // Streaming: always uses f32 path
     let f32_output = streaming_collect(&config, &input);
@@ -696,7 +696,7 @@ fn linear_i16_matches_f32_upscale() {
 
     let input = gradient_image(16, 16);
 
-    let i16_output = Resizer::new(&config).resize(&input);
+    let i16_output = Resizer::new(&config).resize_u8(&input);
     let f32_output = streaming_collect(&config, &input);
 
     let max_diff: u8 = i16_output
@@ -757,7 +757,7 @@ fn no_catastrophic_errors_across_all_combinations() {
                 let input = gradient_image(in_size, in_size);
 
                 // Full-frame
-                let full_output = Resizer::new(&config).resize(&input);
+                let full_output = Resizer::new(&config).resize_u8(&input);
 
                 // Streaming (always f32 weights with f64 normalization)
                 let stream_output = streaming_collect(&config, &input);
@@ -824,7 +824,7 @@ fn bgra_preserves_channel_order() {
         .srgb()
         .build();
 
-    let output = Resizer::new(&config).resize(&bgra_input);
+    let output = Resizer::new(&config).resize_u8(&bgra_input);
     assert_eq!(output.len(), 10 * 10 * 4);
 
     // Output preserves BGRA order
@@ -855,7 +855,7 @@ fn bgrx_as_4ch_no_alpha() {
         .srgb()
         .build();
 
-    let output = Resizer::new(&config).resize(&bgrx_input);
+    let output = Resizer::new(&config).resize_u8(&bgrx_input);
     assert_eq!(output.len(), 10 * 10 * 4);
 
     // Channel order preserved, X stays ~0 (it was 0 in constant input)
@@ -887,7 +887,7 @@ fn bgra_linear_preserves_order() {
         .linear() // linear-light processing
         .build();
 
-    let output = Resizer::new(&config).resize(&bgra_input);
+    let output = Resizer::new(&config).resize_u8(&bgra_input);
 
     for px in output.as_chunks::<4>().0 {
         assert!((px[0] as i16 - 200).unsigned_abs() <= 3, "B: {}", px[0]);
@@ -912,7 +912,7 @@ fn identity_resize_no_blur_is_bit_identical() {
         .srgb()
         .build();
 
-    let output = Resizer::new(&config).resize(&input);
+    let output = Resizer::new(&config).resize_u8(&input);
     assert_eq!(input, output, "ratio=1 sRGB path should be bit-identical");
 }
 
@@ -927,7 +927,7 @@ fn identity_resize_linear_no_blur_max_diff_1() {
         .linear()
         .build();
 
-    let output = Resizer::new(&config).resize(&input);
+    let output = Resizer::new(&config).resize_u8(&input);
 
     let max_diff: u8 = input
         .iter()
@@ -964,7 +964,7 @@ fn blur_reduces_high_frequency_content() {
         .post_blur(1.5)
         .build();
 
-    let output = Resizer::new(&config).resize(&input);
+    let output = Resizer::new(&config).resize_u8(&input);
 
     let mut input_diff_sum = 0u64;
     let mut output_diff_sum = 0u64;
@@ -995,7 +995,7 @@ fn blur_uniform_image_stays_uniform() {
         .post_blur(2.0)
         .build();
 
-    let output = Resizer::new(&config).resize(&input);
+    let output = Resizer::new(&config).resize_u8(&input);
 
     let max_diff: u8 = input
         .iter()

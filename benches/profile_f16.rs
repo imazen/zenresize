@@ -42,13 +42,13 @@ fn main() {
         // --- Fullframe ---
         for _ in 0..warmup {
             let mut r = zenresize::Resizer::new(&config);
-            std::hint::black_box(r.resize(&input));
+            std::hint::black_box(r.resize_u8(&input));
         }
         let mut times_ff = Vec::with_capacity(rounds);
         for _ in 0..rounds {
             let mut r = zenresize::Resizer::new(&config);
             let start = Instant::now();
-            std::hint::black_box(r.resize(&input));
+            std::hint::black_box(r.resize_u8(&input));
             times_ff.push(start.elapsed().as_secs_f64() * 1000.0);
         }
 
