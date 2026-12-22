@@ -1,3 +1,4 @@
+#![allow(deprecated)]
 //! Exact PQ integer-boundary and signed floating-point sRGB tests (issue #50).
 
 use linear_srgb::default::{linear_to_srgb_extended_slice, srgb_to_linear_extended_slice};

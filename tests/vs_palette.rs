@@ -1,3 +1,4 @@
+#![allow(deprecated)]
 //! Compare zenresize transfer functions against the `palette` crate (sRGB)
 //! and f64 reference implementations (BT.709, PQ, HLG).
 

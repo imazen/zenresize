@@ -14,6 +14,7 @@ use crate::pixel::{ConfigError, ResizeConfig};
 use crate::proven;
 use crate::simd;
 use crate::streaming::StreamingResize;
+#[allow(deprecated)]
 use crate::transfer::{Bt709, Hlg, Pq, TransferCurve};
 use crate::weights::{F32WeightTable, I16WeightTable};
 use whereat::At;
@@ -24,6 +25,7 @@ use zenpixels::{SampleType, Transfer};
 // =============================================================================
 
 /// Decode a u8 row to f32 using the specified transfer function.
+#[allow(deprecated)]
 fn decode_u8_row(src: &[u8], dst: &mut [f32], tf: Transfer, channels: usize, has_alpha: bool) {
     match tf {
         Transfer::Srgb => color::srgb_u8_to_linear_f32(src, dst, channels, has_alpha),
@@ -38,6 +40,7 @@ fn decode_u8_row(src: &[u8], dst: &mut [f32], tf: Transfer, channels: usize, has
 }
 
 /// Encode f32 to u8 row using the specified transfer function.
+#[allow(deprecated)]
 fn encode_u8_row(src: &[f32], dst: &mut [u8], tf: Transfer, channels: usize, has_alpha: bool) {
     match tf {
         Transfer::Srgb => color::linear_f32_to_srgb_u8(src, dst, channels, has_alpha),
@@ -761,6 +764,10 @@ mod imgref_impl {
     ///
     /// Channel order is preserved — the pipeline doesn't care whether
     /// the bytes represent RGBA or BGRA.
+    #[deprecated(
+        since = "0.4.1",
+        note = "scheduled for removal in 0.5.0 (bounds on deprecated rgb::ComponentSlice and overwrites ResizeConfig dimensions); use Resizer, StreamingResize, or ConvertedResize (feature = \"convert\") instead"
+    )]
     pub fn resize_4ch<P>(
         img: ImgRef<P>,
         out_width: u32,
@@ -821,6 +828,10 @@ mod imgref_impl {
     }
 
     /// Resize a 3-channel u8 image. Works with `rgb::RGB<u8>`, `rgb::BGR<u8>`, etc.
+    #[deprecated(
+        since = "0.4.1",
+        note = "scheduled for removal in 0.5.0 (bounds on deprecated rgb::ComponentSlice and overwrites ResizeConfig dimensions); use Resizer, StreamingResize, or ConvertedResize (feature = \"convert\") instead"
+    )]
     pub fn resize_3ch<P>(
         img: ImgRef<P>,
         out_width: u32,
@@ -878,6 +889,10 @@ mod imgref_impl {
     }
 
     /// Resize a grayscale u8 image.
+    #[deprecated(
+        since = "0.4.1",
+        note = "scheduled for removal in 0.5.0 (overwrites ResizeConfig dimensions); use Resizer, StreamingResize, or ConvertedResize (feature = \"convert\") instead"
+    )]
     pub fn resize_gray8(
         img: ImgRef<u8>,
         out_width: u32,
@@ -914,6 +929,7 @@ mod imgref_impl {
     }
 }
 
+#[allow(deprecated)]
 pub use imgref_impl::{resize_3ch, resize_4ch, resize_gray8};
 
 // =============================================================================
@@ -941,6 +957,10 @@ pub use imgref_impl::{resize_3ch, resize_4ch, resize_gray8};
 ///
 /// Panics if the channel count is not 4 or if the input slice is shorter than
 /// `in_width * in_height * 4`.
+#[deprecated(
+    since = "0.4.1",
+    note = "experimental benchmark helper scheduled for removal in 0.5.0; use Resizer or StreamingResize instead"
+)]
 pub fn resize_hfirst_streaming(
     config: &ResizeConfig,
     input: &[u8],
@@ -1204,6 +1224,10 @@ fn resize_hfirst_streaming_heap(
 ///
 /// Returns an error if the configuration fails [`ResizeConfig::validate`] or
 /// buffer arithmetic would overflow `usize`.
+#[deprecated(
+    since = "0.4.1",
+    note = "experimental benchmark helper scheduled for removal in 0.5.0; use Resizer or StreamingResize instead"
+)]
 pub fn resize_hfirst_streaming_f32(
     config: &ResizeConfig,
     input: &[u8],
@@ -1517,6 +1541,7 @@ fn resize_hfirst_streaming_f32_heap(
 }
 
 #[cfg(test)]
+#[allow(deprecated)]
 mod tests {
     use super::*;
     use crate::composite::SolidBackground;

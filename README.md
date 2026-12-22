@@ -597,37 +597,6 @@ let f = Filter::default();      // Robidoux
 let all = Filter::all();        // &[Filter] -- all 33 variants
 ```
 
-## imgref Integration
-
-Typed wrappers for the [imgref](https://crates.io/crates/imgref) + [rgb](https://crates.io/crates/rgb) crates. These accept any pixel type implementing `ComponentSlice` (RGBA, BGRA, etc. from the `rgb` crate).
-
-```rust
-use zenresize::{resize_4ch, resize_3ch, resize_gray8};
-use zenresize::{ResizeConfig, Filter, PixelFormat};
-use imgref::ImgVec;
-use rgb::RGBA8;
-
-let config = ResizeConfig::builder(0, 0, 0, 0) // dimensions overridden by imgref
-    .filter(Filter::Lanczos)
-    .build();
-
-// 4-channel: pass a PixelFormat to control alpha handling
-let output: ImgVec<RGBA8> = resize_4ch(
-    img.as_ref(),                   // ImgRef<RGBA8>
-    512, 384,                       // output dimensions
-    PixelFormat::RGBA8_SRGB,
-    &config,
-);
-
-// 3-channel
-let output_rgb: ImgVec<RGB8> = resize_3ch(img_rgb.as_ref(), 512, 384, &config);
-
-// Grayscale
-let output_gray: ImgVec<u8> = resize_gray8(img_gray.as_ref(), 512, 384, &config);
-```
-
-The imgref functions override the config's dimensions, formats, and stride. Filter, linear mode, and sharpen are preserved.
-
 ## Feature Flags
 
 | Feature | Default | Description |

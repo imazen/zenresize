@@ -1,3 +1,4 @@
+#![allow(deprecated)]
 //! Row-writer benchmarks for issue #50 numerical repair:
 //! - sRGB float ingress/egress (all-normalized vs mixed signed/superwhite)
 //!   across short tails (9 px) and long rows (1920 px), Gray & RGBA+alpha
