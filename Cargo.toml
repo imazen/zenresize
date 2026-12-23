@@ -14,7 +14,7 @@ include = ["/src/**", "/README.crates.md", "/CHANGELOG.md", "/LICENSE*", "/build
 [features]
 default = ["std"]
 std = ["archmage/std", "magetypes/std", "linear-srgb/std", "zenpixels/std", "whereat/std", "zenblend/std", "zenpixels-convert?/std"]
-avx512 = ["archmage/avx512", "magetypes/avx512", "zenpixels-convert?/avx512"]
+avx512 = ["archmage/avx512", "magetypes/avx512", "zenpixels-convert?/avx512", "zenblend/avx512"]
 # zennode node definitions (Constrain schema with RIAPI keys)
 # zennode = ["dep:zennode"]
 # Enable SIMD features on pic-scale for benchmarks (default: scalar-only)
@@ -38,7 +38,7 @@ bytemuck = { version = "1", default-features = false, features = ["extern_crate_
 how-far = { version = "0.1.0", default-features = false }
 libm = { version = "0.2", default-features = false }
 whereat = { version = "0.1.5", default-features = false }
-zenblend = { version = "0.1.0", default-features = false }
+zenblend = { version = "0.2.0", git = "https://github.com/imazen/zenblend.git", rev = "5ba566411eae23fb1ebc0960abce84ee71870dd1", default-features = false }
 # Self-documenting node definitions for pipeline integration
 # zennode = { version = "0.1.0", default-features = false, features = ["derive"], optional = true }
 
@@ -48,7 +48,7 @@ archmage = { version = "0.9.33", features = ["std", "macros", "testable_dispatch
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 linear-srgb = "0.7.1"
 colorutils-rs = "0.7"
-zenblend = { version = "0.1.0" }
+zenblend = { version = "0.2.0", git = "https://github.com/imazen/zenblend.git", rev = "5ba566411eae23fb1ebc0960abce84ee71870dd1" }
 rgb = "0.8"
 # Reference implementation for fit/within/cover constraint-solver parity tests
 # (tests/vs_zenlayout.rs). zenresize is a planned replacement for zenlayout's

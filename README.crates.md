@@ -61,7 +61,7 @@ assert_eq!(dst.size(), (256, 256));
 
 ## Optional pixel conversion (`convert` feature)
 
-Enable `convert` to resize between arbitrary `zenpixels` formats — including `f16` (`RGBAF16_LINEAR`, `GRAYAF16_LINEAR`), narrow-range video, channel swizzles (`BGRA8 -> RGBA16`), and cross-gamut routes (`DisplayP3 -> sRGB`) — with pre-allocation memory/pixel/tap budgets and the same `Option<&dyn Pulse>` cancellation/progress contract:
+Enable `convert` to resize between supported `zenpixels` formats — including `f16` (`RGBAF16_LINEAR`, `GRAYAF16_LINEAR`), narrow-range video, channel swizzles (`BGRA8 -> RGBA16`), and cross-gamut routes (`DisplayP3 -> sRGB`) — with pre-allocation memory/pixel/tap budgets and the same `Option<&dyn Pulse>` cancellation/progress contract:
 
 ```toml
 [dependencies]
@@ -99,21 +99,25 @@ All carrier APIs are fallible and return `whereat::At<E>` (re-exported as `zenre
 - `ConvertedResize` returns `Result<_, At<ConvertResizeError>>` (`Views`, `Config`, `Limit`, `Allocation`, `Conversion`, `Stream`, `Stopped`).
 
 ```rust
-use zenresize::{ResizeError, StreamingError, StreamingResize};
+use zenresize::{ResizeConfig, StreamingError, StreamingResize};
+
+let config = ResizeConfig::builder(2, 1, 1, 1).build();
+let mut stream = StreamingResize::try_new(&config)?;
+let row = &[0u8; 8];
 
 match stream.push_row(row) {
     Ok(()) => {}
     Err(e) => {
-        let loc = e.location();
         match e.error() {
             StreamingError::InputTooShort      => { /* row shorter than input_row_len() */ }
             StreamingError::RingBufferOverflow => { /* output drained out of order */ }
             StreamingError::AlreadyFinished    => { /* push_row after finish() */ }
             _ => {}
         }
-        eprintln!("resize row failed at {loc:?}: {e}");
+        eprintln!("resize row failed: {e:?}");
     }
 }
+# Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
 `ResizeConfig::validate` caps output at **120 MP** by default (`max_output_pixels`, `Some(120_000_000)` — large enough for 108 MP phone photos) and rejects zero/NaN/∞/out-of-range configs, so untrusted target dimensions cannot trigger a runaway allocation. Lift or tighten the cap via `ResizeConfigBuilder::max_output_pixels`.
@@ -127,7 +131,7 @@ All operations work in both `Resizer` and `StreamingResize`. Crop and padding al
 | **Resize** | Resample to new dimensions with a choice of 33 filters | `.filter(Filter::Lanczos)` |
 | **Fit** | Aspect-preserving resize to a target box | `.fit(FitMode::Fit, max_w, max_h)` |
 | **Crop** | Extract a rectangular region from the input | `.crop(x, y, w, h)` |
-| **Pad** | Add solid-color border around the output | `.padding(top, right, bottom, left)` |
+| **Pad** | Add solid-color border around the output | `.padding(4, 8, 4, 8)` |
 | **Orient** | Apply EXIF orientation (rotate/flip) in 1×-RAM | `.with_orientation(src.orientation())` |
 | **Composite** | Source-over (31 blend modes) onto a background | `with_background(&config, bg)` |
 | **Mask** | Shape foreground alpha (rounded rect, gradients) | `.with_mask(mask)` |
@@ -162,11 +166,11 @@ let config = ResizeConfig::from_view(&src.as_view(), 512, 512)
 let mut resizer = Resizer::try_new(&config)?;
 
 // Allocating — returns a new PixelBuf (preserves hdr, origin, and orientation)
-let output: PixelBuf = resizer.resize(src.as_view())?;
+let output: PixelBuf = resizer.resize(src.as_view(), None)?;
 
 // Non-allocating — writes into a caller-owned PixelBuf / PixelViewMut
 let mut dst = PixelBuf::new(512, 512, PixelFormat::RGBA8_SRGB)?;
-resizer.resize_into(src.as_view(), dst.as_view_mut())?;
+resizer.resize_into(src.as_view(), dst.as_view_mut(), None)?;
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
@@ -181,7 +185,7 @@ let config = ResizeConfig::from_view(&src.as_view(), 512, 384)
     .output(PixelFormat::RGBAF32_LINEAR)
     .build();
 
-let linear_f32: PixelBuf = Resizer::try_new(&config)?.resize(src.as_view())?;
+let linear_f32: PixelBuf = Resizer::try_new(&config)?.resize(src.as_view(), None)?;
 assert_eq!(linear_f32.format(), &PixelFormat::RGBAF32_LINEAR);
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
@@ -190,7 +194,7 @@ For low-level single-plane or benchmark callers working directly on raw contiguo
 
 ## StreamingResize
 
-Push input rows one at a time and pull output rows as they become available. Uses a V-first pipeline internally: the H-filter runs only `out_height` times (once per output row) instead of `in_height` times.
+Push input rows one at a time and pull output rows as they become available. The floating-point path filters vertically first. The integer paths filter horizontally before caching rows.
 
 ```rust
 use zenresize::{Filter, PixelBuf, PixelFormat, ResizeConfig, StreamingResize};
@@ -241,15 +245,43 @@ let bg = SolidBackground::white(PixelFormat::RGBA8_SRGB);
 let mask = RoundedRectMask::uniform(400, 300, 20.0);
 
 let mut resizer = Resizer::with_background(&config, bg)?
-    .with_blend_mode(BlendMode::SrcOver) // default; 31 modes available
+    .with_blend_mode(BlendMode::SrcOver) // default, 32 modes available
     .with_mask(mask);
 
-let composited: PixelBuf = resizer.resize(src.as_view())?;
+let composited: PixelBuf = resizer.resize(src.as_view(), None)?;
 assert_eq!(composited.size(), (400, 300));
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
 Background types: `SolidBackground` (constant color), `SliceBackground` (borrow a buffer), `StreamedBackground` (push rows), or implement the `Background` trait yourself. `NoBackground` (the default) eliminates all composite code at compile time. Mask types re-exported from [zenblend](https://crates.io/crates/zenblend): `RoundedRectMask`, `LinearGradientMask`, `RadialGradientMask`, or implement `MaskSource`. Both `Resizer` and `StreamingResize` support `with_background`, `with_blend_mode`, and `with_mask`.
+
+### Finish a borrowed resize row
+
+For a separate overlay or background, add `zenblend = "0.2"`. The plan accepts a borrowed premultiplied row and writes sRGB bytes directly to the destination. Prepare it once for all rows.
+
+```rust
+use zenblend::{AlphaMode, BlendMode, BlendPlan, PixelView, PixelViewMut};
+use zenresize::{Filter, PixelFormat, ResizeConfig, StreamingResize};
+
+let linear = PixelFormat::RGBAF32_LINEAR.with_alpha(AlphaMode::Premultiplied)?;
+let srgb = PixelFormat::RGBA8_SRGB;
+let plan = BlendPlan::new(&linear, &srgb, 1)?;
+let config = ResizeConfig::builder(2, 1, 1, 1)
+    .format(srgb.clone()).linear().filter(Filter::Box).build();
+let mut stream = StreamingResize::try_new(&config)?;
+stream.push_row(&[255, 0, 0, 128, 255, 0, 0, 128])?;
+stream.finish();
+let row = stream.next_output_row_premul_linear_f32().unwrap();
+let mut output = [0; 4];
+plan.blend_to(
+    PixelView::from_samples(row, 1, 1, &linear)?,
+    PixelView::from_bytes(&[0, 0, 255, 255], 1, 1, &srgb)?,
+    PixelViewMut::from_bytes(&mut output, 1, 1, &srgb)?,
+    BlendMode::SrcOver, None,
+)?;
+assert_eq!(output, [188, 0, 187, 255]);
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
 
 ## Source Region (Crop)
 
@@ -265,7 +297,7 @@ let config = ResizeConfig::from_view(&src.as_view(), 200, 150)
     .crop(100, 50, 400, 300)
     .build();
 
-let cropped = Resizer::try_new(&config)?.resize(src.as_view())?;
+let cropped = Resizer::try_new(&config)?.resize(src.as_view(), None)?;
 assert_eq!(cropped.size(), (200, 150));
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
@@ -326,7 +358,7 @@ let config = ResizeConfig::from_view(&src.as_view(), 0, 0)
 
 let upright = Resizer::try_new(&config)?
     .with_orientation(orient)
-    .resize(src.as_view())?;
+    .resize(src.as_view(), None)?;
 assert_eq!(upright.size(), (450, 600));
 assert_eq!(upright.orientation(), Orientation::Identity);
 # Ok::<(), Box<dyn std::error::Error>>(())
@@ -348,7 +380,7 @@ let config = ResizeConfig::from_view(&src.as_view(), 400, 300)
     .padding_color([1.0, 1.0, 1.0, 1.0])
     .build();
 
-let out = Resizer::try_new(&config)?.resize(src.as_view())?;
+let out = Resizer::try_new(&config)?.resize(src.as_view(), None)?;
 assert_eq!(out.size(), (420, 320));
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
@@ -360,7 +392,7 @@ All resize operations take a `ResizeConfig` built from `ResizeConfig::from_view(
 ```rust
 use zenresize::{Filter, PixelFormat, ResizeConfig};
 
-let config = ResizeConfig::builder(in_w, in_h, out_w, out_h)
+let config = ResizeConfig::builder(800, 600, 200, 150)
     .filter(Filter::Lanczos)              // resampling filter (default: Robidoux)
     .format(PixelFormat::RGBA8_SRGB)      // sets both input and output format
     .input(PixelFormat::RGBA8_SRGB)       // or set them separately
@@ -370,8 +402,8 @@ let config = ResizeConfig::builder(in_w, in_h, out_w, out_h)
     .resize_sharpen(15.0)                 // sharpen during resampling (% negative lobe, default: 0)
     .post_sharpen(0.0)                    // post-resize unsharp mask (default: 0.0)
     .post_blur(0.0)                       // post-resize Gaussian blur sigma (default: 0.0)
-    .crop(x, y, w, h)                     // source region (default: full input)
-    .padding(top, right, bottom, left)    // output padding (default: none)
+    .crop(0, 0, 400, 300)                     // source region (default: full input)
+    .padding(4, 8, 4, 8)    // output padding (default: none)
     .padding_color([0.0, 0.0, 0.0, 1.0])  // padding fill color
     .max_output_pixels(Some(120_000_000)) // default 120 MP output cap
     .build();
