@@ -6,7 +6,7 @@
 //!
 //! - 33 resampling filters (Lanczos, Robidoux, Mitchell, MagicKernelSharp, etc.)
 //! - Fallible `PixelView` -> `PixelBuf` and caller-owned `PixelViewMut` resizing (`resize`, `resize_to_fit`, `Resizer`)
-//! - Row-at-a-time streaming API with V-first pipeline, crop, padding, masking, compositing, and 1×-RAM EXIF orientation
+//! - Row-at-a-time streaming API with separable filtering, crop, padding, masking, compositing, and 1×-RAM EXIF orientation
 //! - Built-in sRGB/BT.709/PQ/HLG linear conversion and alpha premultiply/unpremultiply
 //! - `u8`, `u16`, `i16`, and `f32` pixel format support (1-, 2-, 3-, and 4-channel including `GrayAlpha`), plus optional `f16` / cross-gamut conversion via the `convert` feature
 //! - archmage-based SIMD (AVX2+FMA and optional AVX-512 on x86-64, NEON on AArch64, SIMD128 on WASM)
@@ -38,6 +38,7 @@ extern crate alloc;
 
 #[cfg(all(doctest, feature = "convert"))]
 #[doc = include_str!("../README.crates.md")]
+#[doc = include_str!("../docs/usage.md")]
 struct Readme;
 
 whereat::define_at_crate_info!();

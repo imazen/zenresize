@@ -9,7 +9,7 @@ repository = "https://github.com/imazen/zenresize"
 keywords = ["image", "resize", "resampling", "simd", "lanczos"]
 categories = ["graphics", "multimedia::images", "no-std"]
 readme = "README.crates.md"
-include = ["/src/**", "/README.crates.md", "/CHANGELOG.md", "/LICENSE*", "/build.rs"]
+include = ["/src/**", "/docs/usage.md", "/README.crates.md", "/CHANGELOG.md", "/LICENSE*", "/build.rs"]
 
 [features]
 default = ["std"]
