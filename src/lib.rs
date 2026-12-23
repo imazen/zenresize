@@ -36,6 +36,10 @@
 
 extern crate alloc;
 
+#[cfg(all(doctest, feature = "convert"))]
+#[doc = include_str!("../README.crates.md")]
+struct Readme;
+
 whereat::define_at_crate_info!();
 
 #[cfg(feature = "convert")]

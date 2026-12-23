@@ -22,6 +22,7 @@ permissions:
 
 jobs:
   mask-ladder:
+    if: github.repository_owner == 'imazen'
     name: mask_e2e (${{ matrix.name }})
     runs-on: ${{ matrix.os }}
     strategy:
@@ -35,10 +36,6 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      # Same as ci.yml: build against published zenblend, not the sibling path dep.
-      - name: Strip local paths
-        shell: bash
-        run: sed -i.bak 's|, path = "../zenblend"||g' Cargo.toml && rm -f Cargo.lock
 
       - uses: dtolnay/rust-toolchain@stable
 

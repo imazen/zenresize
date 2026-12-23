@@ -33,6 +33,9 @@
 
 ### Fixed
 
+- Use zenblend 0.2.0 for compositing. Bare-metal builds now use the same dependency as hosted builds without a CI override.
+- Check the README examples with the optional conversion API enabled.
+
 - Apply `post_sharpen` and `post_blur_sigma` uniformly across `U8`, `U16`, and `F32` outputs (including strided/multi-band views and oriented dimensions).
 - Honor `OrientOutput` in caller-owned `u8` row drains (`StreamingResize::next_output_row_into`) (`#43`).
 - Route straight-alpha `RGBA8_SRGB` on `StreamingPath::F32` through fused `produce_next_f32_composited` + `unpremul_and_encode_u8` across all orientations and padded `Identity` (`#62`).

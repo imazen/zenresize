@@ -3,7 +3,7 @@
 #
 # Noise policy:
 #   - Never runs on pull requests (zero PR noise).
-#   - Runs on default branch pushes and weekly schedule only, guarded to `imazen`.
+#   - Runs on release tags, schedule and manual or branch protection events, guarded to `imazen`.
 #   - All actions pinned to full commit SHAs (verified live 2026-12-02).
 
 name: Scorecard
@@ -13,7 +13,7 @@ on:
   schedule:
     - cron: "17 4 * * 1"
   push:
-    branches: ["main"]
+    tags: ["v*", "*-v*"]
   workflow_dispatch:
 
 permissions: read-all

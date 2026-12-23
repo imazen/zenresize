@@ -392,6 +392,7 @@ pub(crate) fn filter_v_row_f16(rows: &[&[u16]], output: &mut [f32], weights: &[f
     archmage::attuned!(filter_v_row_f16(rows, output, weights))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// Match scalar tap arithmetic for RGB8, where a changed rounding can
 /// move the encoded value across a quantization boundary.
 pub(crate) fn filter_v_row_f16_exact(rows: &[&[u16]], output: &mut [f32], weights: &[f32]) {
@@ -453,10 +454,20 @@ tf_dispatch!(pq_from_linear_row);
 tf_dispatch!(hlg_to_linear_row);
 tf_dispatch!(hlg_from_linear_row);
 
+#[cfg(any(
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    target_arch = "wasm32"
+))]
 /// Batch size for deferred portable `default::*_extended_slice` flushes.
 /// Multiple of 16 (AVX-512 x16), 8 (AVX2 x8), and 4 (NEON/WASM128 x4).
 pub(super) const SRGB_EXT_BATCH: usize = 128;
 
+#[cfg(any(
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    target_arch = "wasm32"
+))]
 /// Evaluate a batch of finite out-of-range color lanes via the portable
 /// `linear-srgb` extended slice and write only those active indices back.
 #[cold]

@@ -2,7 +2,8 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    tags: ["v*", "*-v*"]
+  workflow_dispatch:
   pull_request: {}
 
 concurrency:
@@ -42,9 +43,6 @@ jobs:
             strip-colorutils: true
     steps:
       - uses: actions/checkout@v7
-      - name: Strip local paths
-        shell: bash
-        run: sed -i.bak 's|, path = "../zenblend"||g' Cargo.toml && rm -f Cargo.lock
       - uses: dtolnay/rust-toolchain@stable
       - name: Strip dev dependencies while preserving SIMD test control
         if: matrix.strip-colorutils
@@ -72,6 +70,9 @@ jobs:
       - name: Test optional pixel conversion
         if: ${{ !matrix.strip-colorutils }}
         run: cargo test --features convert --test convert
+      - name: Check README examples
+        if: matrix.os == 'ubuntu-latest'
+        run: cargo test --features convert --doc
       - name: Run tests (no_std)
         if: ${{ !matrix.strip-colorutils }}
         run: cargo test --no-default-features --lib
@@ -86,9 +87,6 @@ jobs:
       CROSS_CONTAINER_OPTS: --security-opt seccomp=unconfined
     steps:
       - uses: actions/checkout@v7
-      - name: Strip local paths
-        shell: bash
-        run: sed -i.bak 's|, path = "../zenblend"||g' Cargo.toml && rm -f Cargo.lock
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: i686-unknown-linux-gnu
@@ -105,9 +103,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - name: Strip local paths
-        shell: bash
-        run: sed -i.bak 's|, path = "../zenblend"||g' Cargo.toml && rm -f Cargo.lock
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-wasip1
@@ -145,9 +140,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - name: Strip local paths
-        shell: bash
-        run: sed -i.bak 's|, path = "../zenblend"||g' Cargo.toml && rm -f Cargo.lock
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
@@ -161,9 +153,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - name: Strip local paths
-        shell: bash
-        run: sed -i.bak 's|, path = "../zenblend"||g' Cargo.toml && rm -f Cargo.lock
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt
@@ -176,9 +165,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - name: Strip local paths
-        shell: bash
-        run: sed -i.bak 's|, path = "../zenblend"||g' Cargo.toml && rm -f Cargo.lock
       - uses: dtolnay/rust-toolchain@stable
       - uses: taiki-e/install-action@cargo-hack
       - uses: Swatinem/rust-cache@v2
@@ -194,14 +180,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: thumbv7em-none-eabihf
-      # Remove the temporary patch when the manifest uses zenblend 0.2.0.
-      # This revision is from zenblend main and includes the alloc-only fix.
       - name: Check alloc-only library
-        run: >-
-          cargo
-          --config 'patch.crates-io.zenblend.git="https://github.com/imazen/zenblend.git"'
-          --config 'patch.crates-io.zenblend.rev="bb3daff33877111add69bd86c66009ccbc22f9cb"'
-          check --lib --no-default-features --target thumbv7em-none-eabihf
+        run: cargo check --locked --lib --no-default-features --target thumbv7em-none-eabihf
 
   coverage:
     name: Coverage
@@ -209,9 +189,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - name: Strip local paths
-        shell: bash
-        run: sed -i.bak 's|, path = "../zenblend"||g' Cargo.toml && rm -f Cargo.lock
       - uses: dtolnay/rust-toolchain@stable
       - uses: taiki-e/install-action@cargo-llvm-cov
       - uses: Swatinem/rust-cache@v2
