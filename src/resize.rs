@@ -13,6 +13,7 @@ use crate::filter::Filter;
 use crate::pixel::{ConfigError, ResizeConfig};
 use crate::proven;
 use crate::streaming::{OrientOutput, StreamingError, StreamingResize};
+use how_far::{NoPulse, ProgressExt, Pulse, Stop, StopReason, Total};
 use whereat::{At, ResultAtExt, at};
 use zenpixels::{
     AlphaMode, BufferError, Orientation, PixelBuf, PixelView, PixelViewMut, SampleType, Transfer,
@@ -38,6 +39,8 @@ pub enum ResizeError {
     Composite(CompositeError),
     /// Streaming pipeline error.
     Stream(StreamingError),
+    /// Processing stopped cooperatively via a [`Pulse`](crate::Pulse) or [`Stop`](crate::Stop) token.
+    Stopped(StopReason),
 }
 
 impl core::fmt::Display for ResizeError {
@@ -48,11 +51,27 @@ impl core::fmt::Display for ResizeError {
             Self::Buffer(e) => write!(f, "pixel buffer error: {e}"),
             Self::Composite(e) => write!(f, "compositing error: {e}"),
             Self::Stream(e) => write!(f, "streaming resize error: {e}"),
+            Self::Stopped(reason) => write!(f, "resize stopped ({reason})"),
         }
     }
 }
 
 impl core::error::Error for ResizeError {}
+
+impl how_far::AsStopReason for ResizeError {
+    fn as_stop_reason(&self) -> Option<StopReason> {
+        match self {
+            Self::Stopped(reason) => Some(*reason),
+            _ => None,
+        }
+    }
+}
+
+impl From<StopReason> for ResizeError {
+    fn from(reason: StopReason) -> Self {
+        Self::Stopped(reason)
+    }
+}
 
 impl From<ConfigError> for ResizeError {
     fn from(e: ConfigError) -> Self {
@@ -78,12 +97,109 @@ impl From<StreamingError> for ResizeError {
     }
 }
 
+/// Paced cooperative cancellation and progress tracker for [`Resizer`].
+///
+/// Batches cancellation checks every `CHECK_UNITS` work-pixels (`<= 10 ms` stop
+/// gaps even on slow high-tap paths while staying well below `100_000/s` check
+/// frequency) and progress reports every `REPORT_UNITS` work-pixels (well below
+/// `10_000/s` report frequency and `< 50 ms` report gaps). When the supplied
+/// pulse is `None`, [`NoPulse`], or `StopOnly(&Unstoppable)`, `live` is `None`
+/// and every checkpoint compiles to a single hoisted branch.
+struct WorkPulse<'a> {
+    live: Option<&'a dyn Pulse>,
+    may_report: bool,
+    since_check: u64,
+    unreported: u64,
+}
+
+impl<'a> WorkPulse<'a> {
+    const CHECK_UNITS: u64 = 32_768;
+    const REPORT_UNITS: u64 = 262_144;
+
+    fn start(pulse: Option<&'a dyn Pulse>, total_units: u64) -> Result<Self, At<ResizeError>> {
+        let p = pulse.unwrap_or(&NoPulse);
+        p.check().map_err(|r| at!(ResizeError::Stopped(r)))?;
+        let live = p.live();
+        let may_report = live.is_some_and(|l| l.may_report());
+        if let Some(l) = live
+            && may_report
+        {
+            let _ = l.set_total(Total::Exact(total_units));
+        }
+        Ok(Self {
+            live,
+            may_report,
+            since_check: 0,
+            unreported: 0,
+        })
+    }
+
+    #[inline]
+    fn stop(&self) -> Option<&'a dyn Stop> {
+        self.live.map(|p| p as &dyn Stop)
+    }
+
+    #[inline]
+    fn step_raw(&mut self, units: u64) -> Result<(), StopReason> {
+        let Some(live) = self.live else {
+            return Ok(());
+        };
+        self.since_check = self.since_check.saturating_add(units);
+        self.unreported = self.unreported.saturating_add(units);
+        if self.unreported >= Self::REPORT_UNITS {
+            if self.may_report {
+                live.advance(self.unreported);
+            }
+            self.unreported = 0;
+            self.since_check = 0;
+            live.check()?;
+        } else if self.since_check >= Self::CHECK_UNITS {
+            self.since_check = 0;
+            live.check()?;
+        }
+        Ok(())
+    }
+
+    #[inline]
+    fn step(&mut self, units: u64) -> Result<(), At<ResizeError>> {
+        self.step_raw(units)
+            .map_err(|r| at!(ResizeError::Stopped(r)))
+    }
+
+    fn finish(mut self) -> Result<(), At<ResizeError>> {
+        if let Some(live) = self.live {
+            if self.may_report && self.unreported > 0 {
+                live.advance(self.unreported);
+                self.unreported = 0;
+            }
+            live.check().map_err(|r| at!(ResizeError::Stopped(r)))?;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for WorkPulse<'_> {
+    fn drop(&mut self) {
+        if let Some(live) = self.live
+            && self.may_report
+            && self.unreported > 0
+        {
+            live.advance(self.unreported);
+            self.unreported = 0;
+        }
+    }
+}
+
 // =============================================================================
 // One-shot zenpixels helpers
 // =============================================================================
 
 /// Resize a [`PixelView`] to exact dimensions `(out_width, out_height)` in
 /// linear light using `filter`, returning a new [`PixelBuf`].
+///
+/// Pass `None` for `pulse` when cancellation and progress are not needed,
+/// `Some(&pulse)` for a [`Pulse`](crate::Pulse), or
+/// `Some(&StopOnly::borrowed(&stop))` for a bare [`Stop`](crate::Stop).
 ///
 /// Resizes in storage order and preserves `input.orientation()`,
 /// `input.origin()`, and `input.hdr_ref()`. For repeated resizes, aspect-ratio
@@ -96,22 +212,35 @@ impl From<StreamingError> for ResizeError {
 /// 120 MP output cap, or the view's [`PixelFormat`](crate::PixelFormat) is not
 /// natively supported (use [`ConvertedResize`](crate::ConvertedResize) with
 /// `feature = "convert"` for `f16`, narrow-range, or cross-gamut conversion).
+/// Returns [`ResizeError::Stopped`] if `pulse` cancels the operation.
 pub fn resize(
     input: PixelView<'_>,
     out_width: u32,
     out_height: u32,
     filter: Filter,
+    pulse: Option<&dyn Pulse>,
 ) -> Result<PixelBuf, At<ResizeError>> {
     let config = ResizeConfig::from_view(&input, out_width, out_height)
         .filter(filter)
         .build();
+    config
+        .validate()
+        .map_err(|msg| at!(ResizeError::Config(ConfigError(msg))))?;
+    pulse
+        .unwrap_or(&NoPulse)
+        .check()
+        .map_err(|r| at!(ResizeError::Stopped(r)))?;
     let mut resizer = Resizer::try_new(&config).map_err_at(ResizeError::Config)?;
-    resizer.resize(input)
+    resizer.resize(input, pulse)
 }
 
 /// Resize a [`PixelView`] to fit within `(max_width, max_height)` while
 /// preserving aspect ratio and never upscaling (`FitMode::Within`), returning
 /// a new [`PixelBuf`].
+///
+/// Pass `None` for `pulse` when cancellation and progress are not needed,
+/// `Some(&pulse)` for a [`Pulse`](crate::Pulse), or
+/// `Some(&StopOnly::borrowed(&stop))` for a bare [`Stop`](crate::Stop).
 ///
 /// Resizes in storage order and preserves `input.orientation()`,
 /// `input.origin()`, and `input.hdr_ref()`.
@@ -121,11 +250,13 @@ pub fn resize(
 /// Returns [`ResizeError::Config`] if `max_width` or `max_height` is zero, the
 /// resulting dimensions fail validation, or the view's
 /// [`PixelFormat`](crate::PixelFormat) is not natively supported.
+/// Returns [`ResizeError::Stopped`] if `pulse` cancels the operation.
 pub fn resize_to_fit(
     input: PixelView<'_>,
     max_width: u32,
     max_height: u32,
     filter: Filter,
+    pulse: Option<&dyn Pulse>,
 ) -> Result<PixelBuf, At<ResizeError>> {
     if max_width == 0 || max_height == 0 {
         return Err(at!(ResizeError::Config(ConfigError(
@@ -136,8 +267,15 @@ pub fn resize_to_fit(
         .filter(filter)
         .fit(crate::FitMode::Within, max_width, max_height)
         .build();
+    config
+        .validate()
+        .map_err(|msg| at!(ResizeError::Config(ConfigError(msg))))?;
+    pulse
+        .unwrap_or(&NoPulse)
+        .check()
+        .map_err(|r| at!(ResizeError::Stopped(r)))?;
     let mut resizer = Resizer::try_new(&config).map_err_at(ResizeError::Config)?;
-    resizer.resize(input)
+    resizer.resize(input, pulse)
 }
 
 // =============================================================================
@@ -165,7 +303,7 @@ pub fn resize_to_fit(
 ///     .build();
 ///
 /// let mut resizer = Resizer::try_new(&config)?;
-/// let dst = resizer.resize(src.as_view())?;
+/// let dst = resizer.resize(src.as_view(), None)?;
 /// assert_eq!(dst.size(), (10, 10));
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
@@ -282,6 +420,10 @@ impl<B: Background> Resizer<B> {
 
     /// Resize a [`PixelView`], allocating and returning a new [`PixelBuf`].
     ///
+    /// Pass `None` for `pulse` when cancellation and progress are not needed,
+    /// `Some(&pulse)` for a [`Pulse`](crate::Pulse), or
+    /// `Some(&StopOnly::borrowed(&stop))` for a bare [`Stop`](crate::Stop).
+    ///
     /// Works across all native sample types (`u8`, `u16`, `f32`) including
     /// cross-depth conversions (`u8 <-> u16 <-> f32`), strided and multi-band
     /// inputs, crop, canvas padding, compositing, masking, post-filters, and
@@ -292,7 +434,11 @@ impl<B: Background> Resizer<B> {
     /// - `HdrMetadata` is preserved when the `ColorSpace` is unchanged or output is linear.
     /// - `Orientation` is preserved when `self.orientation().is_identity()`, and reset to
     ///   [`Orientation::Identity`] when this resizer physically baked an orientation.
-    pub fn resize(&mut self, input: PixelView<'_>) -> Result<PixelBuf, At<ResizeError>> {
+    pub fn resize(
+        &mut self,
+        input: PixelView<'_>,
+        pulse: Option<&dyn Pulse>,
+    ) -> Result<PixelBuf, At<ResizeError>> {
         if input.size() != (self.config.in_width, self.config.in_height) {
             return Err(at!(ResizeError::ViewMismatch(
                 "input view dimensions do not match ResizeConfig"
@@ -303,6 +449,11 @@ impl<B: Background> Resizer<B> {
                 "input view PixelFormat does not match ResizeConfig.input"
             )));
         }
+        pulse
+            .unwrap_or(&NoPulse)
+            .check()
+            .map_err(|r| at!(ResizeError::Stopped(r)))?;
+
         let (out_w, out_h) = self.expected_output_dims();
         let out_fmt = self.config.output.clone();
         let mut out_buf = if out_fmt.color().alpha() == AlphaMode::Opaque
@@ -314,7 +465,7 @@ impl<B: Background> Resizer<B> {
         }
         .map_err_at(ResizeError::Buffer)?;
 
-        self.resize_into(input.reborrow(), out_buf.as_view_mut())?;
+        self.resize_into(input.reborrow(), out_buf.as_view_mut(), pulse)?;
 
         if self.config.output.color() == self.config.input.color() {
             if let Some(origin) = input.origin() {
@@ -340,13 +491,20 @@ impl<B: Background> Resizer<B> {
 
     /// Resize a [`PixelView`] into a caller-owned [`PixelViewMut`].
     ///
+    /// Pass `None` for `pulse` when cancellation and progress are not needed,
+    /// `Some(&pulse)` for a [`Pulse`](crate::Pulse), or
+    /// `Some(&StopOnly::borrowed(&stop))` for a bare [`Stop`](crate::Stop).
+    ///
     /// Preserves row padding in strided outputs and works with multi-band
     /// [`PixelBuf`] views. Works across all native sample types (`u8`, `u16`,
-    /// `f32`) including cross-depth conversions (`u8 <-> u16 <-> f32`).
+    /// `f32`) including cross-depth conversions (`u8 <-> u16 <-> f32`). On
+    /// error or cancellation, discard the partial result; the resizer can be
+    /// reused cleanly on subsequent calls.
     pub fn resize_into(
         &mut self,
         input: PixelView<'_>,
         mut output: PixelViewMut<'_>,
+        pulse: Option<&dyn Pulse>,
     ) -> Result<(), At<ResizeError>> {
         if input.size() != (self.config.in_width, self.config.in_height) {
             return Err(at!(ResizeError::ViewMismatch(
@@ -372,9 +530,35 @@ impl<B: Background> Resizer<B> {
 
         let in_sample = self.config.input_sample_type();
         let out_sample = self.config.output_sample_type();
+        let in_w = u64::from(self.config.in_width);
         let in_h = self.config.in_height;
+        let keeps_row_index = self.stream.orientation().keeps_row_index();
+        let total_orient_w = u64::from(self.config.total_output_width());
+        let orient_units = if keeps_row_index {
+            0
+        } else {
+            total_orient_w * u64::from(self.config.total_output_height())
+        };
+        let out_units = u64::from(expected_w) * u64::from(expected_h);
+        let sharpen_units = if self.config.post_sharpen > 0.0 && expected_w > 0 && expected_h > 0 {
+            8 * out_units
+        } else {
+            0
+        };
+        let blur_units = if self.config.post_blur_sigma > 0.0 && expected_w > 0 && expected_h > 0 {
+            8 * out_units
+        } else {
+            0
+        };
+        let total_units =
+            in_w * u64::from(in_h) + orient_units + out_units + sharpen_units + blur_units;
+
+        let mut work = WorkPulse::start(pulse, total_units)?;
 
         self.stream.reset();
+        if !keeps_row_index {
+            self.stream.set_defer_orient_capture(true);
+        }
         let mut out_y = 0u32;
 
         for y in 0..in_h {
@@ -405,17 +589,53 @@ impl<B: Background> Resizer<B> {
                     ))));
                 }
             }
-            self.drain_view_rows(out_sample, &mut output, &mut out_y, expected_h)?;
+            work.step(in_w)?;
+            if !keeps_row_index {
+                let captured = self
+                    .stream
+                    .eagerly_capture_orient_rows_with_stop(work.stop())
+                    .map_err(|r| at!(ResizeError::Stopped(r)))?;
+                if captured > 0 {
+                    work.step(u64::from(captured) * total_orient_w)?;
+                }
+            }
+            self.drain_view_rows(
+                out_sample,
+                &mut output,
+                &mut out_y,
+                expected_w,
+                expected_h,
+                &mut work,
+            )?;
         }
 
-        self.stream.finish();
-        self.drain_view_rows(out_sample, &mut output, &mut out_y, expected_h)?;
+        let (_, captured) = self
+            .stream
+            .finish_with_stop(work.stop())
+            .map_err(|r| at!(ResizeError::Stopped(r)))?;
+        if captured > 0 {
+            work.step(u64::from(captured) * total_orient_w)?;
+        }
+        self.drain_view_rows(
+            out_sample,
+            &mut output,
+            &mut out_y,
+            expected_w,
+            expected_h,
+            &mut work,
+        )?;
         debug_assert_eq!(out_y, expected_h);
 
         if self.config.post_sharpen > 0.0 || self.config.post_blur_sigma > 0.0 {
-            self.apply_post_filters_view(out_sample, &mut output, expected_w, expected_h)?;
+            self.apply_post_filters_view(
+                out_sample,
+                &mut output,
+                expected_w,
+                expected_h,
+                &mut work,
+            )?;
         }
-        Ok(())
+        work.finish()
     }
 
     fn drain_view_rows(
@@ -423,8 +643,11 @@ impl<B: Background> Resizer<B> {
         out_sample: SampleType,
         output: &mut PixelViewMut<'_>,
         out_y: &mut u32,
+        expected_w: u32,
         expected_h: u32,
+        work: &mut WorkPulse<'_>,
     ) -> Result<(), At<ResizeError>> {
+        let out_w = u64::from(expected_w);
         while *out_y < expected_h {
             let produced = match out_sample {
                 SampleType::U8 => self.stream.next_output_row_into(output.row_mut(*out_y)),
@@ -450,6 +673,7 @@ impl<B: Background> Resizer<B> {
                 break;
             }
             *out_y += 1;
+            work.step(out_w)?;
         }
         Ok(())
     }
@@ -460,6 +684,7 @@ impl<B: Background> Resizer<B> {
         output: &mut PixelViewMut<'_>,
         w: u32,
         h: u32,
+        work: &mut WorkPulse<'_>,
     ) -> Result<(), At<ResizeError>> {
         let channels = self.config.output.layout().channels();
         let row_elems = w as usize * channels;
@@ -471,7 +696,7 @@ impl<B: Background> Resizer<B> {
                     let start = y as usize * row_elems;
                     buf[start..start + row_elems].copy_from_slice(output.row(y));
                 }
-                self.apply_post_filters_u8(&mut buf, w, h, channels);
+                self.try_apply_post_filters_u8(&mut buf, w, h, channels, work)?;
                 for y in 0..h {
                     let start = y as usize * row_elems;
                     output
@@ -489,7 +714,7 @@ impl<B: Background> Resizer<B> {
                         .map_err_at(ResizeError::Buffer)?;
                     buf[start..start + row_elems].copy_from_slice(src);
                 }
-                self.apply_post_filters_u16(&mut buf, w, h, channels);
+                self.try_apply_post_filters_u16(&mut buf, w, h, channels, work)?;
                 for y in 0..h {
                     let start = y as usize * row_elems;
                     let dst = output
@@ -508,7 +733,7 @@ impl<B: Background> Resizer<B> {
                         .map_err_at(ResizeError::Buffer)?;
                     buf[start..start + row_elems].copy_from_slice(src);
                 }
-                self.apply_post_filters_f32(&mut buf, w, h, channels);
+                self.try_apply_post_filters_f32(&mut buf, w, h, channels, work)?;
                 for y in 0..h {
                     let start = y as usize * row_elems;
                     let dst = output
@@ -518,6 +743,93 @@ impl<B: Background> Resizer<B> {
                 }
             }
             _ => {}
+        }
+        Ok(())
+    }
+
+    fn try_apply_post_filters_u8(
+        &self,
+        output: &mut [u8],
+        w: u32,
+        h: u32,
+        channels: usize,
+        work: &mut WorkPulse<'_>,
+    ) -> Result<(), At<ResizeError>> {
+        if self.config.post_sharpen > 0.0 {
+            crate::blur::try_unsharp_mask_u8(
+                output,
+                w,
+                h,
+                channels,
+                self.config.post_sharpen,
+                self.config.post_sharpen * 0.5 + 0.5,
+                |px| work.step_raw(px * 4),
+            )
+            .map_err(|r| at!(ResizeError::Stopped(r)))?;
+        }
+        if self.config.post_blur_sigma > 0.0 {
+            crate::blur::try_blur_u8(output, w, h, channels, self.config.post_blur_sigma, |px| {
+                work.step_raw(px * 4)
+            })
+            .map_err(|r| at!(ResizeError::Stopped(r)))?;
+        }
+        Ok(())
+    }
+
+    fn try_apply_post_filters_u16(
+        &self,
+        output: &mut [u16],
+        w: u32,
+        h: u32,
+        channels: usize,
+        work: &mut WorkPulse<'_>,
+    ) -> Result<(), At<ResizeError>> {
+        if self.config.post_sharpen > 0.0 {
+            crate::blur::try_unsharp_mask_u16(
+                output,
+                w,
+                h,
+                channels,
+                self.config.post_sharpen,
+                self.config.post_sharpen * 0.5 + 0.5,
+                |px| work.step_raw(px * 4),
+            )
+            .map_err(|r| at!(ResizeError::Stopped(r)))?;
+        }
+        if self.config.post_blur_sigma > 0.0 {
+            crate::blur::try_blur_u16(output, w, h, channels, self.config.post_blur_sigma, |px| {
+                work.step_raw(px * 4)
+            })
+            .map_err(|r| at!(ResizeError::Stopped(r)))?;
+        }
+        Ok(())
+    }
+
+    fn try_apply_post_filters_f32(
+        &self,
+        output: &mut [f32],
+        w: u32,
+        h: u32,
+        channels: usize,
+        work: &mut WorkPulse<'_>,
+    ) -> Result<(), At<ResizeError>> {
+        if self.config.post_sharpen > 0.0 {
+            crate::blur::try_unsharp_mask_f32(
+                output,
+                w,
+                h,
+                channels,
+                self.config.post_sharpen,
+                self.config.post_sharpen * 0.5 + 0.5,
+                |px| work.step_raw(px * 4),
+            )
+            .map_err(|r| at!(ResizeError::Stopped(r)))?;
+        }
+        if self.config.post_blur_sigma > 0.0 {
+            crate::blur::try_blur_f32(output, w, h, channels, self.config.post_blur_sigma, |px| {
+                work.step_raw(px * 4)
+            })
+            .map_err(|r| at!(ResizeError::Stopped(r)))?;
         }
         Ok(())
     }
@@ -944,7 +1256,7 @@ mod tests {
         }
         let fmt = PixelFormat::RGBA8_SRGB;
         let view = PixelView::from_bytes(&raw, 20, 20, &fmt).unwrap();
-        let out_buf = resize(view, 10, 10, Filter::Lanczos).unwrap();
+        let out_buf = resize(view, 10, 10, Filter::Lanczos, None).unwrap();
         assert_eq!(out_buf.size(), (10, 10));
 
         let config = ResizeConfig::builder(20, 20, 10, 10)

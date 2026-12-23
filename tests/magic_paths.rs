@@ -151,7 +151,7 @@ fn run(
         }
         _ => PixelView::from_samples(&tight_f32, w as u32, h as u32, &input_fmt).unwrap(),
     };
-    let out_buf = resizer.resize(view).unwrap();
+    let out_buf = resizer.resize(view, None).unwrap();
     let full: Vec<f64> = match output_fmt.layout().sample() {
         SampleType::U8 => out_buf
             .as_contiguous_bytes()

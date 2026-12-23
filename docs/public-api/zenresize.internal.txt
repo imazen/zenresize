@@ -67,8 +67,8 @@ pub fn filter::InterpolationDetails::with_lobe_ratio(self, f32) -> Self
 pub fn filter::InterpolationDetails::with_sharpen_percent(self, f32) -> Self
 pub fn fit::FitMode::assert_fields_are_eq(&self)
 pub fn plane::PlaneResizer::new(filter::Filter, u32, u32, u32, u32) -> Self
-pub fn resize(zenpixels::pixel::view::PixelView<'_>, u32, u32, filter::Filter) -> core::result::Result<zenpixels::pixel::buf::PixelBuf, whereat::at::At<ResizeError>>
-pub fn resize_to_fit(zenpixels::pixel::view::PixelView<'_>, u32, u32, filter::Filter) -> core::result::Result<zenpixels::pixel::buf::PixelBuf, whereat::at::At<ResizeError>>
+pub fn resize(zenpixels::pixel::view::PixelView<'_>, u32, u32, filter::Filter, core::option::Option<&dyn how_far::pulse::Pulse>) -> core::result::Result<zenpixels::pixel::buf::PixelBuf, whereat::at::At<ResizeError>>
+pub fn resize_to_fit(zenpixels::pixel::view::PixelView<'_>, u32, u32, filter::Filter, core::option::Option<&dyn how_far::pulse::Pulse>) -> core::result::Result<zenpixels::pixel::buf::PixelBuf, whereat::at::At<ResizeError>>
 pub fn simd::__bench_kernels::f16_to_f32_row(&[u16], &mut [f32])
 pub fn simd::__bench_kernels::f32_to_f16_row(&[f32], &mut [u16])
 pub fn simd::__bench_kernels::f32_to_u8_row(&[f32], &mut [u8])
