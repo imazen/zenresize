@@ -70,6 +70,9 @@ jobs:
       - name: Test optional pixel conversion
         if: ${{ !matrix.strip-colorutils }}
         run: cargo test --features convert --test convert
+      - name: Test NoHalo and LoHalo
+        if: ${{ !matrix.strip-colorutils }}
+        run: cargo test --features nonseparable --test nonseparable
       - name: Check README examples
         if: matrix.os == 'ubuntu-latest'
         run: cargo test --features convert --doc
@@ -130,6 +133,12 @@ jobs:
 
       - name: Test optional pixel conversion on WASM
         run: cargo test --target wasm32-wasip1 --features convert --test convert
+        env:
+          RUSTFLAGS: "-C target-feature=+simd128,+relaxed-simd"
+          CARGO_TARGET_WASM32_WASIP1_RUNNER: wasmtime
+
+      - name: Test NoHalo and LoHalo on WASM
+        run: cargo test --target wasm32-wasip1 --features nonseparable --test nonseparable
         env:
           RUSTFLAGS: "-C target-feature=+simd128,+relaxed-simd"
           CARGO_TARGET_WASM32_WASIP1_RUNNER: wasmtime

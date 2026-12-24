@@ -13,59 +13,52 @@
 #   pub types (struct/enum/trait/alias)        17
 #   pub consts/statics                          2
 #   free functions                             33
-#   inherent methods                          134
+#   inherent methods                          128
 #   struct fields                              16
 #   enum variants                              66
 #   re-exports                                  8
-#   trait roster entries (type × trait)        51
-#   auto-trait-complete types                   9
+#   trait roster entries (type × trait)        70
+#   auto-trait-complete types                   7
+#   auto-trait exceptions                       2
 #
 # per-module pub lines:
-#   (root)                           53
-#   composite                         1
+#   (root)                           50
 #   fastmath                          8
-#   filter                           63
-#   fit                               1
+#   filter                           62
 #   plane                             1
 #   simd                             32
 #   transfer                         99
 #   weights                          24
 
-## items (281 lines)
+## items (275 lines)
 
 #[non_exhaustive] #[repr(u8)] pub enum Filter [also: filter]
 pub const weights::I16_PRECISION: i32
 pub const weights::WEIGHT_THRESHOLD: f64
 pub fn ConfigError::assert_fields_are_eq(&self)
-pub fn OrientOutput::assert_fields_are_eq(&self)
 pub fn ResizeConfigBuilder::filter(self, filter::Filter) -> Self
 pub fn ResizeConfigBuilder::sharpen(self, f32) -> Self
 pub fn ResizeConfigBuilder::sharpen_percent(self, f32) -> Self
 pub fn ResizeConfigBuilder::up_filter(self, filter::Filter) -> Self
 pub fn ResizeError::assert_fields_are_eq(&self)
 pub fn SourceRegion::assert_fields_are_eq(&self)
-pub fn StreamingError::assert_fields_are_eq(&self)
-pub fn WorkingFormat::assert_fields_are_eq(&self)
-pub fn composite::CompositeError::assert_fields_are_eq(&self)
 pub fn filter::Filter::all() -> &'static [filter::Filter]
-pub fn filter::Filter::assert_fields_are_eq(&self)
-pub fn filter::Filter::clone(&self) -> filter::Filter
-pub fn filter::Filter::cmp(&self, &filter::Filter) -> core::cmp::Ordering
-pub fn filter::Filter::default() -> filter::Filter
-pub fn filter::Filter::eq(&self, &filter::Filter) -> bool
+pub fn filter::Filter::clone(&self) -> Self
+pub fn filter::Filter::cmp(&self, &Self) -> core::cmp::Ordering
+pub fn filter::Filter::default() -> Self
+pub fn filter::Filter::eq(&self, &Self) -> bool
 pub fn filter::Filter::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub fn filter::Filter::hash<__H: core::hash::Hasher>(&self, &mut __H)
 pub fn filter::Filter::name(&self) -> &'static str
-pub fn filter::Filter::partial_cmp(&self, &filter::Filter) -> core::option::Option<core::cmp::Ordering>
+pub fn filter::Filter::partial_cmp(&self, &Self) -> core::option::Option<core::cmp::Ordering>
 pub fn filter::InterpolationDetails::calculate_percent_negative_weight(&self) -> f64
-pub fn filter::InterpolationDetails::clone(&self) -> filter::InterpolationDetails
+pub fn filter::InterpolationDetails::clone(&self) -> Self
 pub fn filter::InterpolationDetails::create(filter::Filter) -> Self
 pub fn filter::InterpolationDetails::default() -> Self
 pub fn filter::InterpolationDetails::filter(&self, f64) -> f64
 pub fn filter::InterpolationDetails::with_blur(self, f64) -> Self
 pub fn filter::InterpolationDetails::with_lobe_ratio(self, f32) -> Self
 pub fn filter::InterpolationDetails::with_sharpen_percent(self, f32) -> Self
-pub fn fit::FitMode::assert_fields_are_eq(&self)
 pub fn plane::PlaneResizer::new(filter::Filter, u32, u32, u32, u32) -> Self
 pub fn resize(zenpixels::pixel::view::PixelView<'_>, u32, u32, filter::Filter, core::option::Option<&dyn how_far::pulse::Pulse>) -> core::result::Result<zenpixels::pixel::buf::PixelBuf, whereat::at::At<ResizeError>>
 pub fn resize_to_fit(zenpixels::pixel::view::PixelView<'_>, u32, u32, filter::Filter, core::option::Option<&dyn how_far::pulse::Pulse>) -> core::result::Result<zenpixels::pixel::buf::PixelBuf, whereat::at::At<ResizeError>>
@@ -101,8 +94,8 @@ pub fn simd::__bench_kernels::unpremultiply_u8_row(&mut [u8])
 pub fn simd::filter_v_all_u8_i16(&[u8], &mut [u8], usize, usize, usize, &weights::I16WeightTable)
 pub fn simd::filter_v_all_u8_i16_tiled(&[u8], &mut [u8], usize, usize, usize, &weights::I16WeightTable, usize)
 pub fn transfer::Bt709::build_luts(&self) -> Self::Luts
-pub fn transfer::Bt709::clone(&self) -> transfer::Bt709
-pub fn transfer::Bt709::default() -> transfer::Bt709
+pub fn transfer::Bt709::clone(&self) -> Self
+pub fn transfer::Bt709::default() -> Self
 pub fn transfer::Bt709::f32_to_linear_inplace(&self, &mut [f32], usize, bool, bool)
 pub fn transfer::Bt709::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub fn transfer::Bt709::from_linear(&self, f32) -> f32
@@ -116,8 +109,8 @@ pub fn transfer::Bt709::u16_to_linear_f32(&self, &[u16], &mut [f32], &(), usize,
 pub fn transfer::Bt709::u8_to_linear_f32(&self, &[u8], &mut [f32], &(), usize, bool, bool)
 pub fn transfer::Bt709::u8_to_linear_i12(&self, &[u8], &mut [i16], &())
 pub fn transfer::Hlg::build_luts(&self) -> Self::Luts
-pub fn transfer::Hlg::clone(&self) -> transfer::Hlg
-pub fn transfer::Hlg::default() -> transfer::Hlg
+pub fn transfer::Hlg::clone(&self) -> Self
+pub fn transfer::Hlg::default() -> Self
 pub fn transfer::Hlg::f32_to_linear_inplace(&self, &mut [f32], usize, bool, bool)
 pub fn transfer::Hlg::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub fn transfer::Hlg::from_linear(&self, f32) -> f32
@@ -131,8 +124,8 @@ pub fn transfer::Hlg::u16_to_linear_f32(&self, &[u16], &mut [f32], &(), usize, b
 pub fn transfer::Hlg::u8_to_linear_f32(&self, &[u8], &mut [f32], &(), usize, bool, bool)
 pub fn transfer::Hlg::u8_to_linear_i12(&self, &[u8], &mut [i16], &())
 pub fn transfer::NoTransfer::build_luts(&self) -> Self::Luts
-pub fn transfer::NoTransfer::clone(&self) -> transfer::NoTransfer
-pub fn transfer::NoTransfer::default() -> transfer::NoTransfer
+pub fn transfer::NoTransfer::clone(&self) -> Self
+pub fn transfer::NoTransfer::default() -> Self
 pub fn transfer::NoTransfer::f32_to_linear_inplace(&self, &mut [f32], usize, bool, bool)
 pub fn transfer::NoTransfer::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub fn transfer::NoTransfer::from_linear(&self, f32) -> f32
@@ -146,8 +139,8 @@ pub fn transfer::NoTransfer::u16_to_linear_f32(&self, &[u16], &mut [f32], &(), u
 pub fn transfer::NoTransfer::u8_to_linear_f32(&self, &[u8], &mut [f32], &(), usize, bool, bool)
 pub fn transfer::NoTransfer::u8_to_linear_i12(&self, &[u8], &mut [i16], &())
 pub fn transfer::Pq::build_luts(&self) -> Self::Luts
-pub fn transfer::Pq::clone(&self) -> transfer::Pq
-pub fn transfer::Pq::default() -> transfer::Pq
+pub fn transfer::Pq::clone(&self) -> Self
+pub fn transfer::Pq::default() -> Self
 pub fn transfer::Pq::f32_to_linear_inplace(&self, &mut [f32], usize, bool, bool)
 pub fn transfer::Pq::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub fn transfer::Pq::from_linear(&self, f32) -> f32
@@ -161,8 +154,8 @@ pub fn transfer::Pq::u16_to_linear_f32(&self, &[u16], &mut [f32], &(), usize, bo
 pub fn transfer::Pq::u8_to_linear_f32(&self, &[u8], &mut [f32], &(), usize, bool, bool)
 pub fn transfer::Pq::u8_to_linear_i12(&self, &[u8], &mut [i16], &())
 pub fn transfer::Srgb::build_luts(&self) -> Self::Luts
-pub fn transfer::Srgb::clone(&self) -> transfer::Srgb
-pub fn transfer::Srgb::default() -> transfer::Srgb
+pub fn transfer::Srgb::clone(&self) -> Self
+pub fn transfer::Srgb::default() -> Self
 pub fn transfer::Srgb::f32_to_linear_inplace(&self, &mut [f32], usize, bool, bool)
 pub fn transfer::Srgb::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub fn transfer::Srgb::from_linear(&self, f32) -> f32
@@ -187,14 +180,14 @@ pub fn transfer::TransferCurve::to_linear(&self, f32) -> f32
 pub fn transfer::TransferCurve::u16_to_linear_f32(&self, &[u16], &mut [f32], &Self::Luts, usize, bool, bool)
 pub fn transfer::TransferCurve::u8_to_linear_f32(&self, &[u8], &mut [f32], &Self::Luts, usize, bool, bool)
 pub fn transfer::TransferCurve::u8_to_linear_i12(&self, &[u8], &mut [i16], &Self::Luts)
-pub fn weights::F32WeightTable::clone(&self) -> weights::F32WeightTable
+pub fn weights::F32WeightTable::clone(&self) -> Self
 pub fn weights::F32WeightTable::is_empty(&self) -> bool
 pub fn weights::F32WeightTable::len(&self) -> usize
 pub fn weights::F32WeightTable::new(u32, u32, &filter::InterpolationDetails) -> Self
 pub fn weights::F32WeightTable::tap_count(&self, usize) -> usize
 pub fn weights::F32WeightTable::weights(&self, usize) -> &[f32]
 pub fn weights::F32WeightTable::weights_padded(&self, usize) -> &[f32]
-pub fn weights::I16WeightTable::clone(&self) -> weights::I16WeightTable
+pub fn weights::I16WeightTable::clone(&self) -> Self
 pub fn weights::I16WeightTable::expanded_4ch_all(&self) -> &[i16]
 pub fn weights::I16WeightTable::is_empty(&self) -> bool
 pub fn weights::I16WeightTable::len(&self) -> usize
@@ -315,25 +308,28 @@ pub weights::F32WeightTable::max_taps: usize
 pub weights::I16WeightTable::left: alloc::vec::Vec<i32>
 pub weights::I16WeightTable::max_taps: usize
 
-## trait impls (16 types)
+## trait impls (17 types)
 
 ConfigError: TrivialClone
 ConvertResizeLimits: TrivialClone
+NonSeparableFilter: TrivialClone
 OrientOutput: TrivialClone
 WorkingFormat: TrivialClone
 composite::NoBackground: TrivialClone
 composite::SliceBackground<'a>: TrivialClone
-filter::Filter: Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd, TrivialClone
-filter::InterpolationDetails: Clone, Default
+filter::Filter: Clone, Copy, Debug, Default, Eq, Forget, Hash, Move, Ord, PartialEq, PartialOrd, TrivialClone
+filter::InterpolationDetails: Clone, Default, Forget, Move
 fit::FitMode: TrivialClone
-transfer::Bt709: Clone, Copy, Debug, Default, TrivialClone, transfer::TransferCurve
-transfer::Hlg: Clone, Copy, Debug, Default, TrivialClone, transfer::TransferCurve
-transfer::NoTransfer: Clone, Copy, Debug, Default, TrivialClone, transfer::TransferCurve
-transfer::Pq: Clone, Copy, Debug, Default, TrivialClone, transfer::TransferCurve
-transfer::Srgb: Clone, Copy, Debug, Default, TrivialClone, transfer::TransferCurve
-weights::F32WeightTable: Clone
-weights::I16WeightTable: Clone
+transfer::Bt709: Clone, Copy, Debug, Default, Forget, Move, TrivialClone, transfer::TransferCurve
+transfer::Hlg: Clone, Copy, Debug, Default, Forget, Move, TrivialClone, transfer::TransferCurve
+transfer::NoTransfer: Clone, Copy, Debug, Default, Forget, Move, TrivialClone, transfer::TransferCurve
+transfer::Pq: Clone, Copy, Debug, Default, Forget, Move, TrivialClone, transfer::TransferCurve
+transfer::Srgb: Clone, Copy, Debug, Default, Forget, Move, TrivialClone, transfer::TransferCurve
+weights::F32WeightTable: Clone, Forget, Move
+weights::I16WeightTable: Clone, Forget, Move
 
 ## auto traits
 
-9 types implement all of: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+7 types implement all of: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+weights::F32WeightTable: !Freeze !Send !Sync !Unpin !UnwindSafe
+weights::I16WeightTable: !Freeze !Send !Sync !Unpin !UnwindSafe

@@ -21,6 +21,7 @@ avx512 = ["archmage/avx512", "magetypes/avx512", "zenpixels-convert?/avx512", "z
 bench-simd-competitors = ["pic-scale/sse", "pic-scale/avx", "pic-scale/rdm"]
 pretty-safe = []
 convert = ["dep:zenpixels-convert", "dep:bytemuck"]
+nonseparable = ["convert"]
 
 [lints.rust]
 unexpected_cfgs = { level = "allow", check-cfg = ['cfg(feature, values("avx512", "bench-simd-competitors", "pretty-safe"))'] }

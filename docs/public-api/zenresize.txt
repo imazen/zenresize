@@ -6,7 +6,7 @@
 # impls omitted; re-export duplicates annotated `[also: path]`.
 # DO NOT EDIT BY HAND — commit regenerated changes with the code.
 #
-# files: zenresize.txt 291 lines (supported surface) | zenresize.features.txt 19 added (features: avx512,bench-simd-competitors,convert,pretty-safe,std) | zenresize.internal.txt 298 lines (401 hidden + 0 excluded-feature)
+# files: zenresize.txt 302 lines (supported surface) | zenresize.features.txt 30 added (features: avx512,bench-simd-competitors,convert,nonseparable,pretty-safe,std) | zenresize.internal.txt 295 lines (414 hidden + 0 excluded-feature)
 
 ## summary
 #
@@ -18,9 +18,9 @@
 #   struct fields                              27
 #   enum variants                              33
 #   re-exports                                 38
-#   trait roster entries (type × trait)        73
-#   auto-trait-complete types                  17
-#   auto-trait exceptions                       2
+#   trait roster entries (type × trait)       111
+#   auto-trait-complete types                  10
+#   auto-trait exceptions                       9
 #
 # per-module pub lines:
 #   (root)                          231
@@ -302,28 +302,39 @@ pub fn resize(zenpixels::pixel::view::PixelView<'_>, u32, u32, crate::filter::Fi
 pub fn resize_to_fit(zenpixels::pixel::view::PixelView<'_>, u32, u32, crate::filter::Filter, core::option::Option<&dyn how_far::pulse::Pulse>) -> core::result::Result<zenpixels::pixel::buf::PixelBuf, whereat::at::At<ResizeError>>
 pub fn unpremultiply_f32_row(&mut [f32]) [also: composite]
 
-## trait impls (17 types)
+## trait impls (21 types)
 
-ConfigError: Clone, Copy, Debug, Display, Eq, Error, PartialEq
-LobeRatio: Clone, Debug, Default, PartialEq
-OrientOutput: Clone, Copy, Debug, Default, Eq, From<zenpixels::orientation::Orientation>, PartialEq
-Padding: Clone, Debug, Default, PartialEq
-ResizeConfig: Clone, Debug
-ResizeError: Clone, Debug, Display, Eq, Error, From<ConfigError>, From<StreamingError>, From<composite::CompositeError>, From<enough::reason::StopReason>, From<zenpixels::pixel_ops::BufferError>, PartialEq, enough::reason::AsStopReason
-SourceRegion: Clone, Debug, Eq, PartialEq
-StreamingError: Clone, Debug, Display, Eq, Error, PartialEq
-WorkingFormat: Clone, Copy, Debug, Eq, PartialEq
-composite::CompositeError: Clone, Debug, Display, Eq, Error, PartialEq
-composite::NoBackground: Clone, Copy, composite::Background
+ConfigError: Clone, Copy, Debug, Display, Eq, Error, Forget, Move, PartialEq
+LobeRatio: Clone, Debug, Default, Forget, Move, PartialEq
+OrientOutput: Clone, Copy, Debug, Default, Eq, Forget, From<zenpixels::orientation::Orientation>, Move, PartialEq
+Padding: Clone, Debug, Default, Forget, Move, PartialEq
+ResizeConfig: Clone, Debug, Forget, Move
+ResizeConfigBuilder: Forget, Move
+ResizeError: Clone, Debug, Display, Eq, Error, Forget, From<ConfigError>, From<StreamingError>, From<composite::CompositeError>, From<enough::reason::StopReason>, From<zenpixels::pixel_ops::BufferError>, Move, PartialEq, enough::reason::AsStopReason
+Resizer<B>: Forget, Move
+SourceRegion: Clone, Debug, Eq, Forget, Move, PartialEq
+StreamingError: Clone, Debug, Display, Eq, Error, Forget, Move, PartialEq
+StreamingResize<B>: Forget, Move
+WorkingFormat: Clone, Copy, Debug, Eq, Forget, Move, PartialEq
+composite::CompositeError: Clone, Debug, Display, Eq, Error, Forget, Move, PartialEq
+composite::NoBackground: Clone, Copy, Forget, Move, composite::Background
 composite::SliceBackground<'_>: composite::Background
-composite::SliceBackground<'a>: Clone, Copy
-composite::SolidBackground: Clone, composite::Background
-composite::StreamedBackground: composite::Background
-fit::FitMode: Clone, Copy, Debug, Default, Eq, PartialEq
+composite::SliceBackground<'a>: Clone, Copy, Forget, Move
+composite::SolidBackground: Clone, Forget, Move, composite::Background
+composite::StreamedBackground: Forget, Move, composite::Background
+fit::FitMode: Clone, Copy, Debug, Default, Eq, Forget, Move, PartialEq
+plane::PlaneResizer: Forget, Move
 zenpixels::orientation::Orientation: From<OrientOutput>
 
 ## auto traits
 
-17 types implement all of: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+10 types implement all of: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+ConfigError: !Freeze !Send !Unpin !UnwindSafe
+ResizeConfig: !Freeze !RefUnwindSafe !Send !Sync !Unpin !UnwindSafe
+ResizeConfigBuilder: !Freeze !RefUnwindSafe !Send !Sync !Unpin !UnwindSafe
+ResizeError: !Freeze !Send !Unpin !UnwindSafe
 Resizer<B>: !Freeze !RefUnwindSafe !Send !Sync !Unpin !UnwindSafe
 StreamingResize<B>: !Freeze !RefUnwindSafe !Send !Sync !Unpin !UnwindSafe
+composite::SliceBackground<'a>: !Freeze !Send !Unpin !UnwindSafe
+composite::StreamedBackground: !Freeze !Send !Sync !Unpin !UnwindSafe
+plane::PlaneResizer: !Freeze !Send !Sync !Unpin !UnwindSafe

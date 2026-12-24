@@ -20,9 +20,9 @@ const CONVERT_PIXELS: usize = 1024;
 /// Limits checked before allocating conversion or resampling buffers.
 #[derive(Clone, Copy, Debug)]
 pub struct ConvertResizeLimits {
-    max_pixels: u64,
-    max_working_bytes: u64,
-    max_tap_samples: u64,
+    pub(crate) max_pixels: u64,
+    pub(crate) max_working_bytes: u64,
+    pub(crate) max_tap_samples: u64,
 }
 
 impl ConvertResizeLimits {
@@ -160,15 +160,7 @@ impl ConvertedResize {
             true
         });
         if !native {
-            let mut working = PixelFormat::RGBAF32_LINEAR;
-            if let Some(primaries) = config.output.primaries() {
-                working = working
-                    .with_primaries(primaries)
-                    .map_err(|why| at!(ConvertResizeError::Config).at_data(|| why))?;
-            }
-            working = working
-                .with_alpha(AlphaMode::Premultiplied)
-                .map_err(|why| at!(ConvertResizeError::Config).at_data(|| why))?;
+            let working = working_format(&config.output, true)?;
             working_config.input = working.clone();
             working_config.output = working;
             working_config.linear = true;
@@ -392,19 +384,39 @@ impl ConvertedResize {
     }
 }
 
-fn conversion_policy() -> ConvertPolicy {
+pub(crate) fn working_format(
+    output: &PixelFormat,
+    linear: bool,
+) -> Result<PixelFormat, At<ConvertResizeError>> {
+    let mut working = PixelFormat::RGBAF32_LINEAR;
+    if let Some(primaries) = output.primaries() {
+        working = working
+            .with_primaries(primaries)
+            .map_err(|why| at!(ConvertResizeError::Config).at_data(|| why))?;
+    }
+    if !linear {
+        working = working
+            .with_transfer(Transfer::Srgb)
+            .map_err(|why| at!(ConvertResizeError::Config).at_data(|| why))?;
+    }
+    working
+        .with_alpha(AlphaMode::Premultiplied)
+        .map_err(|why| at!(ConvertResizeError::Config).at_data(|| why))
+}
+
+pub(crate) fn conversion_policy() -> ConvertPolicy {
     ConvertPolicy::working_linear()
         .with_icc_substitution(false)
         .with_hlg_rendering(HlgRendering::REFERENCE_1000_NIT)
         .with_alpha(AlphaPolicy::CompositeOnto(zenpixels::Color::BLACK))
 }
 
-fn check_stop(stop: &dyn Stop) -> Result<(), At<ConvertResizeError>> {
+pub(crate) fn check_stop(stop: &dyn Stop) -> Result<(), At<ConvertResizeError>> {
     stop.check()
         .map_err(|why| at!(ConvertResizeError::Stopped(why)))
 }
 
-fn convert_strips(
+pub(crate) fn convert_strips(
     plan: &RowPlan,
     input: &[u8],
     output: &mut [u8],

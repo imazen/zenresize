@@ -84,6 +84,15 @@ assert_eq!(dst.size(), (960, 540));
 
 Compatible 1-, 2-, 3-, and 4-channel `u8`/`u16` and linear `f16`/`f32` layouts stay on the native streaming kernels (with output-only channel swizzling when red/blue order differs). Cross-gamut and other format conversions run through premultiplied linear RGBA `f32` in bounded strips of at most 1,024 pixels. Use `plan.resize_into(src.as_view(), dst.as_view_mut(), Some(&pulse))?` to write directly into a caller-owned strided or multi-band view, and `plan.estimated_working_bytes()` for per-request admission.
 
+
+## Optional NoHalo and LoHalo resampling
+
+Enable `nonseparable` and construct `NonSeparableResize` with a `ResizeConfig`, `NonSeparableFilter::NoHalo` or `NonSeparableFilter::LoHalo`, and `ConvertResizeLimits`. The same zenpixels view conversion supports 8-bit and 16-bit integer samples, binary16, and f32. The plan filters in premultiplied linear light by default. Use `.srgb()` to select an sRGB working transfer.
+
+The source is read through its caller-owned view. The sampler caches only the rows that can enter the current 2D footprint, and LoHalo caches a second set of sigmoidized rows. Peak working storage depends on input width and vertical footprint rather than the output image area. The plan estimates bytes and bounds work before allocation. It polls cancellation during conversion, output sampling, and large elliptical footprints.
+
+The edge policy is clamp. The API uses the selected 2D filter's footprint and accepts no separable kernel overrides, crop, padding, or post-processing. The pyramid-free elliptical footprint can differ from GEGL on large reductions. Checked reference cases use [GEGL scale-size](https://www.gegl.org/operations/gegl-scale-size.html).
+
 ## Errors
 
 All carrier APIs are fallible and return `whereat::At<E>` (re-exported as `zenresize::At`) carrying the source location for structured server logs:
