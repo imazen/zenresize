@@ -49,7 +49,7 @@ fn resize_premul(
         .build();
     let view = PixelView::from_bytes(input, in_w, in_h, &config.input).unwrap();
     Resizer::new(&config)
-        .resize(view)
+        .resize(view, None)
         .unwrap()
         .into_vec::<f32>()
         .unwrap()

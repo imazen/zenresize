@@ -11,19 +11,19 @@ use zenresize::{
 fn resize_u8_view(config: &ResizeConfig, input: &[u8]) -> zenresize::PixelBuf {
     let view =
         PixelView::from_bytes(input, config.in_width, config.in_height, &config.input).unwrap();
-    Resizer::new(config).resize(view).unwrap()
+    Resizer::new(config).resize(view, None).unwrap()
 }
 
 fn resize_u16_view(config: &ResizeConfig, input: &[u16]) -> zenresize::PixelBuf {
     let view =
         PixelView::from_samples(input, config.in_width, config.in_height, &config.input).unwrap();
-    Resizer::new(config).resize(view).unwrap()
+    Resizer::new(config).resize(view, None).unwrap()
 }
 
 fn resize_f32_view(config: &ResizeConfig, input: &[f32]) -> zenresize::PixelBuf {
     let view =
         PixelView::from_samples(input, config.in_width, config.in_height, &config.input).unwrap();
-    Resizer::new(config).resize(view).unwrap()
+    Resizer::new(config).resize(view, None).unwrap()
 }
 
 const IN_W: u32 = 40;
@@ -330,7 +330,7 @@ fn roundtrip_u8_f32_u8() {
         .linear()
         .build();
     let roundtrip_output = Resizer::new(&to_u8_config)
-        .resize(f32_output.as_view())
+        .resize(f32_output.as_view(), None)
         .unwrap()
         .into_vec::<u8>()
         .unwrap();
@@ -379,7 +379,7 @@ fn roundtrip_u8_u16_u8() {
         .linear()
         .build();
     let roundtrip_output = Resizer::new(&to_u8_config)
-        .resize(u16_output.as_view())
+        .resize(u16_output.as_view(), None)
         .unwrap()
         .into_vec::<u8>()
         .unwrap();
@@ -679,17 +679,17 @@ fn all_9_pairs_smoke_test() {
             SampleType::U8 => {
                 let input = make_u8_image(128, 128, 128, 255);
                 let view = PixelView::from_bytes(&input, IN_W, IN_H, in_fmt).unwrap();
-                resizer.resize(view).unwrap()
+                resizer.resize(view, None).unwrap()
             }
             SampleType::F32 => {
                 let input = make_f32_image(0.5, 0.5, 0.5, 1.0);
                 let view = PixelView::from_samples(&input, IN_W, IN_H, in_fmt).unwrap();
-                resizer.resize(view).unwrap()
+                resizer.resize(view, None).unwrap()
             }
             SampleType::U16 => {
                 let input = make_u16_image(32768, 32768, 32768, 65535);
                 let view = PixelView::from_samples(&input, IN_W, IN_H, in_fmt).unwrap();
-                resizer.resize(view).unwrap()
+                resizer.resize(view, None).unwrap()
             }
             _ => unreachable!(),
         };
@@ -805,7 +805,7 @@ fn into_matches_alloc_u8_to_f32() {
     let mut into_output = vec![0.0f32; alloc_output.len()];
     let src = PixelView::from_bytes(&input, IN_W, IN_H, &config.input).unwrap();
     let dst = PixelViewMut::from_samples(&mut into_output, OUT_W, OUT_H, &config.output).unwrap();
-    Resizer::new(&config).resize_into(src, dst).unwrap();
+    Resizer::new(&config).resize_into(src, dst, None).unwrap();
 
     assert_eq!(alloc_output, into_output);
 }
@@ -824,7 +824,7 @@ fn into_matches_alloc_f32_to_u8() {
     let mut into_output = vec![0u8; alloc_output.len()];
     let src = PixelView::from_samples(&input, IN_W, IN_H, &config.input).unwrap();
     let dst = PixelViewMut::from_bytes(&mut into_output, OUT_W, OUT_H, &config.output).unwrap();
-    Resizer::new(&config).resize_into(src, dst).unwrap();
+    Resizer::new(&config).resize_into(src, dst, None).unwrap();
 
     assert_eq!(alloc_output, into_output);
 }

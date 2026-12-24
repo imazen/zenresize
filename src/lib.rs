@@ -19,14 +19,14 @@
 //! let src = PixelBuf::new(4, 4, PixelFormat::RGBA8_SRGB)?;
 //!
 //! // One-shot resize:
-//! let dst = zenresize::resize(src.as_view(), 2, 2, Filter::Lanczos)?;
+//! let dst = zenresize::resize(src.as_view(), 2, 2, Filter::Lanczos, None)?;
 //! assert_eq!(dst.size(), (2, 2));
 //!
 //! // Reusable resizer (amortizes weight tables across images):
 //! let config = ResizeConfig::from_view(&src.as_view(), 2, 2)
 //!     .filter(Filter::Lanczos)
 //!     .build();
-//! let dst2 = Resizer::try_new(&config)?.resize(src.as_view())?;
+//! let dst2 = Resizer::try_new(&config)?.resize(src.as_view(), None)?;
 //! assert_eq!(dst2.size(), (2, 2));
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
@@ -95,6 +95,9 @@ pub use zenblend::mask::{
 // zennode node definitions
 // #[cfg(feature = "zennode")]
 // pub mod zennode_defs;
+
+// Re-export how-far cancellation & progress types for downstream consumers
+pub use how_far::{AsStopReason, NoPulse, Pulse, Stop, StopOnly, StopReason, Unstoppable};
 
 // Re-export whereat types for downstream consumers
 pub use whereat::{At, ResultAtExt};

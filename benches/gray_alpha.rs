@@ -1,4 +1,3 @@
-use how_far::Unstoppable;
 use zenbench::prelude::*;
 use zenpixels::{PixelFormat, PixelView, PixelViewMut, SampleLayout, SampleType, Transfer};
 use zenresize::{ConvertResizeLimits, ConvertedResize, Filter, ResizeConfig};
@@ -72,7 +71,7 @@ fn bench_gray_alpha(suite: &mut Suite) {
                             &config.output,
                         )
                         .unwrap();
-                        resizer.resize_into(source, dest, &Unstoppable).unwrap();
+                        resizer.resize_into(source, dest, None).unwrap();
                         std::hint::black_box(&output);
                     });
                 });

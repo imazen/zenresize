@@ -1,5 +1,4 @@
 use archmage::testing::{CompileTimePolicy, for_each_token_permutation};
-use how_far::Unstoppable;
 use zenpixels::{PixelFormat, PixelView, PixelViewMut, SampleLayout, Transfer};
 use zenresize::{ConvertResizeLimits, ConvertedResize, Filter, ResizeConfig};
 
@@ -92,7 +91,7 @@ fn typed_gray_alpha_keeps_exact_bytes_on_every_tier() {
                 let dst =
                     PixelViewMut::new(&mut output, ow, oh, out_stride, &output_format).unwrap();
                 let mut resizer = ConvertedResize::try_new(&config, LIMITS).unwrap();
-                resizer.resize_into(src, dst, &Unstoppable).unwrap();
+                resizer.resize_into(src, dst, None).unwrap();
                 for row in output.chunks_exact(out_stride) {
                     assert!(row[ow as usize * out_bpp..].iter().all(|&b| b == 0xa7));
                 }

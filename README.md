@@ -34,7 +34,7 @@ use zenresize::{Filter, PixelBuf, PixelFormat, ResizeConfig, Resizer};
 let src = PixelBuf::new(1024, 768, PixelFormat::RGBA8_SRGB)?;
 
 // One-shot aspect-preserving resize (FitMode::Within — never upscales):
-let thumb: PixelBuf = zenresize::resize_to_fit(src.as_view(), 512, 512, Filter::Lanczos)?;
+let thumb: PixelBuf = zenresize::resize_to_fit(src.as_view(), 512, 512, Filter::Lanczos, None)?;
 assert_eq!(thumb.size(), (512, 384));
 
 // Reusable resizer (amortizes weight tables across images, supports crop/pad/orient/composite):
@@ -42,23 +42,39 @@ let config = ResizeConfig::from_view(&src.as_view(), 512, 384)
     .filter(Filter::Lanczos)
     .build();
 let mut resizer = Resizer::try_new(&config)?;
-let dst: PixelBuf = resizer.resize(src.as_view())?;
+let dst: PixelBuf = resizer.resize(src.as_view(), None)?;
 assert_eq!(dst.size(), (512, 384));
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+## Cooperative cancellation and progress
+
+All carrier entry points (`resize`, `resize_to_fit`, `Resizer::resize`, `Resizer::resize_into`, and `ConvertedResize::resize[_into]`) accept `pulse: Option<&dyn Pulse>` (`how-far` is re-exported at the crate root as `Pulse`, `NoPulse`, `Stop`, `StopOnly`, `StopReason`, `Unstoppable`, `AsStopReason`):
+
+- Pass **`None`** when cancellation and progress are not needed (zero extra imports, zero runtime overhead).
+- Pass **`Some(&pulse)`** for a [`how-far`](https://crates.io/crates/how-far) `Pulse` (`Stages`, `how-far-along`, `zencodec`, `zenfilters`) to get cooperative `<= 20 ms` cancellation and exact progress reporting.
+- Pass **`Some(&StopOnly::borrowed(&stop))`** to adapt a bare `enough::Stop` / `almost_enough::Stopper` token.
+
+```rust
+use zenresize::{Filter, PixelBuf, PixelFormat, StopOnly, Unstoppable};
+
+let src = PixelBuf::new(512, 512, PixelFormat::RGBA8_SRGB)?;
+let stop = StopOnly::borrowed(&Unstoppable);
+let dst = zenresize::resize(src.as_view(), 256, 256, Filter::Lanczos, Some(&stop))?;
+assert_eq!(dst.size(), (256, 256));
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
 ## Optional pixel conversion (`convert` feature)
 
-Enable `convert` to resize between arbitrary `zenpixels` formats — including `f16` (`RGBAF16_LINEAR`, `GRAYAF16_LINEAR`), narrow-range video, channel swizzles (`BGRA8 -> RGBA16`), and cross-gamut routes (`DisplayP3 -> sRGB`) — with pre-allocation memory/pixel/tap budgets and cooperative `how-far` cancellation:
+Enable `convert` to resize between arbitrary `zenpixels` formats — including `f16` (`RGBAF16_LINEAR`, `GRAYAF16_LINEAR`), narrow-range video, channel swizzles (`BGRA8 -> RGBA16`), and cross-gamut routes (`DisplayP3 -> sRGB`) — with pre-allocation memory/pixel/tap budgets and the same `Option<&dyn Pulse>` cancellation/progress contract:
 
 ```toml
 [dependencies]
 zenresize = { version = "0.5", features = ["convert"] }
-how-far = "0.1"
 ```
 
 ```rust
-use how_far::Unstoppable;
 use zenresize::{
     ConvertResizeLimits, ConvertedResize, Filter, PixelBuf, PixelFormat, ResizeConfig,
 };
@@ -71,18 +87,18 @@ let config = ResizeConfig::from_view(&src.as_view(), 960, 540)
 
 let limits = ConvertResizeLimits::new(120_000_000, 64 << 20, 1_000_000_000);
 let mut plan = ConvertedResize::try_new(&config, limits)?;
-let dst: PixelBuf = plan.resize(src.as_view(), &Unstoppable)?;
+let dst: PixelBuf = plan.resize(src.as_view(), None)?;
 assert_eq!(dst.size(), (960, 540));
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-Compatible 1-, 2-, 3-, and 4-channel `u8`/`u16` and linear `f16`/`f32` layouts stay on the native streaming kernels (with output-only channel swizzling when red/blue order differs). Cross-gamut and other format conversions run through premultiplied linear RGBA `f32` in bounded strips of at most 1,024 pixels. Use `plan.resize_into(src.as_view(), dst.as_view_mut(), &stop)?` to write directly into a caller-owned strided or multi-band view, and `plan.estimated_working_bytes()` for per-request admission.
+Compatible 1-, 2-, 3-, and 4-channel `u8`/`u16` and linear `f16`/`f32` layouts stay on the native streaming kernels (with output-only channel swizzling when red/blue order differs). Cross-gamut and other format conversions run through premultiplied linear RGBA `f32` in bounded strips of at most 1,024 pixels. Use `plan.resize_into(src.as_view(), dst.as_view_mut(), Some(&pulse))?` to write directly into a caller-owned strided or multi-band view, and `plan.estimated_working_bytes()` for per-request admission.
 
 ## Errors
 
 All carrier APIs are fallible and return `whereat::At<E>` (re-exported as `zenresize::At`) carrying the source location for structured server logs:
 
-- `zenresize::resize`, `zenresize::resize_to_fit`, `Resizer::resize`, and `Resizer::resize_into` return `Result<_, At<ResizeError>>` (`Config`, `ViewMismatch`, `Buffer`, `Composite`, `Stream`).
+- `zenresize::resize`, `zenresize::resize_to_fit`, `Resizer::resize`, and `Resizer::resize_into` return `Result<_, At<ResizeError>>` (`Config`, `ViewMismatch`, `Buffer`, `Composite`, `Stream`, `Stopped`).
 - `Resizer::try_new`, `StreamingResize::try_new`, and `StreamingResize::try_with_batch_hint` return `Result<Self, At<ConfigError>>`.
 - `StreamingResize::push_row*` returns `Result<(), At<StreamingError>>` (`InputTooShort`, `RingBufferOverflow`, `AlreadyFinished`).
 - `with_background` returns `Result<Self, At<CompositeError>>` (`PremultipliedInput`).
@@ -443,7 +459,7 @@ The Magic Kernel Sharp formula is independently derived from the [published math
 | Feature | Default | Description |
 |---------|---------|-------------|
 | `std` | yes | Enables the std library. Disable for `no_std` + `alloc`. |
-| `convert` | no | Enables `ConvertedResize`, `ConvertResizeLimits`, and `ConvertResizeError` for bounded-strip `zenpixels` view conversion (including `f16` and cross-gamut routes) with cooperative `how-far` cancellation. |
+| `convert` | no | Enables `ConvertedResize`, `ConvertResizeLimits`, and `ConvertResizeError` for bounded-strip `zenpixels` view conversion (including `f16` and cross-gamut routes) with pre-allocation budgets. |
 | `avx512` | no | Native AVX-512 V-filter and RGB8 downscale kernels (x86-64 only). |
 | `pretty-safe` | no | Replaces bounds-checked indexing with `get_unchecked` in SIMD kernels where bounds are proven by prior guards. ~17% fewer instructions on x86-64. Introduces `unsafe`; the default build forbids unsafe code. |
 | `bench-simd-competitors` | no | Enables SIMD on pic-scale for the benchmark comparison (off by default, so pic-scale runs scalar-only). |

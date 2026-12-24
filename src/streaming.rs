@@ -575,6 +575,9 @@ pub struct StreamingResize<B: Background = NoBackground> {
     orient_ready: bool,
     /// Resize output rows captured so far (for non-row-local orientations).
     orient_captured: u32,
+    /// When true (set by `Resizer::resize_into`), `push_row*` skips calling
+    /// `eagerly_capture_orient_rows` so the caller can drive it with a `Stop` token.
+    defer_orient_capture: bool,
 
     // === Padding state (zero-cost when not padding) ===
     /// Padding pixels above the content.
@@ -1074,6 +1077,7 @@ impl<B: Background> StreamingResize<B> {
                     oriented_h: cfg_total_h,
                     orient_ready: false,
                     orient_captured: 0,
+                    defer_orient_capture: false,
                 }
             }
             StreamingPath::I16Srgb => {
@@ -1154,6 +1158,7 @@ impl<B: Background> StreamingResize<B> {
                     oriented_h: cfg_total_h,
                     orient_ready: false,
                     orient_captured: 0,
+                    defer_orient_capture: false,
                 }
             }
             StreamingPath::I16Linear => {
@@ -1228,6 +1233,7 @@ impl<B: Background> StreamingResize<B> {
                     oriented_h: cfg_total_h,
                     orient_ready: false,
                     orient_captured: 0,
+                    defer_orient_capture: false,
                 }
             }
         }
@@ -1297,6 +1303,7 @@ impl<B: Background> StreamingResize<B> {
         self.orient_rows_emitted = 0;
         self.orient_ready = false;
         self.orient_captured = 0;
+        self.defer_orient_capture = false;
         self.pad_top_emitted = 0;
         self.pad_bottom_emitted = 0;
     }
@@ -2017,6 +2024,31 @@ impl<B: Background> StreamingResize<B> {
             self.apply_orient_transform();
         }
         self.output_rows_available()
+    }
+
+    /// Control whether `push_row*` defers eager orientation capture to the caller.
+    #[inline]
+    pub(crate) fn set_defer_orient_capture(&mut self, defer: bool) {
+        self.defer_orient_capture = defer;
+    }
+
+    /// Signal end of input with cooperative cancellation during orientation capture.
+    ///
+    /// Returns `(output_rows_available, newly_captured_orient_rows)`.
+    pub(crate) fn finish_with_stop(
+        &mut self,
+        stop: Option<&dyn how_far::Stop>,
+    ) -> Result<(u32, u32), how_far::StopReason> {
+        self.finished = true;
+        let mut captured = 0;
+        if !self.orient.keeps_row_index() {
+            captured = self.eagerly_capture_orient_rows_with_stop(stop)?;
+            if let Some(s) = stop {
+                s.check()?;
+            }
+            self.apply_orient_transform();
+        }
+        Ok((self.output_rows_available(), captured))
     }
 
     // =========================================================================
@@ -3295,13 +3327,37 @@ impl<B: Background> StreamingResize<B> {
     /// This keeps the ring buffer from overflowing by consuming output rows as they
     /// become available, even though the caller won't see them until after `finish()`.
     fn eagerly_capture_orient_rows(&mut self) {
-        if self.orient.keeps_row_index() {
+        if self.defer_orient_capture {
             return;
         }
+        let _ = self.eagerly_capture_orient_rows_with_stop(None);
+    }
+
+    /// Eagerly capture available orientation rows, checking `stop` periodically.
+    ///
+    /// Returns the number of newly captured pre-orientation rows.
+    pub(crate) fn eagerly_capture_orient_rows_with_stop(
+        &mut self,
+        stop: Option<&dyn how_far::Stop>,
+    ) -> Result<u32, how_far::StopReason> {
+        if self.orient.keeps_row_index() {
+            return Ok(0);
+        }
+        let total_w = self.config.total_output_width().max(1);
         let total_h = self.config.total_output_height();
         let row_len = self.config.total_output_row_len();
+        let check_every = (16_384 / total_w).max(1);
+        let mut captured_now = 0u32;
+        let mut since_check = 0u32;
+
         if !self.orient.swaps_axes() {
             while self.orient_captured < total_h {
+                if let Some(s) = stop
+                    && since_check >= check_every
+                {
+                    s.check()?;
+                    since_check = 0;
+                }
                 let dst_row = (total_h - 1 - self.orient_captured) as usize;
                 let dst_offset = dst_row * row_len;
                 if dst_offset + row_len > self.orient_buf.len() {
@@ -3315,12 +3371,20 @@ impl<B: Background> StreamingResize<B> {
                         .flip_h_slice(dst_offset, row_len, self.channels);
                 }
                 self.orient_captured += 1;
+                captured_now += 1;
+                since_check += 1;
             }
-            return;
+            return Ok(captured_now);
         }
 
         self.ensure_orient_strip();
         while self.orient_captured < total_h {
+            if let Some(s) = stop
+                && since_check >= check_every
+            {
+                s.check()?;
+                since_check = 0;
+            }
             let slot = (self.orient_captured as usize) % ORIENT_TILE;
             let dst_offset = slot * row_len;
             if dst_offset + row_len > self.orient_strip.len() {
@@ -3330,11 +3394,18 @@ impl<B: Background> StreamingResize<B> {
                 break;
             }
             self.orient_captured += 1;
+            captured_now += 1;
+            since_check += 1;
             if slot + 1 == ORIENT_TILE {
+                if let Some(s) = stop {
+                    s.check()?;
+                    since_check = 0;
+                }
                 let strip_y0 = (self.orient_captured as usize) - ORIENT_TILE;
                 self.flush_orient_strip(strip_y0, ORIENT_TILE);
             }
         }
+        Ok(captured_now)
     }
 
     /// Produce one unoriented output row and copy it into `orient_strip` (when

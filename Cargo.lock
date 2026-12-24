@@ -1690,6 +1690,7 @@ dependencies = [
  "coz",
  "fast_image_resize",
  "how-far",
+ "how-far-along",
  "how-far-really",
  "image",
  "libm",

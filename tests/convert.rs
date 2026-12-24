@@ -1,7 +1,7 @@
 #![cfg(feature = "convert")]
 
 use core::sync::atomic::{AtomicUsize, Ordering};
-use how_far::{AsStopReason, Stop, StopReason, Unstoppable};
+use how_far::{AsStopReason, Stop, StopOnly, StopReason};
 use zenpixels::{PixelFormat, PixelView, PixelViewMut};
 use zenresize::{
     ConvertResizeError, ConvertResizeLimits, ConvertedResize, Filter, ResizeConfig, StreamingResize,
@@ -56,7 +56,7 @@ fn strided_bgra_into_rgba16_crosses_conversion_strip_boundaries() {
     let dest = PixelViewMut::new(&mut output, WIDTH, HEIGHT, out_stride, &config.output).unwrap();
     let mut converter = ConvertedResize::try_new(&config, LIMITS).unwrap();
     assert!(converter.estimated_working_bytes() < 16 << 20);
-    converter.resize_into(source, dest, &Unstoppable).unwrap();
+    converter.resize_into(source, dest, None).unwrap();
     for (y, row) in output.chunks_exact(out_stride).enumerate() {
         for (x, pixel) in row[..width * 8].as_chunks::<8>().0.iter().enumerate() {
             let expected = if (x + y) % 2 == 0 {
@@ -94,7 +94,7 @@ fn native_rgba8_keeps_the_streaming_selector_and_output() {
     let mut actual = vec![0; 61 * 3 * 4];
     let (src, dst) = views(&input, &mut actual, &config);
     let mut converter = ConvertedResize::try_new(&config, LIMITS).unwrap();
-    converter.resize_into(src, dst, &Unstoppable).unwrap();
+    converter.resize_into(src, dst, None).unwrap();
     assert_eq!(actual, expected);
 }
 
@@ -159,8 +159,10 @@ fn cancelled_conversion_can_reuse_the_plan() {
     let mut output = vec![0xab; image_len];
     let mut resizer = ConvertedResize::try_new(&config, LIMITS).unwrap();
     let (src, dst) = views(&input, &mut output, &config);
+    let stop = StopAfter::new(4);
+    let stop_pulse = StopOnly::borrowed(&stop);
     let err = resizer
-        .resize_into(src, dst, &StopAfter::new(4))
+        .resize_into(src, dst, Some(&stop_pulse))
         .unwrap_err();
     assert!(matches!(
         err.error(),
@@ -168,7 +170,7 @@ fn cancelled_conversion_can_reuse_the_plan() {
     ));
 
     let (src, dst) = views(&input, &mut output, &config);
-    resizer.resize_into(src, dst, &Unstoppable).unwrap();
+    resizer.resize_into(src, dst, None).unwrap();
     assert!(output.iter().all(|&v| v == 255));
 }
 
@@ -196,7 +198,7 @@ fn converted_integer_output_matches_forced_scalar() {
         let (src, dst) = views(&input, bytemuck::cast_slice_mut(&mut result), &cfg);
         ConvertedResize::try_new(&cfg, LIMITS)
             .unwrap()
-            .resize_into(src, dst, &Unstoppable)
+            .resize_into(src, dst, None)
             .unwrap();
         if reference.is_empty() {
             reference = result;
@@ -230,7 +232,7 @@ fn same_semantics_swizzles_match_native_rgba() {
         let (source, dest) = views(&rgba, &mut expected, &config);
         ConvertedResize::try_new(&config, LIMITS)
             .unwrap()
-            .resize_into(source, dest, &Unstoppable)
+            .resize_into(source, dest, None)
             .unwrap();
         for px in expected.as_chunks_mut::<4>().0 {
             px.swap(0, 2);
@@ -241,7 +243,7 @@ fn same_semantics_swizzles_match_native_rgba() {
             let (source, dest) = views(input, &mut result, &config);
             ConvertedResize::try_new(&config, LIMITS)
                 .unwrap()
-                .resize_into(source, dest, &Unstoppable)
+                .resize_into(source, dest, None)
                 .unwrap();
             assert_eq!(result, expected);
             config.input = PixelFormat::BGRA8_SRGB;
@@ -304,7 +306,7 @@ fn native_wide_samples_are_exact_across_tiers_with_padded_rows() {
                 PixelViewMut::new(&mut output, ow, oh, output_stride, &config.output).unwrap();
             ConvertedResize::try_new(&config, LIMITS)
                 .unwrap()
-                .resize_into(input.clone(), output_view, &Unstoppable)
+                .resize_into(input.clone(), output_view, None)
                 .unwrap();
             for row in output.chunks_exact(output_stride) {
                 assert!(row[ow as usize * bytes..].iter().all(|&byte| byte == 0xad));
@@ -367,7 +369,7 @@ fn bulk_display_p3_conversion_keeps_the_scalar_witness() {
             let (source, dest) = views(input, &mut output, &config);
             ConvertedResize::try_new(&config, LIMITS)
                 .unwrap()
-                .resize_into(source, dest, &Unstoppable)
+                .resize_into(source, dest, None)
                 .unwrap();
             if cfg!(target_endian = "big")
                 && config.output_sample_type() == zenpixels::SampleType::U16
@@ -436,21 +438,26 @@ fn native_and_converted_output_cancel_mid_drain_and_retry_exactly() {
         let stride = row_len + 11;
         let mut output = vec![SENTINEL; stride * OUTPUT_HEIGHT as usize];
         let mut resizer = ConvertedResize::try_new(&config, LIMITS).unwrap();
-        let run = |resizer: &mut ConvertedResize, dest: &mut [u8], stop: &dyn Stop| {
+        let run = |resizer: &mut ConvertedResize, dest: &mut [u8], stop: Option<&dyn Stop>| {
             let source = PixelView::from_bytes(&input, INPUT_WIDTH, 1, &config.input).unwrap();
             let view = PixelViewMut::new(dest, OUTPUT_WIDTH, OUTPUT_HEIGHT, stride, &config.output)
                 .unwrap();
-            resizer.resize_into(source, view, stop)
+            let adapter = stop.map(StopOnly::borrowed);
+            resizer.resize_into(
+                source,
+                view,
+                adapter.as_ref().map(|p| p as &dyn how_far::Pulse),
+            )
         };
 
-        let cancelled = run(&mut resizer, &mut output, &StopAfter::new(0)).unwrap_err();
+        let cancelled = run(&mut resizer, &mut output, Some(&StopAfter::new(0))).unwrap_err();
         assert_eq!(
             cancelled.error().as_stop_reason(),
             Some(StopReason::Cancelled)
         );
         assert!(output.iter().all(|&sample| sample == SENTINEL));
 
-        let cancelled = run(&mut resizer, &mut output, &StopAfter::new(12)).unwrap_err();
+        let cancelled = run(&mut resizer, &mut output, Some(&StopAfter::new(12))).unwrap_err();
         assert!(matches!(
             cancelled.error(),
             ConvertResizeError::Stopped(StopReason::Cancelled)
@@ -466,10 +473,10 @@ fn native_and_converted_output_cancel_mid_drain_and_retry_exactly() {
         run(
             &mut ConvertedResize::try_new(&config, LIMITS).unwrap(),
             &mut reference,
-            &Unstoppable,
+            None,
         )
         .unwrap();
-        run(&mut resizer, &mut output, &StopAfter::new(usize::MAX)).unwrap();
+        run(&mut resizer, &mut output, Some(&StopAfter::new(usize::MAX))).unwrap();
         assert_eq!(output, reference);
         assert!(output.chunks_exact(stride).all(|row| {
             row[..row_len].iter().all(|&sample| sample == 255)
@@ -512,7 +519,7 @@ fn convert_error_paths_display_and_native_wide_swizzles() {
     let mut out_buf = vec![0u8; 4 * 4 * 4];
     let bad_src = PixelView::from_bytes(&in_buf[..4 * 4 * 4], 4, 4, &cfg.input).unwrap();
     let dst = PixelViewMut::from_bytes(&mut out_buf, 4, 4, &cfg.output).unwrap();
-    let view_err = conv.resize_into(bad_src, dst, &Unstoppable).unwrap_err();
+    let view_err = conv.resize_into(bad_src, dst, None).unwrap_err();
     assert!(matches!(view_err.error(), ConvertResizeError::Views));
     assert!(!format!("{}", view_err.error()).is_empty());
 
@@ -520,9 +527,7 @@ fn convert_error_paths_display_and_native_wide_swizzles() {
         .unwrap()
         .with_orientation(Orientation::Rotate90);
     let dst = PixelViewMut::from_bytes(&mut out_buf, 4, 4, &cfg.output).unwrap();
-    let orient_err = conv
-        .resize_into(oriented_src, dst, &Unstoppable)
-        .unwrap_err();
+    let orient_err = conv.resize_into(oriented_src, dst, None).unwrap_err();
     assert!(matches!(orient_err.error(), ConvertResizeError::Views));
 
     // 4. Display coverage on remaining ConvertResizeError variants
@@ -560,7 +565,7 @@ fn convert_error_paths_display_and_native_wide_swizzles() {
         let (s, d) = views(&in_bytes, &mut out_bytes, &c);
         ConvertedResize::try_new(&c, LIMITS)
             .unwrap()
-            .resize_into(s, d, &Unstoppable)
+            .resize_into(s, d, None)
             .unwrap();
     }
 }
@@ -590,7 +595,7 @@ fn converted_resize_allocating_returns_pixel_buf_with_metadata() {
         .with_origin(&origin);
 
     let mut conv = ConvertedResize::try_new(&cfg, LIMITS).unwrap();
-    let out_buf = conv.resize(src.reborrow(), &Unstoppable).unwrap();
+    let out_buf = conv.resize(src.reborrow(), None).unwrap();
     assert_eq!(out_buf.size(), (8, 6));
     assert_eq!(out_buf.format(), &cfg.output);
     assert_eq!(out_buf.orientation(), Orientation::Rotate90);
@@ -601,7 +606,7 @@ fn converted_resize_allocating_returns_pixel_buf_with_metadata() {
     let dst = PixelViewMut::from_bytes(&mut expected, 8, 6, &cfg.output)
         .unwrap()
         .with_orientation(Orientation::Rotate90);
-    conv.resize_into(src, dst, &Unstoppable).unwrap();
+    conv.resize_into(src, dst, None).unwrap();
     assert_eq!(out_buf.as_contiguous_bytes().unwrap(), expected.as_slice());
 
     // 2. Converted route: Display P3 -> sRGB RGBA8 clears ColorOrigin when color changes
@@ -616,7 +621,7 @@ fn converted_resize_allocating_returns_pixel_buf_with_metadata() {
         .with_orientation(Orientation::FlipH);
     let p3_out = ConvertedResize::try_new(&p3_cfg, LIMITS)
         .unwrap()
-        .resize(p3_src, &Unstoppable)
+        .resize(p3_src, None)
         .unwrap();
     assert_eq!(p3_out.size(), (6, 5));
     assert_eq!(p3_out.format(), &PixelFormat::RGBA8_SRGB);
@@ -624,13 +629,14 @@ fn converted_resize_allocating_returns_pixel_buf_with_metadata() {
 
     // 3. Mismatched input view returns ConvertResizeError::Views before allocating
     let bad = PixelView::from_bytes(&in_bytes[..8 * 8 * 4], 8, 8, &cfg.input).unwrap();
-    let err = conv.resize(bad, &Unstoppable).unwrap_err();
+    let err = conv.resize(bad, None).unwrap_err();
     assert!(matches!(err.error(), ConvertResizeError::Views));
 
     // 4. Pre-cancelled stop token returns Stopped without allocating
     let stop = StopAfter::new(0);
+    let stop_pulse = StopOnly::borrowed(&stop);
     let src2 = PixelView::from_bytes(&in_bytes, 16, 12, &cfg.input).unwrap();
-    let err = conv.resize(src2, &stop).unwrap_err();
+    let err = conv.resize(src2, Some(&stop_pulse)).unwrap_err();
     assert!(matches!(
         err.error(),
         ConvertResizeError::Stopped(StopReason::Cancelled)
