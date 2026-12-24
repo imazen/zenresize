@@ -9,6 +9,7 @@ use alloc::vec;
 #[cfg(not(feature = "std"))]
 use alloc::vec::Vec;
 
+use crate::math::{f32_ceil, f64_exp};
 use crate::simd;
 use crate::weights::F32WeightTable;
 
@@ -23,7 +24,7 @@ pub(crate) fn gaussian_weight_table(size: u32, sigma: f32) -> F32WeightTable {
     assert!(size > 0, "size must be positive");
     assert!(sigma > 0.0, "sigma must be positive");
 
-    let radius = ((sigma * 3.0).ceil() as usize).min(MAX_RADIUS);
+    let radius = (f32_ceil(sigma * 3.0) as usize).min(MAX_RADIUS);
     let max_taps = 2 * radius + 1;
     let n = size as usize;
 
@@ -47,7 +48,7 @@ pub(crate) fn gaussian_weight_table(size: u32, sigma: f32) -> F32WeightTable {
         for t in 0..taps {
             let input_pixel = clamped_first + t;
             let d = input_pixel as f64 - pixel as f64;
-            let w = (-d * d * inv_2sigma2).exp();
+            let w = f64_exp(-d * d * inv_2sigma2);
             weights_flat[offset + t] = w as f32;
             sum += w;
         }
@@ -68,12 +69,28 @@ pub(crate) fn gaussian_weight_table(size: u32, sigma: f32) -> F32WeightTable {
 ///
 /// Uses separable H+V passes with SIMD-accelerated convolution.
 pub(crate) fn blur_f32(data: &mut [f32], width: u32, height: u32, channels: usize, sigma: f32) {
+    let _ = try_blur_f32(data, width, height, channels, sigma, |_| Ok(()));
+}
+
+/// Cancellable, work-reporting Gaussian blur of an f32 buffer.
+///
+/// Invokes `on_rows(u64::from(width))` after each horizontal row and each
+/// vertical row (for a total of `2 * width * height` pixels across both passes).
+pub(crate) fn try_blur_f32(
+    data: &mut [f32],
+    width: u32,
+    height: u32,
+    channels: usize,
+    sigma: f32,
+    mut on_rows: impl FnMut(u64) -> Result<(), how_far::StopReason>,
+) -> Result<(), how_far::StopReason> {
     if sigma <= 0.0 || width == 0 || height == 0 {
-        return;
+        return Ok(());
     }
     let w = width as usize;
     let h = height as usize;
     let row_len = w * channels;
+    let row_pixels = u64::from(width);
 
     let h_weights = gaussian_weight_table(width, sigma);
     let v_weights = gaussian_weight_table(height, sigma);
@@ -101,6 +118,7 @@ pub(crate) fn blur_f32(data: &mut [f32], width: u32, height: u32, channels: usiz
             &h_weights,
             channels,
         );
+        on_rows(row_pixels)?;
     }
 
     // === Vertical pass ===
@@ -125,7 +143,10 @@ pub(crate) fn blur_f32(data: &mut [f32], width: u32, height: u32, channels: usiz
             &mut data[out_start..out_start + row_len],
             weights,
         );
+        on_rows(row_pixels)?;
     }
+
+    Ok(())
 }
 
 /// In-place Gaussian blur of a u8 buffer (width × height × channels).
@@ -133,8 +154,19 @@ pub(crate) fn blur_f32(data: &mut [f32], width: u32, height: u32, channels: usiz
 /// Converts to f32, blurs, converts back. The blur operates in the same
 /// color space as the input (typically sRGB gamma).
 pub(crate) fn blur_u8(data: &mut [u8], width: u32, height: u32, channels: usize, sigma: f32) {
+    let _ = try_blur_u8(data, width, height, channels, sigma, |_| Ok(()));
+}
+
+pub(crate) fn try_blur_u8(
+    data: &mut [u8],
+    width: u32,
+    height: u32,
+    channels: usize,
+    sigma: f32,
+    on_rows: impl FnMut(u64) -> Result<(), how_far::StopReason>,
+) -> Result<(), how_far::StopReason> {
     if sigma <= 0.0 || width == 0 || height == 0 {
-        return;
+        return Ok(());
     }
     let len = (width as usize)
         .checked_mul(height as usize)
@@ -146,10 +178,11 @@ pub(crate) fn blur_u8(data: &mut [u8], width: u32, height: u32, channels: usize,
     simd::u8_to_f32_row(&data[..len], &mut f32_buf);
 
     // Blur in f32
-    blur_f32(&mut f32_buf, width, height, channels, sigma);
+    try_blur_f32(&mut f32_buf, width, height, channels, sigma, on_rows)?;
 
     // Convert f32 → u8
     simd::f32_to_u8_row(&f32_buf, &mut data[..len]);
+    Ok(())
 }
 
 /// In-place unsharp mask of a u8 buffer (width × height × channels).
@@ -167,8 +200,20 @@ pub(crate) fn unsharp_mask_u8(
     amount: f32,
     sigma: f32,
 ) {
+    let _ = try_unsharp_mask_u8(data, width, height, channels, amount, sigma, |_| Ok(()));
+}
+
+pub(crate) fn try_unsharp_mask_u8(
+    data: &mut [u8],
+    width: u32,
+    height: u32,
+    channels: usize,
+    amount: f32,
+    sigma: f32,
+    on_rows: impl FnMut(u64) -> Result<(), how_far::StopReason>,
+) -> Result<(), how_far::StopReason> {
     if amount <= 0.0 || sigma <= 0.0 || width == 0 || height == 0 {
-        return;
+        return Ok(());
     }
     let len = (width as usize)
         .checked_mul(height as usize)
@@ -181,7 +226,7 @@ pub(crate) fn unsharp_mask_u8(
 
     // Blur a copy
     let mut blurred = original.clone();
-    blur_f32(&mut blurred, width, height, channels, sigma);
+    try_blur_f32(&mut blurred, width, height, channels, sigma, on_rows)?;
 
     // sharp = original + amount * (original - blurred), clamped to [0, 1]
     for i in 0..len {
@@ -191,6 +236,7 @@ pub(crate) fn unsharp_mask_u8(
 
     // Convert f32 → u8
     simd::f32_to_u8_row(&original, &mut data[..len]);
+    Ok(())
 }
 
 /// In-place unsharp mask of an f32 buffer (width × height × channels).
@@ -204,8 +250,20 @@ pub(crate) fn unsharp_mask_f32(
     amount: f32,
     sigma: f32,
 ) {
+    let _ = try_unsharp_mask_f32(data, width, height, channels, amount, sigma, |_| Ok(()));
+}
+
+pub(crate) fn try_unsharp_mask_f32(
+    data: &mut [f32],
+    width: u32,
+    height: u32,
+    channels: usize,
+    amount: f32,
+    sigma: f32,
+    on_rows: impl FnMut(u64) -> Result<(), how_far::StopReason>,
+) -> Result<(), how_far::StopReason> {
     if amount <= 0.0 || sigma <= 0.0 || width == 0 || height == 0 {
-        return;
+        return Ok(());
     }
     let len = (width as usize)
         .checked_mul(height as usize)
@@ -214,12 +272,94 @@ pub(crate) fn unsharp_mask_f32(
 
     // Blur a copy
     let mut blurred = data[..len].to_vec();
-    blur_f32(&mut blurred, width, height, channels, sigma);
+    try_blur_f32(&mut blurred, width, height, channels, sigma, on_rows)?;
 
     // sharp = original + amount * (original - blurred)
     for i in 0..len {
         data[i] = (data[i] + amount * (data[i] - blurred[i])).clamp(0.0, 1.0);
     }
+    Ok(())
+}
+
+/// In-place Gaussian blur of a u16 buffer (width × height × channels).
+pub(crate) fn blur_u16(data: &mut [u16], width: u32, height: u32, channels: usize, sigma: f32) {
+    let _ = try_blur_u16(data, width, height, channels, sigma, |_| Ok(()));
+}
+
+pub(crate) fn try_blur_u16(
+    data: &mut [u16],
+    width: u32,
+    height: u32,
+    channels: usize,
+    sigma: f32,
+    on_rows: impl FnMut(u64) -> Result<(), how_far::StopReason>,
+) -> Result<(), how_far::StopReason> {
+    if sigma <= 0.0 || width == 0 || height == 0 {
+        return Ok(());
+    }
+    let len = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|v| v.checked_mul(channels))
+        .expect("blur_u16: width * height * channels overflows usize");
+
+    let mut f32_buf = vec![0.0f32; len];
+    for (dst, &src) in f32_buf.iter_mut().zip(&data[..len]) {
+        *dst = src as f32 / 65535.0;
+    }
+
+    try_blur_f32(&mut f32_buf, width, height, channels, sigma, on_rows)?;
+
+    for (dst, &src) in data[..len].iter_mut().zip(&f32_buf) {
+        *dst = (src.clamp(0.0, 1.0) * 65535.0 + 0.5) as u16;
+    }
+    Ok(())
+}
+
+/// In-place unsharp mask of a u16 buffer (width × height × channels).
+pub(crate) fn unsharp_mask_u16(
+    data: &mut [u16],
+    width: u32,
+    height: u32,
+    channels: usize,
+    amount: f32,
+    sigma: f32,
+) {
+    let _ = try_unsharp_mask_u16(data, width, height, channels, amount, sigma, |_| Ok(()));
+}
+
+pub(crate) fn try_unsharp_mask_u16(
+    data: &mut [u16],
+    width: u32,
+    height: u32,
+    channels: usize,
+    amount: f32,
+    sigma: f32,
+    on_rows: impl FnMut(u64) -> Result<(), how_far::StopReason>,
+) -> Result<(), how_far::StopReason> {
+    if amount <= 0.0 || sigma <= 0.0 || width == 0 || height == 0 {
+        return Ok(());
+    }
+    let len = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|v| v.checked_mul(channels))
+        .expect("unsharp_mask_u16: width * height * channels overflows usize");
+
+    let mut original = vec![0.0f32; len];
+    for (dst, &src) in original.iter_mut().zip(&data[..len]) {
+        *dst = src as f32 / 65535.0;
+    }
+
+    let mut blurred = original.clone();
+    try_blur_f32(&mut blurred, width, height, channels, sigma, on_rows)?;
+
+    for (dst, (&orig, &blur)) in data[..len]
+        .iter_mut()
+        .zip(original.iter().zip(blurred.iter()))
+    {
+        let v = (orig + amount * (orig - blur)).clamp(0.0, 1.0);
+        *dst = (v * 65535.0 + 0.5) as u16;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

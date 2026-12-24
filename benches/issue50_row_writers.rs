@@ -7,7 +7,7 @@
 //! All mutable input clones happen in `with_input` (untimed).
 
 use zenbench::prelude::*;
-use zenresize::{Pq, Srgb, TransferCurve};
+use zenresize::transfer::{Pq, Srgb, TransferCurve};
 
 fn make_norm_row(pixels: usize, channels: usize, has_alpha: bool) -> Vec<f32> {
     let mut v = vec![0.0f32; pixels * channels];

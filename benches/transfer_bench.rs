@@ -9,7 +9,7 @@
 use linear_srgb::default as lsrgb;
 use zenbench::criterion_compat::*;
 use zenbench::{criterion_group, criterion_main};
-use zenresize::{Bt709, Hlg, Pq, Srgb, TransferCurve};
+use zenresize::transfer::{Bt709, Hlg, Pq, Srgb, TransferCurve};
 
 const ROW_LEN: usize = 4000; // 1000 RGBA pixels
 

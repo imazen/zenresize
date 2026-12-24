@@ -1,36 +1,45 @@
-//! High-quality image resampling with 33 filters, streaming API, and SIMD acceleration.
+//! Pure safe-Rust image resampling with 33 filters, streaming API, and SIMD acceleration.
 //!
 //! `zenresize` provides a standalone resize library extracted from the zenimage/imageflow
-//! image processing pipeline. It supports:
+//! image processing pipeline. It speaks [`zenpixels`] (`PixelBuf`, `PixelView`, `PixelViewMut`,
+//! `PixelFormat`, `Orientation`) natively and supports:
 //!
-//! - All 31 resampling filters from imageflow (Lanczos, Robidoux, Mitchell, etc.)
-//! - Row-at-a-time streaming API with V-first pipeline for pipeline integration
-//! - Built-in sRGB/linear conversion and alpha premultiply/unpremultiply
-//! - u8, i16, and f32 pixel format support
-//! - archmage-based SIMD (AVX2+FMA on x86, NEON on ARM)
+//! - 33 resampling filters (Lanczos, Robidoux, Mitchell, MagicKernelSharp, etc.)
+//! - Fallible `PixelView` -> `PixelBuf` and caller-owned `PixelViewMut` resizing (`resize`, `resize_to_fit`, `Resizer`)
+//! - Row-at-a-time streaming API with separable filtering, crop, padding, masking, compositing, and 1×-RAM EXIF orientation
+//! - Built-in sRGB/BT.709/PQ/HLG linear conversion and alpha premultiply/unpremultiply
+//! - `u8`, `u16`, `i16`, and `f32` pixel format support (1-, 2-, 3-, and 4-channel including `GrayAlpha`), plus optional `f16` / cross-gamut conversion via the `convert` feature
+//! - archmage-based SIMD (AVX2+FMA and optional AVX-512 on x86-64, NEON on AArch64, SIMD128 on WASM)
 //!
 //! # Quick Start
 //!
 //! ```
-//! use zenresize::{Resizer, ResizeConfig, Filter, PixelFormat};
+//! use zenresize::{Filter, PixelBuf, PixelFormat, ResizeConfig, Resizer};
 //!
-//! // Create a 4×4 RGBA test image
-//! let input_pixels = vec![128u8; 4 * 4 * 4];
+//! let src = PixelBuf::new(4, 4, PixelFormat::RGBA8_SRGB)?;
 //!
-//! let config = ResizeConfig::builder(4, 4, 2, 2)
+//! // One-shot resize:
+//! let dst = zenresize::resize(src.as_view(), 2, 2, Filter::Lanczos, None)?;
+//! assert_eq!(dst.size(), (2, 2));
+//!
+//! // Reusable resizer (amortizes weight tables across images):
+//! let config = ResizeConfig::from_view(&src.as_view(), 2, 2)
 //!     .filter(Filter::Lanczos)
-//!     .format(PixelFormat::RGBA8_SRGB)
 //!     .build();
-//!
-//! let output = Resizer::new(&config).resize(&input_pixels);
-//! assert_eq!(output.len(), 2 * 2 * 4);
+//! let dst2 = Resizer::try_new(&config)?.resize(src.as_view(), None)?;
+//! assert_eq!(dst2.size(), (2, 2));
+//! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
 #![cfg_attr(not(feature = "std"), no_std)]
 #![cfg_attr(not(feature = "pretty-safe"), forbid(unsafe_code))]
 
-#[cfg(any(not(feature = "std"), feature = "convert"))]
 extern crate alloc;
+
+#[cfg(all(doctest, feature = "convert"))]
+#[doc = include_str!("../README.crates.md")]
+#[doc = include_str!("../docs/usage.md")]
+struct Readme;
 
 whereat::define_at_crate_info!();
 
@@ -50,15 +59,16 @@ pub mod composite;
 #[doc(hidden)]
 pub mod filter;
 pub mod fit;
+mod math;
+mod orient;
 pub(crate) mod pixel;
 pub mod plane;
 pub(crate) mod resize;
 pub(crate) mod streaming;
-pub(crate) mod transfer;
+#[doc(hidden)]
+pub mod transfer;
 #[doc(hidden)]
 pub mod weights;
-#[allow(dead_code)] // WIP: generic resize pipeline types
-pub(crate) mod working;
 
 #[doc(hidden)]
 pub mod fastmath;
@@ -68,18 +78,17 @@ pub mod simd;
 
 // Re-exports from zenpixels
 pub use zenpixels::{
-    AlphaMode, ChannelOrder, ColorSpace, HlgMode, Orientation, PixelFormat, Primaries,
-    SampleLayout, SampleType, SignalRange, Transfer,
+    AlphaMode, BufferError, ChannelOrder, ColorOrigin, ColorSpace, HdrMetadata, HlgMode,
+    Orientation, PixelBuf, PixelFormat, PixelView, PixelViewMut, Primaries, SampleLayout,
+    SampleType, SignalRange, Transfer,
 };
 
 // Re-exports: minimal public API
 pub use filter::Filter;
 pub use fit::{FitMode, fit_cover_source_crop, fit_dims};
-pub use pixel::{
-    ConfigError, Element, LobeRatio, Padding, ResizeConfig, ResizeConfigBuilder, SourceRegion,
-};
+pub use pixel::{ConfigError, LobeRatio, Padding, ResizeConfig, ResizeConfigBuilder, SourceRegion};
 pub use plane::PlaneResizer;
-pub use resize::Resizer;
+pub use resize::{ResizeError, Resizer, resize, resize_to_fit};
 pub use streaming::{OrientOutput, StreamingError, StreamingResize, WorkingFormat};
 
 pub use composite::{
@@ -93,15 +102,12 @@ pub use zenblend::mask::{
     RoundedRectMask, SpanKind, mask_pixel_align,
 };
 
-pub use resize::{
-    resize_3ch, resize_4ch, resize_gray8, resize_hfirst_streaming, resize_hfirst_streaming_f32,
-};
-
-pub use transfer::{Bt709, Hlg, NoTransfer, Pq, Srgb, TransferCurve};
-
 // zennode node definitions
 // #[cfg(feature = "zennode")]
 // pub mod zennode_defs;
+
+// Re-export how-far cancellation & progress types for downstream consumers
+pub use how_far::{AsStopReason, NoPulse, Pulse, Stop, StopOnly, StopReason, Unstoppable};
 
 // Re-export whereat types for downstream consumers
 pub use whereat::{At, ResultAtExt};

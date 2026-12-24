@@ -1,65 +1,292 @@
-//! Full-frame resize via [`Resizer`].
+//! Full-frame resize via [`Resizer`] and one-shot [`resize`] / [`resize_to_fit`].
 //!
 //! `Resizer` pre-computes weight tables and allocates intermediate buffers once,
-//! then reuses them across calls. For a single resize, `Resizer::new(&config).resize(&input)`
-//! is equivalent to the former one-shot functions.
+//! then reuses them across calls. Its primary methods operate on [`zenpixels`]
+//! carriers ([`PixelView`], [`PixelViewMut`], [`PixelBuf`]) with fallible
+//! validation, strided and multi-band support, metadata preservation, and full
+//! cross-depth (`u8` / `u16` / `f32`) dispatch.
 
-#[cfg(not(feature = "std"))]
 use alloc::{vec, vec::Vec};
 
-use crate::color;
 use crate::composite::{Background, CompositeError, NoBackground};
-use crate::filter::InterpolationDetails;
+use crate::filter::Filter;
 use crate::pixel::{ConfigError, ResizeConfig};
 use crate::proven;
-use crate::simd;
-use crate::streaming::StreamingResize;
-use crate::transfer::{Bt709, Hlg, Pq, TransferCurve};
-use crate::weights::{F32WeightTable, I16WeightTable};
-use whereat::At;
-use zenpixels::{SampleType, Transfer};
+use crate::streaming::{OrientOutput, StreamingError, StreamingResize};
+use how_far::{NoPulse, ProgressExt, Pulse, Stop, StopReason, Total};
+use whereat::{At, ResultAtExt, at};
+use zenpixels::{
+    AlphaMode, BufferError, Orientation, PixelBuf, PixelView, PixelViewMut, SampleType, Transfer,
+};
 
 // =============================================================================
-// Transfer-function-aware decode/encode helpers
+// ResizeError
 // =============================================================================
 
-/// Decode a u8 row to f32 using the specified transfer function.
-fn decode_u8_row(src: &[u8], dst: &mut [f32], tf: Transfer, channels: usize, has_alpha: bool) {
-    match tf {
-        Transfer::Srgb => color::srgb_u8_to_linear_f32(src, dst, channels, has_alpha),
-        Transfer::Linear => simd::u8_to_f32_row(src, dst),
-        t if t.is_bt709_curve() => {
-            Bt709.u8_to_linear_f32(src, dst, &(), channels, has_alpha, false)
+/// Error returned by fallible [`PixelView`] / [`PixelBuf`] resize operations.
+#[non_exhaustive]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ResizeError {
+    /// Invalid resize configuration (dimensions, filter parameters, pixel cap,
+    /// or unsupported pixel format).
+    Config(ConfigError),
+    /// Input or output [`PixelView`] dimensions or [`PixelFormat`](crate::PixelFormat)
+    /// did not match the [`ResizeConfig`].
+    ViewMismatch(&'static str),
+    /// Output [`PixelBuf`] allocation or typed sample borrow failed.
+    Buffer(BufferError),
+    /// Compositing configuration error.
+    Composite(CompositeError),
+    /// Streaming pipeline error.
+    Stream(StreamingError),
+    /// Processing stopped cooperatively via a [`Pulse`](crate::Pulse) or [`Stop`](crate::Stop) token.
+    Stopped(StopReason),
+}
+
+impl core::fmt::Display for ResizeError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Config(e) => write!(f, "invalid resize config: {e}"),
+            Self::ViewMismatch(msg) => write!(f, "pixel view mismatch: {msg}"),
+            Self::Buffer(e) => write!(f, "pixel buffer error: {e}"),
+            Self::Composite(e) => write!(f, "compositing error: {e}"),
+            Self::Stream(e) => write!(f, "streaming resize error: {e}"),
+            Self::Stopped(reason) => write!(f, "resize stopped ({reason})"),
         }
-        Transfer::Pq => Pq.u8_to_linear_f32(src, dst, &(), channels, has_alpha, false),
-        Transfer::Hlg(_) => Hlg.u8_to_linear_f32(src, dst, &(), channels, has_alpha, false),
-        _ => simd::u8_to_f32_row(src, dst), // Unknown → identity
     }
 }
 
-/// Encode f32 to u8 row using the specified transfer function.
-fn encode_u8_row(src: &[f32], dst: &mut [u8], tf: Transfer, channels: usize, has_alpha: bool) {
-    match tf {
-        Transfer::Srgb => color::linear_f32_to_srgb_u8(src, dst, channels, has_alpha),
-        t if t.is_bt709_curve() => {
-            Bt709.linear_f32_to_u8(src, dst, &(), channels, has_alpha, false)
+impl core::error::Error for ResizeError {}
+
+impl how_far::AsStopReason for ResizeError {
+    fn as_stop_reason(&self) -> Option<StopReason> {
+        match self {
+            Self::Stopped(reason) => Some(*reason),
+            _ => None,
         }
-        Transfer::Pq => Pq.linear_f32_to_u8(src, dst, &(), channels, has_alpha, false),
-        Transfer::Hlg(_) => Hlg.linear_f32_to_u8(src, dst, &(), channels, has_alpha, false),
-        _ if matches!(channels, 2 | 3) => simd::f32_to_u8_row_exact(src, dst),
-        _ => simd::f32_to_u8_row(src, dst), // Unknown → identity
     }
 }
+
+impl From<StopReason> for ResizeError {
+    fn from(reason: StopReason) -> Self {
+        Self::Stopped(reason)
+    }
+}
+
+impl From<ConfigError> for ResizeError {
+    fn from(e: ConfigError) -> Self {
+        Self::Config(e)
+    }
+}
+
+impl From<BufferError> for ResizeError {
+    fn from(e: BufferError) -> Self {
+        Self::Buffer(e)
+    }
+}
+
+impl From<CompositeError> for ResizeError {
+    fn from(e: CompositeError) -> Self {
+        Self::Composite(e)
+    }
+}
+
+impl From<StreamingError> for ResizeError {
+    fn from(e: StreamingError) -> Self {
+        Self::Stream(e)
+    }
+}
+
+/// Paced cooperative cancellation and progress tracker for [`Resizer`].
+///
+/// Batches cancellation checks every `CHECK_UNITS` work-pixels (`<= 10 ms` stop
+/// gaps even on slow high-tap paths while staying well below `100_000/s` check
+/// frequency) and progress reports every `REPORT_UNITS` work-pixels (well below
+/// `10_000/s` report frequency and `< 50 ms` report gaps). When the supplied
+/// pulse is `None`, [`NoPulse`], or `StopOnly(&Unstoppable)`, `live` is `None`
+/// and every checkpoint compiles to a single hoisted branch.
+struct WorkPulse<'a> {
+    live: Option<&'a dyn Pulse>,
+    may_report: bool,
+    since_check: u64,
+    unreported: u64,
+}
+
+impl<'a> WorkPulse<'a> {
+    const CHECK_UNITS: u64 = 32_768;
+    const REPORT_UNITS: u64 = 262_144;
+
+    fn start(pulse: Option<&'a dyn Pulse>, total_units: u64) -> Result<Self, At<ResizeError>> {
+        let p = pulse.unwrap_or(&NoPulse);
+        p.check().map_err(|r| at!(ResizeError::Stopped(r)))?;
+        let live = p.live();
+        let may_report = live.is_some_and(|l| l.may_report());
+        if let Some(l) = live
+            && may_report
+        {
+            let _ = l.set_total(Total::Exact(total_units));
+        }
+        Ok(Self {
+            live,
+            may_report,
+            since_check: 0,
+            unreported: 0,
+        })
+    }
+
+    #[inline]
+    fn stop(&self) -> Option<&'a dyn Stop> {
+        self.live.map(|p| p as &dyn Stop)
+    }
+
+    #[inline]
+    fn step_raw(&mut self, units: u64) -> Result<(), StopReason> {
+        let Some(live) = self.live else {
+            return Ok(());
+        };
+        self.since_check = self.since_check.saturating_add(units);
+        self.unreported = self.unreported.saturating_add(units);
+        if self.unreported >= Self::REPORT_UNITS {
+            if self.may_report {
+                live.advance(self.unreported);
+            }
+            self.unreported = 0;
+            self.since_check = 0;
+            live.check()?;
+        } else if self.since_check >= Self::CHECK_UNITS {
+            self.since_check = 0;
+            live.check()?;
+        }
+        Ok(())
+    }
+
+    #[inline]
+    fn step(&mut self, units: u64) -> Result<(), At<ResizeError>> {
+        self.step_raw(units)
+            .map_err(|r| at!(ResizeError::Stopped(r)))
+    }
+
+    fn finish(mut self) -> Result<(), At<ResizeError>> {
+        if let Some(live) = self.live {
+            if self.may_report && self.unreported > 0 {
+                live.advance(self.unreported);
+                self.unreported = 0;
+            }
+            live.check().map_err(|r| at!(ResizeError::Stopped(r)))?;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for WorkPulse<'_> {
+    fn drop(&mut self) {
+        if let Some(live) = self.live
+            && self.may_report
+            && self.unreported > 0
+        {
+            live.advance(self.unreported);
+            self.unreported = 0;
+        }
+    }
+}
+
+// =============================================================================
+// One-shot zenpixels helpers
+// =============================================================================
+
+/// Resize a [`PixelView`] to exact dimensions `(out_width, out_height)` in
+/// linear light using `filter`, returning a new [`PixelBuf`].
+///
+/// Pass `None` for `pulse` when cancellation and progress are not needed,
+/// `Some(&pulse)` for a [`Pulse`](crate::Pulse), or
+/// `Some(&StopOnly::borrowed(&stop))` for a bare [`Stop`](crate::Stop).
+///
+/// Resizes in storage order and preserves `input.orientation()`,
+/// `input.origin()`, and `input.hdr_ref()`. For repeated resizes, aspect-ratio
+/// cropping, padding, compositing, or baking EXIF orientation during resize,
+/// build a [`ResizeConfig`] with [`ResizeConfig::from_view`] and use [`Resizer`].
+///
+/// # Errors
+///
+/// Returns [`ResizeError::Config`] if dimensions are zero, exceed the default
+/// 120 MP output cap, or the view's [`PixelFormat`](crate::PixelFormat) is not
+/// natively supported (use [`ConvertedResize`](crate::ConvertedResize) with
+/// `feature = "convert"` for `f16`, narrow-range, or cross-gamut conversion).
+/// Returns [`ResizeError::Stopped`] if `pulse` cancels the operation.
+pub fn resize(
+    input: PixelView<'_>,
+    out_width: u32,
+    out_height: u32,
+    filter: Filter,
+    pulse: Option<&dyn Pulse>,
+) -> Result<PixelBuf, At<ResizeError>> {
+    let config = ResizeConfig::from_view(&input, out_width, out_height)
+        .filter(filter)
+        .build();
+    config
+        .validate()
+        .map_err(|msg| at!(ResizeError::Config(ConfigError(msg))))?;
+    pulse
+        .unwrap_or(&NoPulse)
+        .check()
+        .map_err(|r| at!(ResizeError::Stopped(r)))?;
+    let mut resizer = Resizer::try_new(&config).map_err_at(ResizeError::Config)?;
+    resizer.resize(input, pulse)
+}
+
+/// Resize a [`PixelView`] to fit within `(max_width, max_height)` while
+/// preserving aspect ratio and never upscaling (`FitMode::Within`), returning
+/// a new [`PixelBuf`].
+///
+/// Pass `None` for `pulse` when cancellation and progress are not needed,
+/// `Some(&pulse)` for a [`Pulse`](crate::Pulse), or
+/// `Some(&StopOnly::borrowed(&stop))` for a bare [`Stop`](crate::Stop).
+///
+/// Resizes in storage order and preserves `input.orientation()`,
+/// `input.origin()`, and `input.hdr_ref()`.
+///
+/// # Errors
+///
+/// Returns [`ResizeError::Config`] if `max_width` or `max_height` is zero, the
+/// resulting dimensions fail validation, or the view's
+/// [`PixelFormat`](crate::PixelFormat) is not natively supported.
+/// Returns [`ResizeError::Stopped`] if `pulse` cancels the operation.
+pub fn resize_to_fit(
+    input: PixelView<'_>,
+    max_width: u32,
+    max_height: u32,
+    filter: Filter,
+    pulse: Option<&dyn Pulse>,
+) -> Result<PixelBuf, At<ResizeError>> {
+    if max_width == 0 || max_height == 0 {
+        return Err(at!(ResizeError::Config(ConfigError(
+            "max_width and max_height must be non-zero"
+        ))));
+    }
+    let config = ResizeConfig::from_view(&input, 0, 0)
+        .filter(filter)
+        .fit(crate::FitMode::Within, max_width, max_height)
+        .build();
+    config
+        .validate()
+        .map_err(|msg| at!(ResizeError::Config(ConfigError(msg))))?;
+    pulse
+        .unwrap_or(&NoPulse)
+        .check()
+        .map_err(|r| at!(ResizeError::Stopped(r)))?;
+    let mut resizer = Resizer::try_new(&config).map_err_at(ResizeError::Config)?;
+    resizer.resize(input, pulse)
+}
+
+// =============================================================================
+// Resizer
+// =============================================================================
 
 /// Reusable resizer with pre-computed weight tables.
 ///
 /// When resizing many images with the same dimensions and filter,
 /// `Resizer` avoids recomputing weight tables on each call. This
 /// saves significant overhead for repeated resize operations.
-///
-/// For single-use, `Resizer::new(&config).resize(&input)` has the same
-/// performance as creating and discarding a one-off resize — both compute
-/// weights and allocate intermediates exactly once.
 ///
 /// The generic parameter `B` controls background compositing. The default
 /// [`NoBackground`] eliminates all composite code at compile time (zero overhead).
@@ -68,22 +295,22 @@ fn encode_u8_row(src: &[f32], dst: &mut [u8], tf: Transfer, channels: usize, has
 /// # Example
 ///
 /// ```
-/// use zenresize::{Resizer, ResizeConfig, Filter, PixelFormat};
+/// use zenresize::{Filter, PixelBuf, PixelFormat, ResizeConfig, Resizer};
 ///
-/// let config = ResizeConfig::builder(20, 20, 10, 10)
+/// let src = PixelBuf::new(20, 20, PixelFormat::RGBA8_SRGB)?;
+/// let config = ResizeConfig::from_view(&src.as_view(), 10, 10)
 ///     .filter(Filter::Lanczos)
-///     .format(PixelFormat::RGBA8_SRGB)
 ///     .build();
 ///
-/// let mut resizer = Resizer::new(&config);
-/// let input = vec![128u8; 20 * 20 * 4];
-/// let output = resizer.resize(&input);
-/// assert_eq!(output.len(), 10 * 10 * 4);
+/// let mut resizer = Resizer::try_new(&config)?;
+/// let dst = resizer.resize(src.as_view(), None)?;
+/// assert_eq!(dst.size(), (10, 10));
+/// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 pub struct Resizer<B: Background = NoBackground> {
     config: ResizeConfig,
-    /// Cached streaming resizer — created once, reset per resize() call.
-    stream: crate::streaming::StreamingResize<B>,
+    /// Cached streaming resizer — created once, reset per resize call.
+    stream: StreamingResize<B>,
 }
 
 impl Resizer<NoBackground> {
@@ -119,16 +346,11 @@ impl<B: Background> Resizer<B> {
     /// given background. The compositing happens in premultiplied linear f32
     /// space, between the vertical filter and unpremultiply.
     ///
-    /// # Path override
-    ///
-    /// Compositing requires per-row f32 access to the v-filter output. If the
-    /// optimal path would be i16 (sRGB or linear), this forces the f32 path
-    /// instead.
-    ///
     /// # Errors
     ///
     /// Returns [`CompositeError::PremultipliedInput`] if the input format
-    /// is `RgbaPremul` (compositing premultiplied input is mathematically incorrect).
+    /// uses premultiplied alpha (compositing premultiplied input is
+    /// mathematically incorrect).
     pub fn with_background(
         config: &ResizeConfig,
         background: B,
@@ -159,44 +381,553 @@ impl<B: Background> Resizer<B> {
         self
     }
 
-    /// Resize a u8 image, allocating and returning the output.
+    /// Apply a post-resize EXIF orientation transform (rotate / flip) in
+    /// 1× output-frame RAM.
     ///
-    /// Honors canvas padding configured via
-    /// [`ResizeConfigBuilder::padding`](crate::ResizeConfigBuilder::padding): the
-    /// returned buffer covers the full padded canvas (`total_output_width` ×
-    /// `total_output_height`), matching [`StreamingResize`](crate::StreamingResize).
+    /// Accepts either [`zenpixels::Orientation`] or [`OrientOutput`]. When a
+    /// non-identity orientation is configured, [`resize`](Self::resize) emits a
+    /// [`PixelBuf`] with oriented dimensions and [`Orientation::Identity`].
+    pub fn with_orientation(mut self, orient: impl Into<OrientOutput>) -> Self {
+        self.stream = self.stream.with_orientation(orient);
+        self
+    }
+
+    /// Currently configured post-resize orientation.
+    pub fn orientation(&self) -> OrientOutput {
+        self.stream.orientation()
+    }
+
+    /// Set an output mask (rounded corners, gradients, etc.) applied between
+    /// resize and compositing.
+    pub fn with_mask(mut self, mask: impl zenblend::mask::MaskSource + Send + 'static) -> Self {
+        self.stream = self.stream.with_mask(mask);
+        self
+    }
+
+    /// Expected output canvas dimensions `(width, height)` after padding and
+    /// any configured [`with_orientation`](Self::with_orientation).
+    #[inline]
+    fn expected_output_dims(&self) -> (u32, u32) {
+        self.stream.orientation().output_dimensions(
+            self.config.total_output_width(),
+            self.config.total_output_height(),
+        )
+    }
+
+    // =========================================================================
+    // Primary zenpixels carrier API
+    // =========================================================================
+
+    /// Resize a [`PixelView`], allocating and returning a new [`PixelBuf`].
+    ///
+    /// Pass `None` for `pulse` when cancellation and progress are not needed,
+    /// `Some(&pulse)` for a [`Pulse`](crate::Pulse), or
+    /// `Some(&StopOnly::borrowed(&stop))` for a bare [`Stop`](crate::Stop).
+    ///
+    /// Works across all native sample types (`u8`, `u16`, `f32`) including
+    /// cross-depth conversions (`u8 <-> u16 <-> f32`), strided and multi-band
+    /// inputs, crop, canvas padding, compositing, masking, post-filters, and
+    /// [`with_orientation`](Self::with_orientation).
+    ///
+    /// Metadata preservation on the returned [`PixelBuf`]:
+    /// - `ColorOrigin` is preserved when `input` and `output` share the same `ColorSpace`.
+    /// - `HdrMetadata` is preserved when the `ColorSpace` is unchanged or output is linear.
+    /// - `Orientation` is preserved when `self.orientation().is_identity()`, and reset to
+    ///   [`Orientation::Identity`] when this resizer physically baked an orientation.
+    pub fn resize(
+        &mut self,
+        input: PixelView<'_>,
+        pulse: Option<&dyn Pulse>,
+    ) -> Result<PixelBuf, At<ResizeError>> {
+        if input.size() != (self.config.in_width, self.config.in_height) {
+            return Err(at!(ResizeError::ViewMismatch(
+                "input view dimensions do not match ResizeConfig"
+            )));
+        }
+        if input.format() != &self.config.input {
+            return Err(at!(ResizeError::ViewMismatch(
+                "input view PixelFormat does not match ResizeConfig.input"
+            )));
+        }
+        pulse
+            .unwrap_or(&NoPulse)
+            .check()
+            .map_err(|r| at!(ResizeError::Stopped(r)))?;
+
+        let (out_w, out_h) = self.expected_output_dims();
+        let out_fmt = self.config.output.clone();
+        let mut out_buf = if out_fmt.color().alpha() == AlphaMode::Opaque
+            && out_fmt.layout().order().has_alpha_slot()
+        {
+            PixelBuf::new(out_w, out_h, out_fmt)
+        } else {
+            PixelBuf::new_raw_zeroed(out_w, out_h, out_fmt)
+        }
+        .map_err_at(ResizeError::Buffer)?;
+
+        self.resize_into(input.reborrow(), out_buf.as_view_mut(), pulse)?;
+
+        if self.config.output.color() == self.config.input.color() {
+            if let Some(origin) = input.origin() {
+                out_buf.set_origin(origin.clone());
+            }
+            if let Some(hdr) = input.hdr_ref() {
+                out_buf.set_hdr(hdr.clone());
+            }
+        } else if self.config.output.transfer() == Some(Transfer::Linear)
+            && let Some(hdr) = input.hdr_ref()
+        {
+            out_buf.set_hdr(hdr.clone());
+        }
+
+        if self.stream.orientation().is_identity() {
+            out_buf.set_orientation(input.orientation());
+        } else {
+            out_buf.set_orientation(Orientation::Identity);
+        }
+
+        Ok(out_buf)
+    }
+
+    /// Resize a [`PixelView`] into a caller-owned [`PixelViewMut`].
+    ///
+    /// Pass `None` for `pulse` when cancellation and progress are not needed,
+    /// `Some(&pulse)` for a [`Pulse`](crate::Pulse), or
+    /// `Some(&StopOnly::borrowed(&stop))` for a bare [`Stop`](crate::Stop).
+    ///
+    /// Preserves row padding in strided outputs and works with multi-band
+    /// [`PixelBuf`] views. Works across all native sample types (`u8`, `u16`,
+    /// `f32`) including cross-depth conversions (`u8 <-> u16 <-> f32`). On
+    /// error or cancellation, discard the partial result; the resizer can be
+    /// reused cleanly on subsequent calls.
+    pub fn resize_into(
+        &mut self,
+        input: PixelView<'_>,
+        mut output: PixelViewMut<'_>,
+        pulse: Option<&dyn Pulse>,
+    ) -> Result<(), At<ResizeError>> {
+        if input.size() != (self.config.in_width, self.config.in_height) {
+            return Err(at!(ResizeError::ViewMismatch(
+                "input view dimensions do not match ResizeConfig"
+            )));
+        }
+        if input.format() != &self.config.input {
+            return Err(at!(ResizeError::ViewMismatch(
+                "input view PixelFormat does not match ResizeConfig.input"
+            )));
+        }
+        let (expected_w, expected_h) = self.expected_output_dims();
+        if output.size() != (expected_w, expected_h) {
+            return Err(at!(ResizeError::ViewMismatch(
+                "output view dimensions do not match ResizeConfig output"
+            )));
+        }
+        if output.format() != &self.config.output {
+            return Err(at!(ResizeError::ViewMismatch(
+                "output view PixelFormat does not match ResizeConfig.output"
+            )));
+        }
+
+        let in_sample = self.config.input_sample_type();
+        let out_sample = self.config.output_sample_type();
+        let in_w = u64::from(self.config.in_width);
+        let in_h = self.config.in_height;
+        let keeps_row_index = self.stream.orientation().keeps_row_index();
+        let total_orient_w = u64::from(self.config.total_output_width());
+        let orient_units = if keeps_row_index {
+            0
+        } else {
+            total_orient_w * u64::from(self.config.total_output_height())
+        };
+        let out_units = u64::from(expected_w) * u64::from(expected_h);
+        let sharpen_units = if self.config.post_sharpen > 0.0 && expected_w > 0 && expected_h > 0 {
+            8 * out_units
+        } else {
+            0
+        };
+        let blur_units = if self.config.post_blur_sigma > 0.0 && expected_w > 0 && expected_h > 0 {
+            8 * out_units
+        } else {
+            0
+        };
+        let total_units =
+            in_w * u64::from(in_h) + orient_units + out_units + sharpen_units + blur_units;
+
+        let mut work = WorkPulse::start(pulse, total_units)?;
+
+        self.stream.reset();
+        if !keeps_row_index {
+            self.stream.set_defer_orient_capture(true);
+        }
+        let mut out_y = 0u32;
+
+        for y in 0..in_h {
+            match in_sample {
+                SampleType::U8 => self
+                    .stream
+                    .push_row(input.row(y))
+                    .map_err_at(ResizeError::Stream)?,
+                SampleType::U16 => {
+                    let row = input
+                        .row_samples::<u16>(y)
+                        .map_err_at(ResizeError::Buffer)?;
+                    self.stream
+                        .push_row_u16(row)
+                        .map_err_at(ResizeError::Stream)?;
+                }
+                SampleType::F32 => {
+                    let row = input
+                        .row_samples::<f32>(y)
+                        .map_err_at(ResizeError::Buffer)?;
+                    self.stream
+                        .push_row_f32(row)
+                        .map_err_at(ResizeError::Stream)?;
+                }
+                _ => {
+                    return Err(at!(ResizeError::Config(ConfigError(
+                        "unsupported input sample type"
+                    ))));
+                }
+            }
+            work.step(in_w)?;
+            if !keeps_row_index {
+                let captured = self
+                    .stream
+                    .eagerly_capture_orient_rows_with_stop(work.stop())
+                    .map_err(|r| at!(ResizeError::Stopped(r)))?;
+                if captured > 0 {
+                    work.step(u64::from(captured) * total_orient_w)?;
+                }
+            }
+            self.drain_view_rows(
+                out_sample,
+                &mut output,
+                &mut out_y,
+                expected_w,
+                expected_h,
+                &mut work,
+            )?;
+        }
+
+        let (_, captured) = self
+            .stream
+            .finish_with_stop(work.stop())
+            .map_err(|r| at!(ResizeError::Stopped(r)))?;
+        if captured > 0 {
+            work.step(u64::from(captured) * total_orient_w)?;
+        }
+        self.drain_view_rows(
+            out_sample,
+            &mut output,
+            &mut out_y,
+            expected_w,
+            expected_h,
+            &mut work,
+        )?;
+        debug_assert_eq!(out_y, expected_h);
+
+        if self.config.post_sharpen > 0.0 || self.config.post_blur_sigma > 0.0 {
+            self.apply_post_filters_view(
+                out_sample,
+                &mut output,
+                expected_w,
+                expected_h,
+                &mut work,
+            )?;
+        }
+        work.finish()
+    }
+
+    fn drain_view_rows(
+        &mut self,
+        out_sample: SampleType,
+        output: &mut PixelViewMut<'_>,
+        out_y: &mut u32,
+        expected_w: u32,
+        expected_h: u32,
+        work: &mut WorkPulse<'_>,
+    ) -> Result<(), At<ResizeError>> {
+        let out_w = u64::from(expected_w);
+        while *out_y < expected_h {
+            let produced = match out_sample {
+                SampleType::U8 => self.stream.next_output_row_into(output.row_mut(*out_y)),
+                SampleType::U16 => {
+                    let dst = output
+                        .row_samples_mut::<u16>(*out_y)
+                        .map_err_at(ResizeError::Buffer)?;
+                    self.stream.next_output_row_u16_into(dst)
+                }
+                SampleType::F32 => {
+                    let dst = output
+                        .row_samples_mut::<f32>(*out_y)
+                        .map_err_at(ResizeError::Buffer)?;
+                    self.stream.next_output_row_f32_into(dst)
+                }
+                _ => {
+                    return Err(at!(ResizeError::Config(ConfigError(
+                        "unsupported output sample type"
+                    ))));
+                }
+            };
+            if !produced {
+                break;
+            }
+            *out_y += 1;
+            work.step(out_w)?;
+        }
+        Ok(())
+    }
+
+    fn apply_post_filters_view(
+        &self,
+        out_sample: SampleType,
+        output: &mut PixelViewMut<'_>,
+        w: u32,
+        h: u32,
+        work: &mut WorkPulse<'_>,
+    ) -> Result<(), At<ResizeError>> {
+        let channels = self.config.output.layout().channels();
+        let row_elems = w as usize * channels;
+        let total = row_elems * h as usize;
+        match out_sample {
+            SampleType::U8 => {
+                let mut buf = vec![0u8; total];
+                for y in 0..h {
+                    let start = y as usize * row_elems;
+                    buf[start..start + row_elems].copy_from_slice(output.row(y));
+                }
+                self.try_apply_post_filters_u8(&mut buf, w, h, channels, work)?;
+                for y in 0..h {
+                    let start = y as usize * row_elems;
+                    output
+                        .row_mut(y)
+                        .copy_from_slice(&buf[start..start + row_elems]);
+                }
+            }
+            SampleType::U16 => {
+                let mut buf = vec![0u16; total];
+                for y in 0..h {
+                    let start = y as usize * row_elems;
+                    let src = output
+                        .as_view()
+                        .row_samples::<u16>(y)
+                        .map_err_at(ResizeError::Buffer)?;
+                    buf[start..start + row_elems].copy_from_slice(src);
+                }
+                self.try_apply_post_filters_u16(&mut buf, w, h, channels, work)?;
+                for y in 0..h {
+                    let start = y as usize * row_elems;
+                    let dst = output
+                        .row_samples_mut::<u16>(y)
+                        .map_err_at(ResizeError::Buffer)?;
+                    dst.copy_from_slice(&buf[start..start + row_elems]);
+                }
+            }
+            SampleType::F32 => {
+                let mut buf = vec![0.0f32; total];
+                for y in 0..h {
+                    let start = y as usize * row_elems;
+                    let src = output
+                        .as_view()
+                        .row_samples::<f32>(y)
+                        .map_err_at(ResizeError::Buffer)?;
+                    buf[start..start + row_elems].copy_from_slice(src);
+                }
+                self.try_apply_post_filters_f32(&mut buf, w, h, channels, work)?;
+                for y in 0..h {
+                    let start = y as usize * row_elems;
+                    let dst = output
+                        .row_samples_mut::<f32>(y)
+                        .map_err_at(ResizeError::Buffer)?;
+                    dst.copy_from_slice(&buf[start..start + row_elems]);
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn try_apply_post_filters_u8(
+        &self,
+        output: &mut [u8],
+        w: u32,
+        h: u32,
+        channels: usize,
+        work: &mut WorkPulse<'_>,
+    ) -> Result<(), At<ResizeError>> {
+        if self.config.post_sharpen > 0.0 {
+            crate::blur::try_unsharp_mask_u8(
+                output,
+                w,
+                h,
+                channels,
+                self.config.post_sharpen,
+                self.config.post_sharpen * 0.5 + 0.5,
+                |px| work.step_raw(px * 4),
+            )
+            .map_err(|r| at!(ResizeError::Stopped(r)))?;
+        }
+        if self.config.post_blur_sigma > 0.0 {
+            crate::blur::try_blur_u8(output, w, h, channels, self.config.post_blur_sigma, |px| {
+                work.step_raw(px * 4)
+            })
+            .map_err(|r| at!(ResizeError::Stopped(r)))?;
+        }
+        Ok(())
+    }
+
+    fn try_apply_post_filters_u16(
+        &self,
+        output: &mut [u16],
+        w: u32,
+        h: u32,
+        channels: usize,
+        work: &mut WorkPulse<'_>,
+    ) -> Result<(), At<ResizeError>> {
+        if self.config.post_sharpen > 0.0 {
+            crate::blur::try_unsharp_mask_u16(
+                output,
+                w,
+                h,
+                channels,
+                self.config.post_sharpen,
+                self.config.post_sharpen * 0.5 + 0.5,
+                |px| work.step_raw(px * 4),
+            )
+            .map_err(|r| at!(ResizeError::Stopped(r)))?;
+        }
+        if self.config.post_blur_sigma > 0.0 {
+            crate::blur::try_blur_u16(output, w, h, channels, self.config.post_blur_sigma, |px| {
+                work.step_raw(px * 4)
+            })
+            .map_err(|r| at!(ResizeError::Stopped(r)))?;
+        }
+        Ok(())
+    }
+
+    fn try_apply_post_filters_f32(
+        &self,
+        output: &mut [f32],
+        w: u32,
+        h: u32,
+        channels: usize,
+        work: &mut WorkPulse<'_>,
+    ) -> Result<(), At<ResizeError>> {
+        if self.config.post_sharpen > 0.0 {
+            crate::blur::try_unsharp_mask_f32(
+                output,
+                w,
+                h,
+                channels,
+                self.config.post_sharpen,
+                self.config.post_sharpen * 0.5 + 0.5,
+                |px| work.step_raw(px * 4),
+            )
+            .map_err(|r| at!(ResizeError::Stopped(r)))?;
+        }
+        if self.config.post_blur_sigma > 0.0 {
+            crate::blur::try_blur_f32(output, w, h, channels, self.config.post_blur_sigma, |px| {
+                work.step_raw(px * 4)
+            })
+            .map_err(|r| at!(ResizeError::Stopped(r)))?;
+        }
+        Ok(())
+    }
+
+    fn apply_post_filters_u8(&self, output: &mut [u8], w: u32, h: u32, channels: usize) {
+        if self.config.post_sharpen > 0.0 {
+            crate::blur::unsharp_mask_u8(
+                output,
+                w,
+                h,
+                channels,
+                self.config.post_sharpen,
+                self.config.post_sharpen * 0.5 + 0.5,
+            );
+        }
+        if self.config.post_blur_sigma > 0.0 {
+            crate::blur::blur_u8(output, w, h, channels, self.config.post_blur_sigma);
+        }
+    }
+
+    fn apply_post_filters_u16(&self, output: &mut [u16], w: u32, h: u32, channels: usize) {
+        if self.config.post_sharpen > 0.0 {
+            crate::blur::unsharp_mask_u16(
+                output,
+                w,
+                h,
+                channels,
+                self.config.post_sharpen,
+                self.config.post_sharpen * 0.5 + 0.5,
+            );
+        }
+        if self.config.post_blur_sigma > 0.0 {
+            crate::blur::blur_u16(output, w, h, channels, self.config.post_blur_sigma);
+        }
+    }
+
+    fn apply_post_filters_f32(&self, output: &mut [f32], w: u32, h: u32, channels: usize) {
+        if self.config.post_sharpen > 0.0 {
+            crate::blur::unsharp_mask_f32(
+                output,
+                w,
+                h,
+                channels,
+                self.config.post_sharpen,
+                self.config.post_sharpen * 0.5 + 0.5,
+            );
+        }
+        if self.config.post_blur_sigma > 0.0 {
+            crate::blur::blur_f32(output, w, h, channels, self.config.post_blur_sigma);
+        }
+    }
+
+    // =========================================================================
+    // Low-level raw-slice helpers (same sample type in & out)
+    // =========================================================================
+
+    /// Low-level u8-to-u8 slice resize, allocating and returning a `Vec<u8>`.
+    ///
+    /// Prefer [`resize`](Self::resize) with [`PixelView`] for fallible,
+    /// cross-depth, metadata-preserving resizes.
     ///
     /// # Panics
-    /// Panics if the config uses `LinearF32` format (use [`resize_f32`](Self::resize_f32) instead).
-    pub fn resize(&mut self, input: &[u8]) -> Vec<u8> {
+    ///
+    /// Panics if either `config.input` or `config.output` is not `SampleType::U8`,
+    /// or if `input` is shorter than required by `in_height` and `in_stride`.
+    pub fn resize_u8(&mut self, input: &[u8]) -> Vec<u8> {
         assert!(
-            self.config.input.layout().sample() == SampleType::U8,
-            "resize() requires Srgb8 format; use resize_f32() for LinearF32 or resize_u16() for Encoded16"
+            self.config.input.layout().sample() == SampleType::U8
+                && self.config.output.layout().sample() == SampleType::U8,
+            "resize_u8() requires U8 input and output; use resize(PixelView) for cross-depth"
         );
-        let len = self.config.total_output_len();
+        let (out_w, out_h) = self.expected_output_dims();
+        let len = (out_w as usize) * (out_h as usize) * self.config.output.layout().channels();
         let mut output = proven::alloc_output::<u8>(len);
-        self.resize_into(input, &mut output);
+        self.resize_u8_into(input, &mut output);
         output
     }
 
-    /// Resize a u8 image into a caller-provided buffer.
+    /// Low-level u8-to-u8 slice resize into a caller-provided buffer.
     ///
     /// # Panics
-    /// Panics if the config uses `LinearF32` format.
-    pub fn resize_into(&mut self, input: &[u8], output: &mut [u8]) {
+    ///
+    /// Panics if either `config.input` or `config.output` is not `SampleType::U8`,
+    /// or if either slice is too short.
+    pub fn resize_u8_into(&mut self, input: &[u8], output: &mut [u8]) {
         assert!(
-            self.config.input.layout().sample() == SampleType::U8,
-            "resize_into() requires Srgb8 format; use resize_f32_into() for LinearF32 or resize_u16_into() for Encoded16"
+            self.config.input.layout().sample() == SampleType::U8
+                && self.config.output.layout().sample() == SampleType::U8,
+            "resize_u8_into() requires U8 input and output; use resize_into(PixelView, PixelViewMut) for cross-depth"
         );
         let config = &self.config;
         let in_stride = config.effective_in_stride();
         let in_row_len = config.input_row_len();
-        let out_row_len = config.total_output_row_len();
-        let channels = config.input.layout().channels();
+        let (out_w, out_h) = self.expected_output_dims();
+        let out_channels = config.output.layout().channels();
+        let out_row_len = out_w as usize * out_channels;
         let in_h = config.in_height as usize;
-        let out_h = config.total_output_height() as usize;
 
-        // Reset the cached stream and push/drain all rows through it.
         self.stream.reset();
         let mut out_y = 0usize;
         for y in 0..in_h {
@@ -219,145 +950,53 @@ impl<B: Background> Resizer<B> {
             output[start..start + out_row_len].copy_from_slice(row);
             out_y += 1;
         }
-        debug_assert_eq!(out_y, out_h);
+        debug_assert_eq!(out_y, out_h as usize);
 
-        // Post-resize sharpening (unsharp mask).
-        if config.post_sharpen > 0.0 {
-            crate::blur::unsharp_mask_u8(
-                output,
-                config.total_output_width(),
-                config.total_output_height(),
-                channels,
-                config.post_sharpen,
-                config.post_sharpen * 0.5 + 0.5, // sigma scales with amount
-            );
-        }
-
-        // Post-resize blur (applies after sharpening).
-        if config.post_blur_sigma > 0.0 {
-            crate::blur::blur_u8(
-                output,
-                config.total_output_width(),
-                config.total_output_height(),
-                channels,
-                config.post_blur_sigma,
-            );
-        }
+        self.apply_post_filters_u8(output, out_w, out_h, out_channels);
     }
 
-    /// Resize an f32 image, allocating and returning the output.
+    /// Low-level u16-to-u16 slice resize, allocating and returning a `Vec<u16>`.
+    ///
+    /// Dispatches natively on the descriptor's transfer (`Srgb`, `Linear`,
+    /// `Bt709`, `Pq`, `Hlg`). Prefer [`resize`](Self::resize) with [`PixelView`]
+    /// for fallible, cross-depth, metadata-preserving resizes.
     ///
     /// # Panics
-    /// Panics if the config uses `Srgb8` format (use [`resize`](Self::resize) instead).
-    pub fn resize_f32(&mut self, input: &[f32]) -> Vec<f32> {
-        assert!(
-            self.config.input.layout().sample() == SampleType::F32,
-            "resize_f32() requires LinearF32 format; use resize() for Srgb8 or resize_u16() for Encoded16"
-        );
-        let len = self.config.total_output_len();
-        let mut output = vec![0.0f32; len];
-        self.resize_f32_into(input, &mut output);
-        output
-    }
-
-    /// Resize an f32 image into a caller-provided buffer.
     ///
-    /// # Panics
-    /// Panics if the config uses `Srgb8` format.
-    pub fn resize_f32_into(&mut self, input: &[f32], output: &mut [f32]) {
-        assert!(
-            self.config.input.layout().sample() == SampleType::F32,
-            "resize_f32_into() requires LinearF32 format; use resize_into() for Srgb8 or resize_u16_into() for Encoded16"
-        );
-        let config = &self.config;
-        let in_stride = config.effective_in_stride();
-        let in_row_len = config.input_row_len();
-        let out_row_len = config.total_output_row_len();
-        let out_channels = config.output.layout().channels();
-        let in_h = config.in_height as usize;
-        let out_h = config.total_output_height() as usize;
-
-        self.stream.reset();
-        let mut out_y = 0usize;
-        for y in 0..in_h {
-            self.stream
-                .push_row_f32(&input[y * in_stride..y * in_stride + in_row_len])
-                .expect("push_row_f32 failed in fullframe delegation");
-            while let Some(row) = self.stream.next_output_row_f32() {
-                let start = out_y * out_row_len;
-                output[start..start + out_row_len].copy_from_slice(row);
-                out_y += 1;
-            }
-        }
-        let remaining = self.stream.finish();
-        for _ in 0..remaining {
-            let row = self
-                .stream
-                .next_output_row_f32()
-                .expect("finish promised remaining rows");
-            let start = out_y * out_row_len;
-            output[start..start + out_row_len].copy_from_slice(row);
-            out_y += 1;
-        }
-        debug_assert_eq!(out_y, out_h);
-
-        // Post-resize sharpening (unsharp mask).
-        if config.post_sharpen > 0.0 {
-            crate::blur::unsharp_mask_f32(
-                output,
-                config.total_output_width(),
-                config.total_output_height(),
-                out_channels,
-                config.post_sharpen,
-                config.post_sharpen * 0.5 + 0.5,
-            );
-        }
-
-        // Post-resize blur.
-        if config.post_blur_sigma > 0.0 {
-            crate::blur::blur_f32(
-                output,
-                config.total_output_width(),
-                config.total_output_height(),
-                out_channels,
-                config.post_blur_sigma,
-            );
-        }
-    }
-
-    /// Resize a u16 image, allocating and returning the output.
-    ///
-    /// Uses the sRGB transfer function to linearize u16 values (0-65535) before
-    /// filtering in f32 linear-light space, then re-encodes to u16.
-    ///
-    /// # Panics
-    /// Panics if the config doesn't use `Encoded16` format.
+    /// Panics if either `config.input` or `config.output` is not `SampleType::U16`,
+    /// or if `input` is too short.
     pub fn resize_u16(&mut self, input: &[u16]) -> Vec<u16> {
         assert!(
-            self.config.input.layout().sample() == SampleType::U16,
-            "resize_u16() requires Encoded16 format"
+            self.config.input.layout().sample() == SampleType::U16
+                && self.config.output.layout().sample() == SampleType::U16,
+            "resize_u16() requires U16 input and output; use resize(PixelView) for cross-depth"
         );
-        let len = self.config.total_output_len();
+        let (out_w, out_h) = self.expected_output_dims();
+        let len = (out_w as usize) * (out_h as usize) * self.config.output.layout().channels();
         let mut output = vec![0u16; len];
         self.resize_u16_into(input, &mut output);
         output
     }
 
-    /// Resize a u16 image into a caller-provided buffer.
+    /// Low-level u16-to-u16 slice resize into a caller-provided buffer.
     ///
     /// # Panics
-    /// Panics if the config doesn't use `Encoded16` format.
+    ///
+    /// Panics if either `config.input` or `config.output` is not `SampleType::U16`,
+    /// or if either slice is too short.
     pub fn resize_u16_into(&mut self, input: &[u16], output: &mut [u16]) {
         assert!(
-            self.config.input.layout().sample() == SampleType::U16,
-            "resize_u16_into() requires Encoded16 format"
+            self.config.input.layout().sample() == SampleType::U16
+                && self.config.output.layout().sample() == SampleType::U16,
+            "resize_u16_into() requires U16 input and output; use resize_into(PixelView, PixelViewMut) for cross-depth"
         );
         let config = &self.config;
         let in_stride = config.effective_in_stride();
         let in_row_len = config.input_row_len();
-        let out_row_len = config.total_output_row_len();
+        let (out_w, out_h) = self.expected_output_dims();
+        let out_channels = config.output.layout().channels();
+        let out_row_len = out_w as usize * out_channels;
         let in_h = config.in_height as usize;
-        let out_h = config.total_output_height() as usize;
 
         self.stream.reset();
         let mut out_y = 0usize;
@@ -381,1139 +1020,79 @@ impl<B: Background> Resizer<B> {
             output[start..start + out_row_len].copy_from_slice(row);
             out_y += 1;
         }
-        debug_assert_eq!(out_y, out_h);
+        debug_assert_eq!(out_y, out_h as usize);
+
+        self.apply_post_filters_u16(output, out_w, out_h, out_channels);
     }
 
-    // =========================================================================
-    // Cross-format resize methods
-    // =========================================================================
-
-    /// Resize u8 input to f32 output, allocating and returning the output.
-    pub fn resize_u8_to_f32(&mut self, input: &[u8]) -> Vec<f32> {
-        assert!(
-            self.config.input.layout().sample() == SampleType::U8,
-            "input must be u8"
-        );
-        assert!(
-            self.config.output.layout().sample() == SampleType::F32,
-            "output must be LinearF32"
-        );
-        let len = self.config.total_output_len();
-        let mut output = vec![0.0f32; len];
-        self.resize_u8_to_f32_into(input, &mut output);
-        output
-    }
-
-    /// Resize u8 input to f32 output into a caller-provided buffer.
-    pub fn resize_u8_to_f32_into(&mut self, input: &[u8], output: &mut [f32]) {
-        assert!(
-            self.config.input.layout().sample() == SampleType::U8,
-            "input must be u8"
-        );
-        assert!(
-            self.config.output.layout().sample() == SampleType::F32,
-            "output must be LinearF32"
-        );
-        let config = &self.config;
-        let in_stride = config.effective_in_stride();
-        let in_row_len = config.input_row_len();
-        let out_row_len = config.total_output_row_len();
-        let in_h = config.in_height as usize;
-        let out_h = config.total_output_height() as usize;
-
-        self.stream.reset();
-        let mut out_y = 0usize;
-        for y in 0..in_h {
-            self.stream
-                .push_row(&input[y * in_stride..y * in_stride + in_row_len])
-                .expect("push_row failed in cross-format resize");
-            while let Some(row) = self.stream.next_output_row_f32() {
-                let start = out_y * out_row_len;
-                output[start..start + out_row_len].copy_from_slice(row);
-                out_y += 1;
-            }
-        }
-        let remaining = self.stream.finish();
-        for _ in 0..remaining {
-            let row = self
-                .stream
-                .next_output_row_f32()
-                .expect("finish promised remaining rows");
-            let start = out_y * out_row_len;
-            output[start..start + out_row_len].copy_from_slice(row);
-            out_y += 1;
-        }
-        debug_assert_eq!(out_y, out_h);
-    }
-
-    /// Resize f32 input to u8 output, allocating and returning the output.
-    pub fn resize_f32_to_u8(&mut self, input: &[f32]) -> Vec<u8> {
-        assert!(
-            self.config.input.layout().sample() == SampleType::F32,
-            "input must be f32"
-        );
-        assert!(
-            self.config.output.layout().sample() == SampleType::U8,
-            "output must be u8"
-        );
-        let len = self.config.total_output_len();
-        let mut output = proven::alloc_output::<u8>(len);
-        self.resize_f32_to_u8_into(input, &mut output);
-        output
-    }
-
-    /// Resize f32 input to u8 output into a caller-provided buffer.
-    pub fn resize_f32_to_u8_into(&mut self, input: &[f32], output: &mut [u8]) {
-        assert!(
-            self.config.input.layout().sample() == SampleType::F32,
-            "input must be f32"
-        );
-        assert!(
-            self.config.output.layout().sample() == SampleType::U8,
-            "output must be u8"
-        );
-        let config = &self.config;
-        let in_stride = config.effective_in_stride();
-        let in_row_len = config.input_row_len();
-        let out_row_len = config.total_output_row_len();
-        let in_h = config.in_height as usize;
-        let out_h = config.total_output_height() as usize;
-
-        self.stream.reset();
-        let mut out_y = 0usize;
-        for y in 0..in_h {
-            self.stream
-                .push_row_f32(&input[y * in_stride..y * in_stride + in_row_len])
-                .expect("push_row_f32 failed in cross-format resize");
-            while let Some(row) = self.stream.next_output_row() {
-                let start = out_y * out_row_len;
-                output[start..start + out_row_len].copy_from_slice(row);
-                out_y += 1;
-            }
-        }
-        let remaining = self.stream.finish();
-        for _ in 0..remaining {
-            let row = self
-                .stream
-                .next_output_row()
-                .expect("finish promised remaining rows");
-            let start = out_y * out_row_len;
-            output[start..start + out_row_len].copy_from_slice(row);
-            out_y += 1;
-        }
-        debug_assert_eq!(out_y, out_h);
-    }
-
-    /// Resize u8 input to u16 output, allocating and returning the output.
-    pub fn resize_u8_to_u16(&mut self, input: &[u8]) -> Vec<u16> {
-        assert!(
-            self.config.input.layout().sample() == SampleType::U8,
-            "input must be u8"
-        );
-        assert!(
-            self.config.output.layout().sample() == SampleType::U16,
-            "output must be Encoded16"
-        );
-        let len = self.config.total_output_len();
-        let mut output = vec![0u16; len];
-        self.resize_u8_to_u16_into(input, &mut output);
-        output
-    }
-
-    /// Resize u8 input to u16 output into a caller-provided buffer.
-    pub fn resize_u8_to_u16_into(&mut self, input: &[u8], output: &mut [u16]) {
-        assert!(
-            self.config.input.layout().sample() == SampleType::U8,
-            "input must be u8"
-        );
-        assert!(
-            self.config.output.layout().sample() == SampleType::U16,
-            "output must be Encoded16"
-        );
-        let config = &self.config;
-        let in_stride = config.effective_in_stride();
-        let in_row_len = config.input_row_len();
-        let out_row_len = config.total_output_row_len();
-        let in_h = config.in_height as usize;
-        let out_h = config.total_output_height() as usize;
-
-        self.stream.reset();
-        let mut out_y = 0usize;
-        for y in 0..in_h {
-            self.stream
-                .push_row(&input[y * in_stride..y * in_stride + in_row_len])
-                .expect("push_row failed in cross-format resize");
-            while let Some(row) = self.stream.next_output_row_u16() {
-                let start = out_y * out_row_len;
-                output[start..start + out_row_len].copy_from_slice(row);
-                out_y += 1;
-            }
-        }
-        let remaining = self.stream.finish();
-        for _ in 0..remaining {
-            let row = self
-                .stream
-                .next_output_row_u16()
-                .expect("finish promised remaining rows");
-            let start = out_y * out_row_len;
-            output[start..start + out_row_len].copy_from_slice(row);
-            out_y += 1;
-        }
-        debug_assert_eq!(out_y, out_h);
-    }
-
-    /// Resize u16 input to u8 output, allocating and returning the output.
-    pub fn resize_u16_to_u8(&mut self, input: &[u16]) -> Vec<u8> {
-        assert!(
-            self.config.input.layout().sample() == SampleType::U16,
-            "input must be u16"
-        );
-        assert!(
-            self.config.output.layout().sample() == SampleType::U8,
-            "output must be u8"
-        );
-        let len = self.config.total_output_len();
-        let mut output = proven::alloc_output::<u8>(len);
-        self.resize_u16_to_u8_into(input, &mut output);
-        output
-    }
-
-    /// Resize u16 input to u8 output into a caller-provided buffer.
-    pub fn resize_u16_to_u8_into(&mut self, input: &[u16], output: &mut [u8]) {
-        assert!(
-            self.config.input.layout().sample() == SampleType::U16,
-            "input must be u16"
-        );
-        assert!(
-            self.config.output.layout().sample() == SampleType::U8,
-            "output must be u8"
-        );
-        let config = &self.config;
-        let in_stride = config.effective_in_stride();
-        let in_row_len = config.input_row_len();
-        let out_row_len = config.total_output_row_len();
-        let in_h = config.in_height as usize;
-        let out_h = config.total_output_height() as usize;
-
-        self.stream.reset();
-        let mut out_y = 0usize;
-        for y in 0..in_h {
-            self.stream
-                .push_row_u16(&input[y * in_stride..y * in_stride + in_row_len])
-                .expect("push_row_u16 failed in cross-format resize");
-            while let Some(row) = self.stream.next_output_row() {
-                let start = out_y * out_row_len;
-                output[start..start + out_row_len].copy_from_slice(row);
-                out_y += 1;
-            }
-        }
-        let remaining = self.stream.finish();
-        for _ in 0..remaining {
-            let row = self
-                .stream
-                .next_output_row()
-                .expect("finish promised remaining rows");
-            let start = out_y * out_row_len;
-            output[start..start + out_row_len].copy_from_slice(row);
-            out_y += 1;
-        }
-        debug_assert_eq!(out_y, out_h);
-    }
-
-    /// Resize u16 input to f32 output, allocating and returning the output.
-    pub fn resize_u16_to_f32(&mut self, input: &[u16]) -> Vec<f32> {
-        assert!(
-            self.config.input.layout().sample() == SampleType::U16,
-            "input must be u16"
-        );
-        assert!(
-            self.config.output.layout().sample() == SampleType::F32,
-            "output must be LinearF32"
-        );
-        let len = self.config.total_output_len();
-        let mut output = vec![0.0f32; len];
-        self.resize_u16_to_f32_into(input, &mut output);
-        output
-    }
-
-    /// Resize u16 input to f32 output into a caller-provided buffer.
-    pub fn resize_u16_to_f32_into(&mut self, input: &[u16], output: &mut [f32]) {
-        assert!(
-            self.config.input.layout().sample() == SampleType::U16,
-            "input must be u16"
-        );
-        assert!(
-            self.config.output.layout().sample() == SampleType::F32,
-            "output must be LinearF32"
-        );
-        let config = &self.config;
-        let in_stride = config.effective_in_stride();
-        let in_row_len = config.input_row_len();
-        let out_row_len = config.total_output_row_len();
-        let in_h = config.in_height as usize;
-        let out_h = config.total_output_height() as usize;
-
-        self.stream.reset();
-        let mut out_y = 0usize;
-        for y in 0..in_h {
-            self.stream
-                .push_row_u16(&input[y * in_stride..y * in_stride + in_row_len])
-                .expect("push_row_u16 failed in cross-format resize");
-            while let Some(row) = self.stream.next_output_row_f32() {
-                let start = out_y * out_row_len;
-                output[start..start + out_row_len].copy_from_slice(row);
-                out_y += 1;
-            }
-        }
-        let remaining = self.stream.finish();
-        for _ in 0..remaining {
-            let row = self
-                .stream
-                .next_output_row_f32()
-                .expect("finish promised remaining rows");
-            let start = out_y * out_row_len;
-            output[start..start + out_row_len].copy_from_slice(row);
-            out_y += 1;
-        }
-        debug_assert_eq!(out_y, out_h);
-    }
-
-    /// Resize f32 input to u16 output, allocating and returning the output.
-    pub fn resize_f32_to_u16(&mut self, input: &[f32]) -> Vec<u16> {
-        assert!(
-            self.config.input.layout().sample() == SampleType::F32,
-            "input must be f32"
-        );
-        assert!(
-            self.config.output.layout().sample() == SampleType::U16,
-            "output must be Encoded16"
-        );
-        let len = self.config.total_output_len();
-        let mut output = vec![0u16; len];
-        self.resize_f32_to_u16_into(input, &mut output);
-        output
-    }
-
-    /// Resize f32 input to u16 output into a caller-provided buffer.
-    pub fn resize_f32_to_u16_into(&mut self, input: &[f32], output: &mut [u16]) {
-        assert!(
-            self.config.input.layout().sample() == SampleType::F32,
-            "input must be f32"
-        );
-        assert!(
-            self.config.output.layout().sample() == SampleType::U16,
-            "output must be Encoded16"
-        );
-        let config = &self.config;
-        let in_stride = config.effective_in_stride();
-        let in_row_len = config.input_row_len();
-        let out_row_len = config.total_output_row_len();
-        let in_h = config.in_height as usize;
-        let out_h = config.total_output_height() as usize;
-
-        self.stream.reset();
-        let mut out_y = 0usize;
-        for y in 0..in_h {
-            self.stream
-                .push_row_f32(&input[y * in_stride..y * in_stride + in_row_len])
-                .expect("push_row_f32 failed in cross-format resize");
-            while let Some(row) = self.stream.next_output_row_u16() {
-                let start = out_y * out_row_len;
-                output[start..start + out_row_len].copy_from_slice(row);
-                out_y += 1;
-            }
-        }
-        let remaining = self.stream.finish();
-        for _ in 0..remaining {
-            let row = self
-                .stream
-                .next_output_row_u16()
-                .expect("finish promised remaining rows");
-            let start = out_y * out_row_len;
-            output[start..start + out_row_len].copy_from_slice(row);
-            out_y += 1;
-        }
-        debug_assert_eq!(out_y, out_h);
-    }
-}
-
-// =============================================================================
-// imgref + rgb crate integration
-// =============================================================================
-//
-// All 4-channel pixel types (RGBA, BGRA, ARGB, ABGR) work identically because
-// the pipeline is channel-order-agnostic. The `rgb` crate's ComponentSlice trait
-// gives us zero-copy &[u8] access to any pixel type.
-
-#[allow(deprecated)] // rgb::ComponentSlice deprecated but still needed for public API compat
-mod imgref_impl {
-    #[cfg(not(feature = "std"))]
-    use alloc::{vec, vec::Vec};
-
-    use crate::pixel::ResizeConfig;
-    use crate::streaming::StreamingResize;
-    use imgref::{Img, ImgRef, ImgVec};
-    use rgb::ComponentSlice;
-    use zenpixels::PixelFormat;
-
-    /// Resize a 4-channel u8 image. Works with any pixel type that implements
-    /// `ComponentSlice` (RGBA, BGRA, ARGB, ABGR from the `rgb` crate).
+    /// Low-level f32-to-f32 slice resize, allocating and returning a `Vec<f32>`.
     ///
-    /// Channel order is preserved — the pipeline doesn't care whether
-    /// the bytes represent RGBA or BGRA.
-    pub fn resize_4ch<P>(
-        img: ImgRef<P>,
-        out_width: u32,
-        out_height: u32,
-        format: impl Into<PixelFormat>,
-        config: &ResizeConfig,
-    ) -> ImgVec<P>
-    where
-        P: Copy + ComponentSlice<u8> + Default,
-    {
-        let format = format.into();
-        assert_eq!(core::mem::size_of::<P>(), 4, "pixel type must be 4 bytes");
-        assert_eq!(format.layout().channels(), 4, "format must be 4-channel");
-
-        let mut cfg = config.clone();
-        cfg.in_width = img.width() as u32;
-        cfg.in_height = img.height() as u32;
-        cfg.out_width = out_width;
-        cfg.out_height = out_height;
-        cfg.input = format.clone();
-        cfg.output = format;
-        cfg.in_stride = 0;
-
-        let mut resizer = StreamingResize::new(&cfg);
-
-        let w = img.width();
-        let mut row_buf = vec![0u8; w.checked_mul(4).expect("resize_4ch: row_buf size overflow")];
-        let out_row_len = cfg.output_row_len();
-        let out_pixel_count = (out_width as usize)
-            .checked_mul(out_height as usize)
-            .expect("resize_4ch: out_width * out_height overflows usize");
-        let mut out_pixels = Vec::with_capacity(out_pixel_count);
-        for row in img.rows() {
-            for (px, chunk) in row.iter().zip(row_buf.as_chunks_mut::<4>().0) {
-                chunk.copy_from_slice(px.as_slice());
-            }
-            resizer.push_row(&row_buf).unwrap();
-            while let Some(out_row) = resizer.next_output_row() {
-                debug_assert_eq!(out_row.len(), out_row_len);
-                for chunk in out_row.as_chunks::<4>().0 {
-                    let mut px = P::default();
-                    px.as_mut_slice().copy_from_slice(chunk);
-                    out_pixels.push(px);
-                }
-            }
-        }
-        resizer.finish();
-        while let Some(out_row) = resizer.next_output_row() {
-            debug_assert_eq!(out_row.len(), out_row_len);
-            for chunk in out_row.as_chunks::<4>().0 {
-                let mut px = P::default();
-                px.as_mut_slice().copy_from_slice(chunk);
-                out_pixels.push(px);
-            }
-        }
-
-        Img::new(out_pixels, out_width as usize, out_height as usize)
-    }
-
-    /// Resize a 3-channel u8 image. Works with `rgb::RGB<u8>`, `rgb::BGR<u8>`, etc.
-    pub fn resize_3ch<P>(
-        img: ImgRef<P>,
-        out_width: u32,
-        out_height: u32,
-        config: &ResizeConfig,
-    ) -> ImgVec<P>
-    where
-        P: Copy + ComponentSlice<u8> + Default,
-    {
-        assert_eq!(core::mem::size_of::<P>(), 3, "pixel type must be 3 bytes");
-
-        let mut cfg = config.clone();
-        cfg.in_width = img.width() as u32;
-        cfg.in_height = img.height() as u32;
-        cfg.out_width = out_width;
-        cfg.out_height = out_height;
-        cfg.input = PixelFormat::RGB8_SRGB;
-        cfg.output = PixelFormat::RGB8_SRGB;
-        cfg.in_stride = 0;
-
-        let mut resizer = StreamingResize::new(&cfg);
-
-        let w = img.width();
-        let mut row_buf = vec![0u8; w.checked_mul(3).expect("resize_3ch: row_buf size overflow")];
-        let out_row_len = cfg.output_row_len();
-        let out_pixel_count = (out_width as usize)
-            .checked_mul(out_height as usize)
-            .expect("resize_3ch: out_width * out_height overflows usize");
-        let mut out_pixels = Vec::with_capacity(out_pixel_count);
-        for row in img.rows() {
-            for (px, chunk) in row.iter().zip(row_buf.as_chunks_mut::<3>().0) {
-                chunk.copy_from_slice(px.as_slice());
-            }
-            resizer.push_row(&row_buf).unwrap();
-            while let Some(out_row) = resizer.next_output_row() {
-                debug_assert_eq!(out_row.len(), out_row_len);
-                for chunk in out_row.as_chunks::<3>().0 {
-                    let mut px = P::default();
-                    px.as_mut_slice().copy_from_slice(chunk);
-                    out_pixels.push(px);
-                }
-            }
-        }
-        resizer.finish();
-        while let Some(out_row) = resizer.next_output_row() {
-            debug_assert_eq!(out_row.len(), out_row_len);
-            for chunk in out_row.as_chunks::<3>().0 {
-                let mut px = P::default();
-                px.as_mut_slice().copy_from_slice(chunk);
-                out_pixels.push(px);
-            }
-        }
-
-        Img::new(out_pixels, out_width as usize, out_height as usize)
-    }
-
-    /// Resize a grayscale u8 image.
-    pub fn resize_gray8(
-        img: ImgRef<u8>,
-        out_width: u32,
-        out_height: u32,
-        config: &ResizeConfig,
-    ) -> ImgVec<u8> {
-        let mut cfg = config.clone();
-        cfg.in_width = img.width() as u32;
-        cfg.in_height = img.height() as u32;
-        cfg.out_width = out_width;
-        cfg.out_height = out_height;
-        cfg.input = PixelFormat::GRAY8_SRGB;
-        cfg.output = PixelFormat::GRAY8_SRGB;
-        cfg.in_stride = 0;
-
-        let mut resizer = StreamingResize::new(&cfg);
-
-        let out_pixel_count = (out_width as usize)
-            .checked_mul(out_height as usize)
-            .expect("resize_gray8: out_width * out_height overflows usize");
-        let mut out_buf = Vec::with_capacity(out_pixel_count);
-        for row in img.rows() {
-            resizer.push_row(row).unwrap();
-            while let Some(out_row) = resizer.next_output_row() {
-                out_buf.extend_from_slice(out_row);
-            }
-        }
-        resizer.finish();
-        while let Some(out_row) = resizer.next_output_row() {
-            out_buf.extend_from_slice(out_row);
-        }
-
-        Img::new(out_buf, out_width as usize, out_height as usize)
-    }
-}
-
-pub use imgref_impl::{resize_3ch, resize_4ch, resize_gray8};
-
-// =============================================================================
-// H-first streaming resize (experimental)
-// =============================================================================
-
-/// H-first streaming resize for sRGB u8 4ch.
-///
-/// Unlike `StreamingResize` (V-first), this applies the H-filter to each input
-/// row on arrival, storing the narrowed result in a ring buffer. The V-filter
-/// then operates on `out_width`-wide rows instead of `in_width`-wide rows.
-///
-/// For heavy downscale (large width reduction), this is significantly faster
-/// because the V-filter processes 1/N the data (where N = in_width / out_width).
-///
-/// This is a proof-of-concept for benchmarking. It only supports:
-/// - u8 RGBA/RGBX 4ch, sRGB, no linearization, no compositing, no crop, no padding.
-///
-/// # Errors
-///
-/// Returns an error if the configuration fails [`ResizeConfig::validate`], the
-/// input is too small, or buffer arithmetic would overflow `usize`.
-///
-/// # Panics
-///
-/// Panics if the channel count is not 4 or if the input slice is shorter than
-/// `in_width * in_height * 4`.
-pub fn resize_hfirst_streaming(
-    config: &ResizeConfig,
-    input: &[u8],
-) -> Result<Vec<u8>, &'static str> {
-    config.validate()?;
-    assert_eq!(config.channels(), 4, "H-first streaming only supports 4ch");
-
-    let filter = InterpolationDetails::create(config.filter);
-    let v_weights = I16WeightTable::new(config.in_height, config.out_height, &filter);
-    let h_weights = I16WeightTable::new(config.in_width, config.out_width, &filter);
-
-    // Dispatch on `v_weights.max_taps` once at function entry. Each tier picks
-    // a stack-array size N tuned to the actual workload: bilinear/bicubic at
-    // upscale fits N=8, Lanczos at modest downscale fits N=16, Lanczos-3 at 4×
-    // downscale fits N=32, and extreme downscales fall through to the heap path.
-    //
-    // Compared to a single per-iteration `if tap_count <= 32` branch, this:
-    // - sizes the stack array to the actual need (8/16/32 = 128/256/512 bytes)
-    // - lifts the branch out of the inner loop entirely
-    // - lets the compiler specialize gather-loop unrolling per N
-    let max_taps = v_weights.max_taps;
-    if max_taps <= 8 {
-        resize_hfirst_streaming_inner::<8>(config, input, h_weights, v_weights)
-    } else if max_taps <= 16 {
-        resize_hfirst_streaming_inner::<16>(config, input, h_weights, v_weights)
-    } else if max_taps <= 32 {
-        resize_hfirst_streaming_inner::<32>(config, input, h_weights, v_weights)
-    } else {
-        resize_hfirst_streaming_heap(config, input, h_weights, v_weights)
-    }
-}
-
-/// Inner implementation generic over the stack-array size `N`. Caller must
-/// guarantee `v_weights.max_taps <= N` so every per-row `tap_count <= N` slice
-/// fits in the stack buffer.
-fn resize_hfirst_streaming_inner<const N: usize>(
-    config: &ResizeConfig,
-    input: &[u8],
-    h_weights: I16WeightTable,
-    v_weights: I16WeightTable,
-) -> Result<Vec<u8>, &'static str> {
-    let channels = config.channels();
-    let in_w = config.in_width as usize;
-    let in_h = config.in_height as usize;
-    let out_w = config.out_width as usize;
-    let out_h = config.out_height as usize;
-    let in_row_len = in_w
-        .checked_mul(channels)
-        .ok_or("input row length overflows usize")?;
-    let out_row_len = out_w
-        .checked_mul(channels)
-        .ok_or("output row length overflows usize")?;
-
-    let cache_size = v_weights
-        .max_taps
-        .checked_add(2)
-        .ok_or("v_weights cache size overflows usize")?;
-    let mut ring: Vec<Vec<u8>> = (0..cache_size).map(|_| vec![0u8; out_row_len]).collect();
-
-    let total_output = out_row_len
-        .checked_mul(out_h)
-        .ok_or("output buffer size overflows usize")?;
-    let mut output = vec![0u8; total_output];
-    let mut input_rows_pushed = 0u32;
-    let mut output_rows_produced = 0u32;
-
-    let h_padding = h_weights
-        .groups4
-        .checked_mul(16)
-        .ok_or("h_padding overflows usize")?;
-    let padded_len = in_row_len
-        .checked_add(h_padding)
-        .ok_or("padded row length overflows usize")?;
-
-    for y in 0..in_h {
-        let slot = y % cache_size;
-        let row_off = y
-            .checked_mul(in_row_len)
-            .ok_or("row offset overflows usize")?;
-        let in_row = &input[row_off..row_off + padded_len.min(input.len() - row_off)];
-        simd::filter_h_u8_i16(in_row, &mut ring[slot], &h_weights, channels);
-        input_rows_pushed += 1;
-
-        loop {
-            if output_rows_produced >= out_h as u32 {
-                break;
-            }
-            let out_y = output_rows_produced as usize;
-            let left = v_weights.left[out_y];
-            let tap_count = v_weights.tap_count(out_y);
-            let weights = v_weights.weights(out_y);
-
-            let last_needed = (left + tap_count as i32 - 1).clamp(0, in_h as i32 - 1) as u32;
-            if last_needed >= input_rows_pushed {
-                break;
-            }
-
-            let out_start = out_y
-                .checked_mul(out_row_len)
-                .ok_or("output offset overflows usize")?;
-            // Caller's dispatch guarantees `tap_count <= N`. Stack array
-            // sized to N is allocation-free per inner iteration.
-            let empty: &[u8] = &[];
-            let mut stack_refs: [&[u8]; N] = [empty; N];
-            for (t, slot) in stack_refs.iter_mut().enumerate().take(tap_count) {
-                let in_y = (left + t as i32).clamp(0, in_h as i32 - 1) as usize;
-                *slot = &ring[in_y % cache_size];
-            }
-            simd::filter_v_row_u8_i16(
-                &stack_refs[..tap_count],
-                &mut output[out_start..out_start + out_row_len],
-                weights,
-            );
-            output_rows_produced += 1;
-        }
-    }
-
-    while (output_rows_produced as usize) < out_h {
-        let out_y = output_rows_produced as usize;
-        let left = v_weights.left[out_y];
-        let tap_count = v_weights.tap_count(out_y);
-        let weights = v_weights.weights(out_y);
-
-        let out_start = out_y
-            .checked_mul(out_row_len)
-            .ok_or("output offset overflows usize")?;
-        let empty: &[u8] = &[];
-        let mut stack_refs: [&[u8]; N] = [empty; N];
-        for (t, slot) in stack_refs.iter_mut().enumerate().take(tap_count) {
-            let in_y = (left + t as i32).clamp(0, in_h as i32 - 1) as usize;
-            *slot = &ring[in_y % cache_size];
-        }
-        simd::filter_v_row_u8_i16(
-            &stack_refs[..tap_count],
-            &mut output[out_start..out_start + out_row_len],
-            weights,
+    /// Prefer [`resize`](Self::resize) with [`PixelView`] for fallible,
+    /// cross-depth, metadata-preserving resizes.
+    ///
+    /// # Panics
+    ///
+    /// Panics if either `config.input` or `config.output` is not `SampleType::F32`,
+    /// or if `input` is too short.
+    pub fn resize_f32(&mut self, input: &[f32]) -> Vec<f32> {
+        assert!(
+            self.config.input.layout().sample() == SampleType::F32
+                && self.config.output.layout().sample() == SampleType::F32,
+            "resize_f32() requires F32 input and output; use resize(PixelView) for cross-depth"
         );
-        output_rows_produced += 1;
+        let (out_w, out_h) = self.expected_output_dims();
+        let len = (out_w as usize) * (out_h as usize) * self.config.output.layout().channels();
+        let mut output = vec![0.0f32; len];
+        self.resize_f32_into(input, &mut output);
+        output
     }
 
-    Ok(output)
-}
-
-/// Heap-fallback implementation for extreme downscales where `max_taps > 32`
-/// (Lanczos-3 at 8×+ downscale, etc.). At these tap counts the per-row
-/// allocation cost is dwarfed by the SIMD work, so we accept it rather than
-/// burning kilobytes of stack on the rare extreme path.
-fn resize_hfirst_streaming_heap(
-    config: &ResizeConfig,
-    input: &[u8],
-    h_weights: I16WeightTable,
-    v_weights: I16WeightTable,
-) -> Result<Vec<u8>, &'static str> {
-    let channels = config.channels();
-    let in_w = config.in_width as usize;
-    let in_h = config.in_height as usize;
-    let out_w = config.out_width as usize;
-    let out_h = config.out_height as usize;
-    let in_row_len = in_w
-        .checked_mul(channels)
-        .ok_or("input row length overflows usize")?;
-    let out_row_len = out_w
-        .checked_mul(channels)
-        .ok_or("output row length overflows usize")?;
-
-    let cache_size = v_weights
-        .max_taps
-        .checked_add(2)
-        .ok_or("v_weights cache size overflows usize")?;
-    let mut ring: Vec<Vec<u8>> = (0..cache_size).map(|_| vec![0u8; out_row_len]).collect();
-
-    let total_output = out_row_len
-        .checked_mul(out_h)
-        .ok_or("output buffer size overflows usize")?;
-    let mut output = vec![0u8; total_output];
-    let mut input_rows_pushed = 0u32;
-    let mut output_rows_produced = 0u32;
-
-    let h_padding = h_weights
-        .groups4
-        .checked_mul(16)
-        .ok_or("h_padding overflows usize")?;
-    let padded_len = in_row_len
-        .checked_add(h_padding)
-        .ok_or("padded row length overflows usize")?;
-
-    for y in 0..in_h {
-        let slot = y % cache_size;
-        let row_off = y
-            .checked_mul(in_row_len)
-            .ok_or("row offset overflows usize")?;
-        let in_row = &input[row_off..row_off + padded_len.min(input.len() - row_off)];
-        simd::filter_h_u8_i16(in_row, &mut ring[slot], &h_weights, channels);
-        input_rows_pushed += 1;
-
-        loop {
-            if output_rows_produced >= out_h as u32 {
-                break;
-            }
-            let out_y = output_rows_produced as usize;
-            let left = v_weights.left[out_y];
-            let tap_count = v_weights.tap_count(out_y);
-            let weights = v_weights.weights(out_y);
-
-            let last_needed = (left + tap_count as i32 - 1).clamp(0, in_h as i32 - 1) as u32;
-            if last_needed >= input_rows_pushed {
-                break;
-            }
-
-            let out_start = out_y
-                .checked_mul(out_row_len)
-                .ok_or("output offset overflows usize")?;
-            let mut row_refs: Vec<&[u8]> = Vec::with_capacity(tap_count);
-            for t in 0..tap_count {
-                let in_y = (left + t as i32).clamp(0, in_h as i32 - 1) as usize;
-                row_refs.push(&ring[in_y % cache_size]);
-            }
-            simd::filter_v_row_u8_i16(
-                &row_refs,
-                &mut output[out_start..out_start + out_row_len],
-                weights,
-            );
-            output_rows_produced += 1;
-        }
-    }
-
-    while (output_rows_produced as usize) < out_h {
-        let out_y = output_rows_produced as usize;
-        let left = v_weights.left[out_y];
-        let tap_count = v_weights.tap_count(out_y);
-        let weights = v_weights.weights(out_y);
-
-        let out_start = out_y
-            .checked_mul(out_row_len)
-            .ok_or("output offset overflows usize")?;
-        let mut row_refs: Vec<&[u8]> = Vec::with_capacity(tap_count);
-        for t in 0..tap_count {
-            let in_y = (left + t as i32).clamp(0, in_h as i32 - 1) as usize;
-            row_refs.push(&ring[in_y % cache_size]);
-        }
-        simd::filter_v_row_u8_i16(
-            &row_refs,
-            &mut output[out_start..out_start + out_row_len],
-            weights,
+    /// Low-level f32-to-f32 slice resize into a caller-provided buffer.
+    ///
+    /// # Panics
+    ///
+    /// Panics if either `config.input` or `config.output` is not `SampleType::F32`,
+    /// or if either slice is too short.
+    pub fn resize_f32_into(&mut self, input: &[f32], output: &mut [f32]) {
+        assert!(
+            self.config.input.layout().sample() == SampleType::F32
+                && self.config.output.layout().sample() == SampleType::F32,
+            "resize_f32_into() requires F32 input and output; use resize_into(PixelView, PixelViewMut) for cross-depth"
         );
-        output_rows_produced += 1;
+        let config = &self.config;
+        let in_stride = config.effective_in_stride();
+        let in_row_len = config.input_row_len();
+        let (out_w, out_h) = self.expected_output_dims();
+        let out_channels = config.output.layout().channels();
+        let out_row_len = out_w as usize * out_channels;
+        let in_h = config.in_height as usize;
+
+        self.stream.reset();
+        let mut out_y = 0usize;
+        for y in 0..in_h {
+            self.stream
+                .push_row_f32(&input[y * in_stride..y * in_stride + in_row_len])
+                .expect("push_row_f32 failed in fullframe delegation");
+            while let Some(row) = self.stream.next_output_row_f32() {
+                let start = out_y * out_row_len;
+                output[start..start + out_row_len].copy_from_slice(row);
+                out_y += 1;
+            }
+        }
+        let remaining = self.stream.finish();
+        for _ in 0..remaining {
+            let row = self
+                .stream
+                .next_output_row_f32()
+                .expect("finish promised remaining rows");
+            let start = out_y * out_row_len;
+            output[start..start + out_row_len].copy_from_slice(row);
+            out_y += 1;
+        }
+        debug_assert_eq!(out_y, out_h as usize);
+
+        self.apply_post_filters_f32(output, out_w, out_h, out_channels);
     }
-
-    Ok(output)
-}
-
-/// H-first streaming resize for the f32 path (any channel count).
-///
-/// Decodes each input row to f32, H-filters to f16, stores in ring buffer.
-/// V-filter reads f16 ring → f32 output, then encodes back to u8.
-///
-/// For heavy downscale, this processes 1/N the data in the V-filter compared
-/// to V-first streaming, where N = in_width / out_width.
-///
-/// # Errors
-///
-/// Returns an error if the configuration fails [`ResizeConfig::validate`] or
-/// buffer arithmetic would overflow `usize`.
-pub fn resize_hfirst_streaming_f32(
-    config: &ResizeConfig,
-    input: &[u8],
-) -> Result<Vec<u8>, &'static str> {
-    config.validate()?;
-
-    let filter = InterpolationDetails::create(config.filter);
-    let h_weights = F32WeightTable::new(config.in_width, config.out_width, &filter);
-    let v_weights = F32WeightTable::new(config.in_height, config.out_height, &filter);
-
-    // Same const-generic dispatch shape as the u8 path. See
-    // `resize_hfirst_streaming` for rationale.
-    let max_taps = v_weights.max_taps;
-    if max_taps <= 8 {
-        resize_hfirst_streaming_f32_inner::<8>(config, input, h_weights, v_weights)
-    } else if max_taps <= 16 {
-        resize_hfirst_streaming_f32_inner::<16>(config, input, h_weights, v_weights)
-    } else if max_taps <= 32 {
-        resize_hfirst_streaming_f32_inner::<32>(config, input, h_weights, v_weights)
-    } else {
-        resize_hfirst_streaming_f32_heap(config, input, h_weights, v_weights)
-    }
-}
-
-fn resize_hfirst_streaming_f32_inner<const N: usize>(
-    config: &ResizeConfig,
-    input: &[u8],
-    h_weights: F32WeightTable,
-    v_weights: F32WeightTable,
-) -> Result<Vec<u8>, &'static str> {
-    let channels = config.channels();
-    let filter_vertical = if channels == 3 {
-        simd::filter_v_row_f16_exact
-    } else {
-        simd::filter_v_row_f16
-    };
-    let in_w = config.in_width as usize;
-    let in_h = config.in_height as usize;
-    let out_w = config.out_width as usize;
-    let out_h = config.out_height as usize;
-    let in_row_len = in_w
-        .checked_mul(channels)
-        .ok_or("input row length overflows usize")?;
-    let out_row_len = out_w
-        .checked_mul(channels)
-        .ok_or("output row length overflows usize")?;
-    let input_tf = config.effective_input_transfer();
-    let output_tf = config.effective_output_transfer();
-    let has_alpha = crate::pixel::format_has_alpha(&config.input);
-    let needs_premul = config.needs_premultiply();
-
-    let cache_size = v_weights
-        .max_taps
-        .checked_add(2)
-        .ok_or("v_weights cache size overflows usize")?;
-    let mut ring: Vec<Vec<u16>> = (0..cache_size).map(|_| vec![0u16; out_row_len]).collect();
-
-    let h_pad = h_weights
-        .max_taps
-        .checked_mul(channels)
-        .ok_or("h_weights padding overflows usize")?;
-    let temp_f32_len = in_row_len
-        .checked_add(h_pad)
-        .ok_or("temp_f32 size overflows usize")?;
-    let mut temp_f32 = vec![0.0f32; temp_f32_len];
-    let mut temp_output = vec![0.0f32; out_row_len];
-    let total_output = out_row_len
-        .checked_mul(out_h)
-        .ok_or("output buffer size overflows usize")?;
-    let mut output = vec![0u8; total_output];
-
-    let mut input_rows_pushed = 0u32;
-    let mut output_rows_produced = 0u32;
-
-    for y in 0..in_h {
-        let row_off = y
-            .checked_mul(in_row_len)
-            .ok_or("row offset overflows usize")?;
-        let row_end = row_off
-            .checked_add(in_row_len)
-            .ok_or("row end overflows usize")?;
-        let in_row = &input[row_off..row_end];
-        decode_u8_row(
-            in_row,
-            &mut temp_f32[..in_row_len],
-            input_tf,
-            channels,
-            has_alpha,
-        );
-        if needs_premul {
-            simd::premultiply_row(&mut temp_f32[..in_row_len], channels);
-        }
-
-        let slot = y % cache_size;
-        simd::filter_h_row_f32_to_f16(&temp_f32, &mut ring[slot], &h_weights, channels);
-        input_rows_pushed += 1;
-
-        loop {
-            if output_rows_produced >= out_h as u32 {
-                break;
-            }
-            let out_y = output_rows_produced as usize;
-            let left = v_weights.left[out_y];
-            let tap_count = v_weights.tap_count(out_y);
-            let weights = v_weights.weights(out_y);
-
-            let last_needed = (left + tap_count as i32 - 1).clamp(0, in_h as i32 - 1) as u32;
-            if last_needed >= input_rows_pushed {
-                break;
-            }
-
-            let empty: &[u16] = &[];
-            let mut stack_refs: [&[u16]; N] = [empty; N];
-            for (t, slot) in stack_refs.iter_mut().enumerate().take(tap_count) {
-                let in_y = (left + t as i32).clamp(0, in_h as i32 - 1) as usize;
-                *slot = &ring[in_y % cache_size];
-            }
-            filter_vertical(&stack_refs[..tap_count], &mut temp_output, weights);
-
-            if needs_premul {
-                simd::unpremultiply_row(&mut temp_output, channels);
-            }
-
-            let out_start = out_y
-                .checked_mul(out_row_len)
-                .ok_or("output offset overflows usize")?;
-            encode_u8_row(
-                &temp_output,
-                &mut output[out_start..out_start + out_row_len],
-                output_tf,
-                channels,
-                has_alpha,
-            );
-            output_rows_produced += 1;
-        }
-    }
-
-    while (output_rows_produced as usize) < out_h {
-        let out_y = output_rows_produced as usize;
-        let left = v_weights.left[out_y];
-        let tap_count = v_weights.tap_count(out_y);
-        let weights = v_weights.weights(out_y);
-
-        let empty: &[u16] = &[];
-        let mut stack_refs: [&[u16]; N] = [empty; N];
-        for (t, slot) in stack_refs.iter_mut().enumerate().take(tap_count) {
-            let in_y = (left + t as i32).clamp(0, in_h as i32 - 1) as usize;
-            *slot = &ring[in_y % cache_size];
-        }
-        filter_vertical(&stack_refs[..tap_count], &mut temp_output, weights);
-        if needs_premul {
-            simd::unpremultiply_row(&mut temp_output, channels);
-        }
-        let out_start = out_y
-            .checked_mul(out_row_len)
-            .ok_or("output offset overflows usize")?;
-        encode_u8_row(
-            &temp_output,
-            &mut output[out_start..out_start + out_row_len],
-            output_tf,
-            channels,
-            has_alpha,
-        );
-        output_rows_produced += 1;
-    }
-
-    Ok(output)
-}
-
-fn resize_hfirst_streaming_f32_heap(
-    config: &ResizeConfig,
-    input: &[u8],
-    h_weights: F32WeightTable,
-    v_weights: F32WeightTable,
-) -> Result<Vec<u8>, &'static str> {
-    let channels = config.channels();
-    let filter_vertical = if channels == 3 {
-        simd::filter_v_row_f16_exact
-    } else {
-        simd::filter_v_row_f16
-    };
-    let in_w = config.in_width as usize;
-    let in_h = config.in_height as usize;
-    let out_w = config.out_width as usize;
-    let out_h = config.out_height as usize;
-    let in_row_len = in_w
-        .checked_mul(channels)
-        .ok_or("input row length overflows usize")?;
-    let out_row_len = out_w
-        .checked_mul(channels)
-        .ok_or("output row length overflows usize")?;
-    let input_tf = config.effective_input_transfer();
-    let output_tf = config.effective_output_transfer();
-    let has_alpha = crate::pixel::format_has_alpha(&config.input);
-    let needs_premul = config.needs_premultiply();
-
-    let cache_size = v_weights
-        .max_taps
-        .checked_add(2)
-        .ok_or("v_weights cache size overflows usize")?;
-    let mut ring: Vec<Vec<u16>> = (0..cache_size).map(|_| vec![0u16; out_row_len]).collect();
-
-    let h_pad = h_weights
-        .max_taps
-        .checked_mul(channels)
-        .ok_or("h_weights padding overflows usize")?;
-    let temp_f32_len = in_row_len
-        .checked_add(h_pad)
-        .ok_or("temp_f32 size overflows usize")?;
-    let mut temp_f32 = vec![0.0f32; temp_f32_len];
-    let mut temp_output = vec![0.0f32; out_row_len];
-    let total_output = out_row_len
-        .checked_mul(out_h)
-        .ok_or("output buffer size overflows usize")?;
-    let mut output = vec![0u8; total_output];
-
-    let mut input_rows_pushed = 0u32;
-    let mut output_rows_produced = 0u32;
-
-    for y in 0..in_h {
-        let row_off = y
-            .checked_mul(in_row_len)
-            .ok_or("row offset overflows usize")?;
-        let row_end = row_off
-            .checked_add(in_row_len)
-            .ok_or("row end overflows usize")?;
-        let in_row = &input[row_off..row_end];
-        decode_u8_row(
-            in_row,
-            &mut temp_f32[..in_row_len],
-            input_tf,
-            channels,
-            has_alpha,
-        );
-        if needs_premul {
-            simd::premultiply_row(&mut temp_f32[..in_row_len], channels);
-        }
-
-        let slot = y % cache_size;
-        simd::filter_h_row_f32_to_f16(&temp_f32, &mut ring[slot], &h_weights, channels);
-        input_rows_pushed += 1;
-
-        loop {
-            if output_rows_produced >= out_h as u32 {
-                break;
-            }
-            let out_y = output_rows_produced as usize;
-            let left = v_weights.left[out_y];
-            let tap_count = v_weights.tap_count(out_y);
-            let weights = v_weights.weights(out_y);
-
-            let last_needed = (left + tap_count as i32 - 1).clamp(0, in_h as i32 - 1) as u32;
-            if last_needed >= input_rows_pushed {
-                break;
-            }
-
-            let mut row_refs: Vec<&[u16]> = Vec::with_capacity(tap_count);
-            for t in 0..tap_count {
-                let in_y = (left + t as i32).clamp(0, in_h as i32 - 1) as usize;
-                row_refs.push(&ring[in_y % cache_size]);
-            }
-            filter_vertical(&row_refs, &mut temp_output, weights);
-
-            if needs_premul {
-                simd::unpremultiply_row(&mut temp_output, channels);
-            }
-
-            let out_start = out_y
-                .checked_mul(out_row_len)
-                .ok_or("output offset overflows usize")?;
-            encode_u8_row(
-                &temp_output,
-                &mut output[out_start..out_start + out_row_len],
-                output_tf,
-                channels,
-                has_alpha,
-            );
-            output_rows_produced += 1;
-        }
-    }
-
-    while (output_rows_produced as usize) < out_h {
-        let out_y = output_rows_produced as usize;
-        let left = v_weights.left[out_y];
-        let tap_count = v_weights.tap_count(out_y);
-        let weights = v_weights.weights(out_y);
-
-        let mut row_refs: Vec<&[u16]> = Vec::with_capacity(tap_count);
-        for t in 0..tap_count {
-            let in_y = (left + t as i32).clamp(0, in_h as i32 - 1) as usize;
-            row_refs.push(&ring[in_y % cache_size]);
-        }
-        filter_vertical(&row_refs, &mut temp_output, weights);
-        if needs_premul {
-            simd::unpremultiply_row(&mut temp_output, channels);
-        }
-        let out_start = out_y
-            .checked_mul(out_row_len)
-            .ok_or("output offset overflows usize")?;
-        encode_u8_row(
-            &temp_output,
-            &mut output[out_start..out_start + out_row_len],
-            output_tf,
-            channels,
-            has_alpha,
-        );
-        output_rows_produced += 1;
-    }
-
-    Ok(output)
 }
 
 #[cfg(test)]
@@ -1533,11 +1112,8 @@ mod tests {
 
     #[test]
     fn try_new_surfaces_validate_error_instead_of_panicking() {
-        // Valid config -> Ok.
         assert!(Resizer::try_new(&test_config(8, 8, 4, 4)).is_ok());
 
-        // Invalid config (zero output width) -> Err, NOT a panic. This is the
-        // path a server hits on untrusted dimensions.
         let mut bad = test_config(8, 8, 4, 4);
         bad.out_width = 0;
         assert!(
@@ -1565,7 +1141,7 @@ mod tests {
             pixel[3] = 255;
         }
 
-        let output = Resizer::new(&config).resize(&input);
+        let output = Resizer::new(&config).resize_u8(&input);
         assert_eq!(output.len(), 10 * 10 * 4);
 
         for pixel in output.as_chunks::<4>().0 {
@@ -1587,9 +1163,9 @@ mod tests {
         let config = test_config(20, 20, 10, 10);
         let input = vec![100u8; 20 * 20 * 4];
 
-        let output_alloc = Resizer::new(&config).resize(&input);
+        let output_alloc = Resizer::new(&config).resize_u8(&input);
         let mut output_into = vec![0u8; 10 * 10 * 4];
-        Resizer::new(&config).resize_into(&input, &mut output_into);
+        Resizer::new(&config).resize_u8_into(&input, &mut output_into);
 
         assert_eq!(output_alloc, output_into);
     }
@@ -1599,7 +1175,7 @@ mod tests {
         let config = test_config(10, 10, 20, 20);
         let input = vec![200u8; 10 * 10 * 4];
 
-        let output = Resizer::new(&config).resize(&input);
+        let output = Resizer::new(&config).resize_u8(&input);
         assert_eq!(output.len(), 20 * 20 * 4);
     }
 
@@ -1608,7 +1184,7 @@ mod tests {
         let config = test_config(1, 1, 1, 1);
         let input = vec![128, 64, 32, 255];
 
-        let output = Resizer::new(&config).resize(&input);
+        let output = Resizer::new(&config).resize_u8(&input);
         assert_eq!(output.len(), 4);
         assert!((output[0] as i16 - 128).unsigned_abs() <= 2);
     }
@@ -1629,7 +1205,7 @@ mod tests {
             }
         }
 
-        let output = Resizer::new(&config).resize(&input);
+        let output = Resizer::new(&config).resize_u8(&input);
         assert_eq!(output.len(), 5 * 5 * 4);
     }
 
@@ -1639,13 +1215,13 @@ mod tests {
         let mut resizer = Resizer::new(&config);
 
         let input1 = vec![100u8; 20 * 20 * 4];
-        let output1 = resizer.resize(&input1);
+        let output1 = resizer.resize_u8(&input1);
 
         let input2 = vec![200u8; 20 * 20 * 4];
-        let output2 = resizer.resize(&input2);
+        let output2 = resizer.resize_u8(&input2);
 
         assert_ne!(output1, output2);
-        let output1b = resizer.resize(&input1);
+        let output1b = resizer.resize_u8(&input1);
         assert_eq!(output1, output1b);
     }
 
@@ -1670,27 +1246,25 @@ mod tests {
     }
 
     #[test]
-    fn test_resize_imgref_rgba() {
-        use crate::resize::resize_4ch;
-        use imgref::Img;
-        use rgb::RGBA;
+    fn test_resize_view_matches_raw_slice() {
+        let mut raw = vec![0u8; 20 * 20 * 4];
+        for pixel in raw.as_chunks_mut::<4>().0 {
+            pixel[0] = 128;
+            pixel[1] = 64;
+            pixel[2] = 32;
+            pixel[3] = 255;
+        }
+        let fmt = PixelFormat::RGBA8_SRGB;
+        let view = PixelView::from_bytes(&raw, 20, 20, &fmt).unwrap();
+        let out_buf = resize(view, 10, 10, Filter::Lanczos, None).unwrap();
+        assert_eq!(out_buf.size(), (10, 10));
 
         let config = ResizeConfig::builder(20, 20, 10, 10)
             .filter(Filter::Lanczos)
-            .srgb()
+            .format(PixelFormat::RGBA8_SRGB)
             .build();
-
-        let pixels = vec![RGBA::new(128u8, 128, 128, 255); 20 * 20];
-        let img = Img::new(pixels, 20, 20);
-
-        let out = resize_4ch(img.as_ref(), 10, 10, PixelFormat::RGBA8_SRGB, &config);
-        assert_eq!(out.width(), 10);
-        assert_eq!(out.height(), 10);
-
-        for px in out.pixels() {
-            assert!((px.r as i16 - 128).unsigned_abs() <= 2, "R off: {}", px.r);
-            assert!((px.a as i16 - 255).unsigned_abs() <= 1, "A off: {}", px.a);
-        }
+        let expected = Resizer::new(&config).resize_u8(&raw);
+        assert_eq!(out_buf.as_contiguous_bytes().unwrap(), expected.as_slice());
     }
 
     // === Composite tests ===
@@ -1706,23 +1280,21 @@ mod tests {
             pixel[3] = 200;
         }
 
-        let output_new = Resizer::new(&config).resize(&input);
+        let output_new = Resizer::new(&config).resize_u8(&input);
         let output_bg = Resizer::with_background(&config, NoBackground)
             .unwrap()
-            .resize(&input);
+            .resize_u8(&input);
         assert_eq!(output_new, output_bg);
     }
 
     #[test]
     fn solid_opaque_bg_makes_output_opaque() {
-        // Use linear mode so composite path is engaged (path 2)
         let config = ResizeConfig::builder(10, 10, 10, 10)
             .filter(Filter::Lanczos)
             .format(PixelFormat::RGBA8_SRGB)
             .linear()
             .build();
 
-        // Semi-transparent input
         let mut input = vec![0u8; 10 * 10 * 4];
         for pixel in input.as_chunks_mut::<4>().0 {
             pixel[0] = 128;
@@ -1734,7 +1306,7 @@ mod tests {
         let bg = SolidBackground::white(PixelFormat::RGBA8_SRGB);
         let output = Resizer::with_background(&config, bg)
             .unwrap()
-            .resize(&input);
+            .resize_u8(&input);
         assert_eq!(output.len(), 10 * 10 * 4);
 
         for pixel in output.as_chunks::<4>().0 {
@@ -1759,14 +1331,11 @@ mod tests {
             pixel[3] = 180;
         }
 
-        // Resizer path
         let bg1 = SolidBackground::white(PixelFormat::RGBA8_SRGB);
         let resizer_output = Resizer::with_background(&config, bg1)
             .unwrap()
-            .resize(&input);
+            .resize_u8(&input);
 
-        // Streaming path
-        use crate::streaming::StreamingResize;
         let bg2 = SolidBackground::white(PixelFormat::RGBA8_SRGB);
         let mut streamer = StreamingResize::with_background(&config, bg2).unwrap();
         let mut streaming_output = Vec::new();
@@ -1784,7 +1353,6 @@ mod tests {
         }
 
         assert_eq!(resizer_output.len(), streaming_output.len());
-        // Allow small differences due to path/precision differences
         for (i, (&a, &b)) in resizer_output
             .iter()
             .zip(streaming_output.iter())
@@ -1832,7 +1400,6 @@ mod tests {
             .format(PixelFormat::RGBAF32_LINEAR)
             .build();
 
-        // Semi-transparent input: RGBA = [0.5, 0.3, 0.1, 0.5]
         let mut input = vec![0.0f32; 10 * 10 * 4];
         for pixel in input.as_chunks_mut::<4>().0 {
             pixel[0] = 0.5;
@@ -1848,7 +1415,6 @@ mod tests {
         assert_eq!(output.len(), 10 * 10 * 4);
 
         for pixel in output.as_chunks::<4>().0 {
-            // After composite + unpremultiply, alpha should be 1.0
             assert!(
                 (pixel[3] - 1.0).abs() < 0.02,
                 "alpha should be ~1.0, got {}",
@@ -1868,10 +1434,10 @@ mod tests {
 
         let mut input = vec![0u16; 20 * 20 * 4];
         for pixel in input.as_chunks_mut::<4>().0 {
-            pixel[0] = 32768; // ~50% sRGB
+            pixel[0] = 32768;
             pixel[1] = 32768;
             pixel[2] = 32768;
-            pixel[3] = 65535; // fully opaque
+            pixel[3] = 65535;
         }
 
         let output = Resizer::new(&config).resize_u16(&input);
@@ -1925,7 +1491,6 @@ mod tests {
         let output = Resizer::new(&config).resize_u16(&input);
         assert_eq!(output.len(), 20 * 20 * 4);
 
-        // Center pixels should be close to original
         let center_start = (10 * 20 + 10) * 4;
         let px = &output[center_start..center_start + 4];
         assert!(
@@ -1975,45 +1540,5 @@ mod tests {
         for &v in &output {
             assert!((v as i32 - 50000).unsigned_abs() <= 200, "Gray off: {}", v);
         }
-    }
-
-    /// H4: resize_hfirst_streaming must reject adversarial configs through
-    /// validate() instead of allocating tens of GB.
-    #[test]
-    fn hfirst_streaming_rejects_adversarial_size() {
-        let mut cfg = test_config(4, 4, 2, 2);
-        cfg.in_width = u32::MAX;
-        cfg.in_height = 4;
-        cfg.out_width = 1;
-        cfg.out_height = 2;
-        let input = vec![0u8; 16];
-        assert!(resize_hfirst_streaming(&cfg, &input).is_err());
-    }
-
-    #[test]
-    fn hfirst_streaming_f32_rejects_adversarial_size() {
-        let mut cfg = ResizeConfig::builder(4, 4, 2, 2)
-            .filter(Filter::Lanczos)
-            .format(PixelFormat::RGB8_SRGB)
-            .srgb()
-            .build();
-        cfg.in_width = u32::MAX;
-        cfg.out_width = 1;
-        let input = vec![0u8; 16];
-        assert!(resize_hfirst_streaming_f32(&cfg, &input).is_err());
-    }
-
-    #[test]
-    fn hfirst_streaming_succeeds_on_normal_input() {
-        let cfg = test_config(20, 20, 10, 10);
-        let mut input = vec![0u8; 20 * 20 * 4];
-        for px in input.as_chunks_mut::<4>().0 {
-            px[0] = 100;
-            px[1] = 100;
-            px[2] = 100;
-            px[3] = 255;
-        }
-        let output = resize_hfirst_streaming(&cfg, &input).expect("normal resize must succeed");
-        assert_eq!(output.len(), 10 * 10 * 4);
     }
 }

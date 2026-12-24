@@ -1,8 +1,5 @@
 //! Pixel format descriptors, element types, and color space configuration.
 
-#[cfg(not(feature = "std"))]
-use alloc::{vec, vec::Vec};
-
 use zenpixels::{
     AlphaMode, ChannelOrder, ColorError, ColorSpace, HlgMode, PixelFormat, SampleType, SignalRange,
     Transfer,
@@ -131,41 +128,6 @@ fn validate_pixel_format(format: &PixelFormat) -> Result<(), &'static str> {
         }
     }
     Ok(())
-}
-
-// =============================================================================
-// Element trait
-// =============================================================================
-
-/// Pixel element type.
-///
-/// Implemented for `u8`, `u16`, and `f32`. Determines the memory layout of
-/// input and output pixel data. The resize pipeline converts elements to a
-/// working type internally — see the `WorkingType` trait.
-pub trait Element: Copy + Default + Send + Sync + 'static {
-    /// Allocate a zeroed output buffer of the given length.
-    fn alloc_output(len: usize) -> Vec<Self>;
-}
-
-impl Element for u8 {
-    #[inline]
-    fn alloc_output(len: usize) -> Vec<Self> {
-        crate::proven::alloc_output::<u8>(len)
-    }
-}
-
-impl Element for u16 {
-    #[inline]
-    fn alloc_output(len: usize) -> Vec<Self> {
-        vec![0u16; len]
-    }
-}
-
-impl Element for f32 {
-    #[inline]
-    fn alloc_output(len: usize) -> Vec<Self> {
-        vec![0.0f32; len]
-    }
 }
 
 // =============================================================================
@@ -369,8 +331,7 @@ impl core::fmt::Display for ConfigError {
     }
 }
 
-#[cfg(feature = "std")]
-impl std::error::Error for ConfigError {}
+impl core::error::Error for ConfigError {}
 
 /// Resize configuration built with [`ResizeConfigBuilder`].
 ///
@@ -472,6 +433,17 @@ impl ResizeConfig {
         out_height: u32,
     ) -> ResizeConfigBuilder {
         ResizeConfigBuilder::new(in_width, in_height, out_width, out_height)
+    }
+
+    /// Start building a [`ResizeConfig`] with `in_width`, `in_height`, and
+    /// input/output [`PixelFormat`] taken directly from `view`.
+    pub fn from_view(
+        view: &zenpixels::PixelView<'_>,
+        out_width: u32,
+        out_height: u32,
+    ) -> ResizeConfigBuilder {
+        ResizeConfig::builder(view.width(), view.height(), out_width, out_height)
+            .format(view.format().clone())
     }
 
     /// Validate the configuration.
@@ -703,19 +675,6 @@ impl ResizeConfig {
     /// Row length for the total output including padding.
     pub fn total_output_row_len(&self) -> usize {
         self.total_output_width() as usize * self.output.layout().channels()
-    }
-
-    /// Element count of the full padded output buffer
-    /// (`total_output_height * total_output_row_len`), with a checked multiply.
-    ///
-    /// [`validate`](Self::validate) guarantees this fits `usize`; the checked
-    /// multiply turns a violated invariant into a panic instead of a wrapped,
-    /// undersized allocation (which would surface later as an out-of-bounds
-    /// row copy on 32-bit targets).
-    pub(crate) fn total_output_len(&self) -> usize {
-        (self.total_output_height() as usize)
-            .checked_mul(self.total_output_row_len())
-            .expect("total output buffer size overflows usize; ResizeConfig::validate rejects this")
     }
 
     /// Whether linear-light processing is needed.
@@ -1242,7 +1201,10 @@ mod validate_tests {
             .build();
         assert_eq!(cfg.validate(), Ok(()));
         // (2 + 4 + 2) wide x (1 + 2 + 3) tall x 4 channels
-        assert_eq!(cfg.total_output_len(), 8 * 6 * 4);
+        assert_eq!(
+            cfg.total_output_height() as usize * cfg.total_output_row_len(),
+            8 * 6 * 4
+        );
     }
 
     #[test]

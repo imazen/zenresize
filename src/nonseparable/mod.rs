@@ -4,7 +4,7 @@ mod kernels;
 
 use alloc::vec::Vec;
 
-use how_far::Stop;
+use how_far::{NoPulse, Pulse, Stop, Total};
 use whereat::{At, at};
 use zenpixels::{PixelView, PixelViewMut};
 use zenpixels_convert::RowPlan;
@@ -176,15 +176,19 @@ impl NonSeparableResize {
         self.estimated_bytes
     }
 
-    /// Read and write the supplied views in storage order.
+    /// Resize a [`PixelView`] into a caller-owned [`PixelViewMut`] in storage order.
     ///
     /// Views must match the configured descriptors and carry the same
-    /// orientation. Row padding is preserved. On error, discard partial output.
+    /// orientation. Row padding is preserved. On error or cancellation,
+    /// discard partial output. Pass `None` when cancellation and progress are
+    /// not needed, `Some(&pulse)` for a [`how_far::Pulse`], or
+    /// `Some(&how_far::StopOnly::borrowed(&stop))` for a bare [`how_far::Stop`].
+    /// Progress is reported in completed output rows (`Total::Exact(out_height)`).
     pub fn resize_into(
         &mut self,
         source: PixelView<'_>,
         mut dest: PixelViewMut<'_>,
-        stop: &dyn Stop,
+        pulse: Option<&dyn Pulse>,
     ) -> Result<(), At<ConvertResizeError>> {
         if source.size() != (self.config.in_width, self.config.in_height)
             || dest.size() != (self.config.out_width, self.config.out_height)
@@ -195,14 +199,23 @@ impl NonSeparableResize {
             return Err(at!(ConvertResizeError::Views));
         }
 
+        let pulse = pulse.unwrap_or(&NoPulse);
+        check_stop(pulse)?;
+        let total_rows = u64::from(dest.height());
+        let may_report = pulse.may_report();
+        if may_report {
+            let _ = pulse.set_total(Total::Exact(total_rows));
+        }
+        let report_every = total_rows.div_ceil(64).max(1);
+        let mut pending_rows = 0u64;
         let mut next = 0;
         for oy in 0..dest.height() {
-            check_stop(stop)?;
+            check_stop(pulse)?;
             let y = (f64::from(oy) + 0.5) * self.sampling.scale_y - 0.5;
             let first = libm::floor(y - self.sampling.radius_y).max(0.0) as u32;
             let last = (libm::ceil(y + self.sampling.radius_y) as u32).min(source.height() - 1);
             for iy in next.max(first)..=last {
-                self.read_row(&source, iy, stop)?;
+                self.read_row(&source, iy, pulse)?;
             }
             next = last + 1;
             let rows = Rows {
@@ -215,15 +228,25 @@ impl NonSeparableResize {
                 pixels: self.sigmoid.as_deref().unwrap_or(rows.pixels),
                 ..rows
             };
-            kernels::render(&self.sampling, rows, sigmoid, y, &mut self.row, stop)?;
+            kernels::render(&self.sampling, rows, sigmoid, y, &mut self.row, pulse)?;
             convert_strips(
                 &self.output,
                 bytemuck::cast_slice(&self.row),
                 dest.row_mut(oy),
                 16,
                 self.config.output.layout().bytes_per_pixel(),
-                stop,
+                pulse,
             )?;
+            if may_report {
+                pending_rows += 1;
+                if pending_rows >= report_every {
+                    pulse.advance(pending_rows);
+                    pending_rows = 0;
+                }
+            }
+        }
+        if may_report && pending_rows > 0 {
+            pulse.advance(pending_rows);
         }
         Ok(())
     }

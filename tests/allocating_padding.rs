@@ -26,7 +26,7 @@ fn allocating_resize_applies_uniform_padding() {
         .padding_color([0.0, 1.0, 0.0, 1.0]) // green, sRGB space
         .build();
 
-    let out = Resizer::new(&cfg).resize(&red);
+    let out = Resizer::new(&cfg).resize_u8(&red);
 
     assert_eq!(out.len(), 4 * 4 * 4, "padded canvas is 4x4 RGBA8");
     // border is green padding
@@ -54,7 +54,7 @@ fn allocating_resize_asymmetric_padding_dims() {
         .padding_color([0.0, 0.0, 0.0, 0.0])
         .build();
 
-    let out = Resizer::new(&cfg).resize(&src);
+    let out = Resizer::new(&cfg).resize_u8(&src);
     assert_eq!(
         out.len(),
         7 * 7 * 4,
@@ -74,7 +74,7 @@ fn allocating_resize_no_padding_unchanged() {
     let cfg = ResizeConfig::builder(8, 8, 4, 4)
         .format(PixelFormat::RGBA8_SRGB)
         .build();
-    let out = Resizer::new(&cfg).resize(&src);
+    let out = Resizer::new(&cfg).resize_u8(&src);
     assert_eq!(out.len(), 4 * 4 * 4);
     assert_eq!(
         at(&out, 4, 0, 0),

@@ -11,16 +11,16 @@
 #
 #   pub types (struct/enum/trait/alias)         5
 #   pub consts/statics                          3
-#   inherent methods                            4
+#   inherent methods                            5
 #   enum variants                               9
-#   trait roster entries (type × trait)        12
+#   trait roster entries (type × trait)        22
 #   auto-trait-complete types                   3
 #   auto-trait exceptions                       2
 #
 # per-module pub lines:
-#   (root)                           21
+#   (root)                           22
 
-## items (21 lines)
+## items (22 lines)
 
 #[non_exhaustive] pub enum ConvertResizeError
 pub ConvertResizeError::Allocation
@@ -37,21 +37,24 @@ pub struct ConvertResizeLimits
 pub const fn ConvertResizeLimits::new(u64, u64, u64) -> Self
 pub struct ConvertedResize
 pub const fn ConvertedResize::estimated_working_bytes(&self) -> u64
-pub fn ConvertedResize::resize_into(&mut self, zenpixels::pixel::view::PixelView<'_>, zenpixels::pixel::view::PixelViewMut<'_>, &dyn enough::Stop) -> core::result::Result<(), whereat::at::At<ConvertResizeError>>
+pub fn ConvertedResize::resize(&mut self, zenpixels::pixel::view::PixelView<'_>, core::option::Option<&dyn how_far::pulse::Pulse>) -> core::result::Result<zenpixels::pixel::buf::PixelBuf, whereat::at::At<ConvertResizeError>>
+pub fn ConvertedResize::resize_into(&mut self, zenpixels::pixel::view::PixelView<'_>, zenpixels::pixel::view::PixelViewMut<'_>, core::option::Option<&dyn how_far::pulse::Pulse>) -> core::result::Result<(), whereat::at::At<ConvertResizeError>>
 pub fn ConvertedResize::try_new(&ResizeConfig, ConvertResizeLimits) -> core::result::Result<Self, whereat::at::At<ConvertResizeError>>
 pub struct NonSeparableResize
 pub const fn NonSeparableResize::estimated_working_bytes(&self) -> u64
-pub fn NonSeparableResize::resize_into(&mut self, zenpixels::pixel::view::PixelView<'_>, zenpixels::pixel::view::PixelViewMut<'_>, &dyn enough::Stop) -> core::result::Result<(), whereat::at::At<ConvertResizeError>>
+pub fn NonSeparableResize::resize_into(&mut self, zenpixels::pixel::view::PixelView<'_>, zenpixels::pixel::view::PixelViewMut<'_>, core::option::Option<&dyn how_far::pulse::Pulse>) -> core::result::Result<(), whereat::at::At<ConvertResizeError>>
 pub fn NonSeparableResize::try_new(&ResizeConfig, NonSeparableFilter, ConvertResizeLimits) -> core::result::Result<Self, whereat::at::At<ConvertResizeError>>
 
-## trait impls (3 types)
+## trait impls (5 types)
 
-ConvertResizeError: Debug, Display, Error, enough::reason::AsStopReason
-ConvertResizeLimits: Clone, Copy, Debug
-NonSeparableFilter: Clone, Copy, Debug, Eq, PartialEq
+ConvertResizeError: Debug, Display, Error, Forget, Move, enough::reason::AsStopReason
+ConvertResizeLimits: Clone, Copy, Debug, Forget, Move
+ConvertedResize: Forget, Move
+NonSeparableFilter: Clone, Copy, Debug, Eq, Forget, Move, PartialEq
+NonSeparableResize: Forget, Move
 
 ## auto traits
 
 3 types implement all of: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
-ConvertedResize: !RefUnwindSafe !Sync !UnwindSafe
-NonSeparableResize: !RefUnwindSafe !UnwindSafe
+ConvertedResize: !Freeze !RefUnwindSafe !Send !Sync !Unpin !UnwindSafe
+NonSeparableResize: !Freeze !RefUnwindSafe !Send !Sync !Unpin !UnwindSafe

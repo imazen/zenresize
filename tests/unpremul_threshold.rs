@@ -10,7 +10,7 @@
 //!
 //! Run: cargo test --test unpremul_threshold -- --nocapture
 
-use zenresize::{AlphaMode, Filter, PixelFormat, ResizeConfig, Resizer};
+use zenresize::{AlphaMode, Filter, PixelFormat, PixelView, ResizeConfig, Resizer};
 
 /// Unpremultiply a premultiplied f32 row with a given threshold, then encode to sRGB u8.
 fn unpremul_encode_u8(premul: &[f32], threshold: f32) -> Vec<u8> {
@@ -94,7 +94,12 @@ fn resize_to_premul_f32(
         )
         .linear()
         .build();
-    Resizer::new(&config).resize_u8_to_f32(input)
+    let view = PixelView::from_bytes(input, in_w, in_h, &config.input).unwrap();
+    Resizer::new(&config)
+        .resize(view, None)
+        .unwrap()
+        .into_vec::<f32>()
+        .unwrap()
 }
 
 /// Sharp alpha edge: bright white on left, transparent on right.

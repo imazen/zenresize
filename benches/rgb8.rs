@@ -38,7 +38,7 @@ fn bench_rgb(suite: &mut Suite) {
                 let mut output = vec![0; out_w as usize * out_h as usize * channels];
                 group.bench(format!("fullframe_{label}"), move |bench| {
                     bench.iter(|| {
-                        resizer.resize_into(std::hint::black_box(&fullframe_input), &mut output);
+                        resizer.resize_u8_into(std::hint::black_box(&fullframe_input), &mut output);
                         std::hint::black_box(&output);
                     })
                 });

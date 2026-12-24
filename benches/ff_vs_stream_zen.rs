@@ -23,7 +23,7 @@ fn make_gradient(w: u32, h: u32, channels: usize) -> Vec<u8> {
 }
 
 fn fullframe_resize(config: &zenresize::ResizeConfig, input: &[u8]) -> Vec<u8> {
-    zenresize::Resizer::new(config).resize(input)
+    zenresize::Resizer::new(config).resize_u8(input)
 }
 
 fn streaming_resize(config: &zenresize::ResizeConfig, input: &[u8]) -> Vec<u8> {
@@ -47,15 +47,6 @@ fn streaming_resize(config: &zenresize::ResizeConfig, input: &[u8]) -> Vec<u8> {
         output.extend_from_slice(row);
     }
     output
-}
-
-fn hfirst_resize(config: &zenresize::ResizeConfig, input: &[u8]) -> Vec<u8> {
-    let ch = config.channels();
-    if ch == 4 {
-        zenresize::resize_hfirst_streaming(config, input).expect("hfirst streaming failed")
-    } else {
-        zenresize::resize_hfirst_streaming_f32(config, input).expect("hfirst streaming f32 failed")
-    }
 }
 
 #[allow(dead_code)]
@@ -166,16 +157,6 @@ zenbench::main!(|suite| {
                     let c = config.clone();
                     let i = input.clone();
                     b.iter(|| streaming_resize(&c, &i));
-                });
-            }
-
-            {
-                let config = config.clone();
-                let input = input.clone();
-                group.bench("h-first-stream", move |b| {
-                    let c = config.clone();
-                    let i = input.clone();
-                    b.iter(|| hfirst_resize(&c, &i));
                 });
             }
         });

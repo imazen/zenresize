@@ -4,6 +4,54 @@
 
 ## [Unreleased]
 
+### QUEUED BREAKING CHANGES
+
+- Replace `ConfigError(pub &'static str)` and `&'static str` validation errors on `ResizeConfig::validate` with a structured `#[non_exhaustive]` error enum.
+- Evaluate bounding `Background: Send` where appropriate.
+
+## [0.5.0] - 2026-12-22
+
+### Breaking Changes
+
+- **`zenpixels` 0.6 carrier-native `Resizer` API with uniform `Option<&dyn Pulse>`:** `Resizer::resize(&mut self, input: PixelView<'_>, pulse: Option<&dyn Pulse>) -> Result<PixelBuf, At<ResizeError>>` and `Resizer::resize_into(&mut self, input: PixelView<'_>, output: PixelViewMut<'_>, pulse: Option<&dyn Pulse>) -> Result<(), At<ResizeError>>` replace the panicking u8-only `Resizer::resize(&[u8])` / `resize_into(&[u8], &mut [u8])` methods. The primary carrier methods handle all native sample types (`u8`, `u16`, `f32`) and cross-depth conversions (`u8 <-> u16 <-> f32`), strided and multi-band `PixelBuf`s, padding, compositing, masking, post-filters, and 1×-RAM orientation while preserving `HdrMetadata`, `ColorOrigin`, and `Orientation` with paced `<= 20 ms` cooperative cancellation and exact progress reporting.
+- **Uniform `Option<&dyn Pulse>` on `ConvertedResize`:** Upgraded `ConvertedResize::resize` and `ConvertedResize::resize_into` from bare `&dyn Stop` to `Option<&dyn Pulse>` (matching `Resizer`, `zencodec`, and `zenfilters`), reporting exact completed output rows while preserving strip-level cancellation.
+- **Collapsed raw-slice combinators on `Resizer`:** Removed all 12 panicking cross-type slice combinators (`resize_u8_to_f32[_into]`, `resize_f32_to_u8[_into]`, `resize_u8_to_u16[_into]`, `resize_u16_to_u8[_into]`, `resize_u16_to_f32[_into]`, `resize_f32_to_u16[_into]`) in favor of `Resizer::resize` / `Resizer::resize_into`. Renamed the u8-only slice helpers to `resize_u8` / `resize_u8_into` alongside `resize_u16` / `resize_u16_into` and `resize_f32` / `resize_f32_into`.
+- **Dropped `imgref` and `rgb` from production `[dependencies]`:** Removed legacy `resize_3ch`, `resize_4ch`, and `resize_gray8` (replaced by `zenresize::resize` / `zenresize::resize_to_fit` taking `PixelView` and returning `Result<PixelBuf, At<ResizeError>>`).
+- **Removed internal / experimental surface:** Removed `resize_hfirst_streaming`, `resize_hfirst_streaming_f32`, `Element`, and dead internal `working` module. Removed `TransferCurve`, `Bt709`, `Hlg`, `NoTransfer`, `Pq`, and `Srgb` from the crate root (now `#[doc(hidden)]` under `transfer`; configure `Transfer` on `ResizeConfig`'s `PixelFormat` or use `zenpixels-convert` instead).
+
+### Added
+
+- **One-shot `zenpixels` helpers & builder convenience:** `zenresize::resize(PixelView, out_w, out_h, Filter, Option<&dyn Pulse>)`, `zenresize::resize_to_fit(PixelView, max_w, max_h, Filter, Option<&dyn Pulse>)`, `ResizeConfig::from_view(&PixelView, out_w, out_h)`, and `ResizeError` (including `ResizeError::Stopped(StopReason)` and `impl AsStopReason`).
+- **Unconditional `how-far` re-exports:** `Pulse`, `NoPulse`, `Stop`, `StopOnly`, `StopReason`, `Unstoppable`, and `AsStopReason` at crate root.
+- **Root `zenpixels` carrier re-exports:** `PixelBuf`, `PixelView`, `PixelViewMut`, `BufferError`, `ColorOrigin`, `HdrMetadata`.
+- **`Resizer` parity with `StreamingResize`:** `Resizer::with_orientation`, `Resizer::orientation`, and `Resizer::with_mask`; `StreamingResize::with_orientation` and `Resizer::with_orientation` now accept `impl Into<OrientOutput>` (pass `zenpixels::Orientation` directly without `.into()`), plus `From<OrientOutput> for Orientation`.
+- **Optional `convert` feature (`#48`, `#61`):** `ConvertedResize` (both `resize_into` and allocating `resize -> Result<PixelBuf, At<ConvertResizeError>>`), `ConvertResizeLimits`, and `ConvertResizeError` for bounded-strip `zenpixels` view conversion (including `f16` and cross-gamut routes) with pre-allocation pixel/memory/tap budgets and cooperative `how-far` cancellation.
+- **Native 2-channel `GrayAlpha` resampling (`#53`):** `GRAYA8`, `GRAYA16`, `GRAYAF32`, and `GRAYAF16` (via `convert`) with premultiplied linear-light filtering.
+- **1×-RAM tiled post-resize orientation for `U8`, `U16`, and `F32` (`#62`):** `with_orientation` across all 8 EXIF `OrientOutput` transforms using 32-row L1-tiled SIMD transpose kernels (AVX2, NEON, WASM SIMD128, and cache-tiled scalar fallback).
+- **`StreamingResize::try_with_batch_hint` and `next_output_row_f32_into`** for fallible batched streaming and caller-owned `f32` row drains.
+- **Unconditional `core::error::Error` impls** on `ConfigError`, `CompositeError`, `StreamingError`, and `ResizeError` in `no_std` builds.
+
+### Fixed
+
+- Use zenblend 0.2.0 for compositing. Bare-metal builds now use the same dependency as hosted builds without a CI override.
+- Check the README examples with the optional conversion API enabled.
+
+- Apply `post_sharpen` and `post_blur_sigma` uniformly across `U8`, `U16`, and `F32` outputs (including strided/multi-band views and oriented dimensions).
+- Honor `OrientOutput` in caller-owned `u8` row drains (`StreamingResize::next_output_row_into`) (`#43`).
+- Route straight-alpha `RGBA8_SRGB` on `StreamingPath::F32` through fused `produce_next_f32_composited` + `unpremul_and_encode_u8` across all orientations and padded `Identity` (`#62`).
+- Guard `StreamingResize` orientation finalization on full row capture after `reset()`, retain `orient_strip` capacity across `reset()`, and return `crop_y_end` from `initial_input_rows_needed()` for non-row-local orientations (`#62`).
+- Align `switch_to_f32_path()` `v_cache` rows to `RGB_F16_ROW_ALIGN` (`16`) and populate x86 `rgb_upscale` / `rgb_downscale` state (`#62`).
+- Support bare-metal `no_std` targets (`thumbv7em-none-eabihf`) in `src/math.rs` via `libm` fallbacks (`#60`).
+- Isolate SIMD tier permutation tests from parallel test threads (`#59`).
+
+### Performance
+
+- Vectorize packed `RGB8` horizontal and vertical filtering with scalar-exact rounding, whole-vector row alignment, exact 2× horizontal specialization, and AVX-512 repeated-phase downscale batching (`#44`, `#47`, `#50`, `#52`).
+- Bypass premultiplication/unpremultiplication on opaque `RGBA8` rows (`#51`).
+- Accelerate linear-light and Q14 horizontal `RGBA8` kernels on AArch64 NEON (`#54`, `#55`).
+- Store half-rounded `f32` ring-buffer rows on `wasm32` to avoid repeated per-tap software `f16` decode (`#56`).
+- Migrate resize SIMD dispatch tuning to `attune` (`#46`).
+
 ## [0.4.0] - 2026-12-09
 
 ### Breaking changes

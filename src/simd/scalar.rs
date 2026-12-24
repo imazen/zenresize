@@ -923,6 +923,11 @@ fn tf_row_inplace_scalar(row: &mut [f32], channels: usize, has_alpha: bool, tf: 
     }
 }
 
+#[cfg(any(
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    target_arch = "wasm32"
+))]
 /// Non-4ch alpha sRGB processor with batched portable extended-slice flushes.
 pub(super) fn srgb_row_non4_alpha_batched(
     row: &mut [f32],
@@ -945,6 +950,11 @@ pub(super) fn srgb_row_non4_alpha_batched(
     }
 }
 
+#[cfg(any(
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    target_arch = "wasm32"
+))]
 #[cold]
 #[inline(never)]
 fn srgb_non4_finish_mixed(

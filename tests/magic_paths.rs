@@ -1,7 +1,7 @@
 //! Independent dense image oracle for every sample-type conversion and working path.
 use zenresize::{
-    AlphaMode, Filter, PixelFormat, ResizeConfig, Resizer, SampleType, StreamingResize, Transfer,
-    WorkingFormat,
+    AlphaMode, Filter, PixelFormat, PixelView, ResizeConfig, Resizer, SampleType, StreamingResize,
+    Transfer, WorkingFormat,
 };
 
 fn kernel(x: f64, newer: bool) -> f64 {
@@ -134,49 +134,40 @@ fn run(
         }
     }
     let mut resizer = Resizer::new(&config);
-    let full: Vec<f64> = match (input_fmt.layout().sample(), output_fmt.layout().sample()) {
-        (SampleType::U8, SampleType::U8) => resizer
-            .resize(&bytes)
-            .into_iter()
-            .map(|v| v as f64 / 255.0)
+    let tight_u16: Vec<u16> = (0..h)
+        .flat_map(|y| words[y * stride..y * stride + w * channels].iter().copied())
+        .collect();
+    let tight_f32: Vec<f32> = (0..h)
+        .flat_map(|y| {
+            floats[y * stride..y * stride + w * channels]
+                .iter()
+                .copied()
+        })
+        .collect();
+    let view = match input_fmt.layout().sample() {
+        SampleType::U8 => PixelView::new(&bytes, w as u32, h as u32, stride, &input_fmt).unwrap(),
+        SampleType::U16 => {
+            PixelView::from_samples(&tight_u16, w as u32, h as u32, &input_fmt).unwrap()
+        }
+        _ => PixelView::from_samples(&tight_f32, w as u32, h as u32, &input_fmt).unwrap(),
+    };
+    let out_buf = resizer.resize(view, None).unwrap();
+    let full: Vec<f64> = match output_fmt.layout().sample() {
+        SampleType::U8 => out_buf
+            .as_contiguous_bytes()
+            .unwrap()
+            .iter()
+            .map(|&v| v as f64 / 255.0)
             .collect(),
-        (SampleType::U8, SampleType::U16) => resizer
-            .resize_u8_to_u16(&bytes)
-            .into_iter()
-            .map(|v| v as f64 / 65535.0)
-            .collect(),
-        (SampleType::U8, _) => resizer
-            .resize_u8_to_f32(&bytes)
-            .into_iter()
-            .map(|v| v as f64)
-            .collect(),
-        (SampleType::U16, SampleType::U8) => resizer
-            .resize_u16_to_u8(&words)
-            .into_iter()
-            .map(|v| v as f64 / 255.0)
-            .collect(),
-        (SampleType::U16, SampleType::U16) => resizer
-            .resize_u16(&words)
-            .into_iter()
-            .map(|v| v as f64 / 65535.0)
-            .collect(),
-        (SampleType::U16, _) => resizer
-            .resize_u16_to_f32(&words)
-            .into_iter()
-            .map(|v| v as f64)
-            .collect(),
-        (_, SampleType::U8) => resizer
-            .resize_f32_to_u8(&floats)
-            .into_iter()
-            .map(|v| v as f64 / 255.0)
-            .collect(),
-        (_, SampleType::U16) => resizer
-            .resize_f32_to_u16(&floats)
+        SampleType::U16 => out_buf
+            .into_vec::<u16>()
+            .unwrap()
             .into_iter()
             .map(|v| v as f64 / 65535.0)
             .collect(),
-        _ => resizer
-            .resize_f32(&floats)
+        _ => out_buf
+            .into_vec::<f32>()
+            .unwrap()
             .into_iter()
             .map(|v| v as f64)
             .collect(),

@@ -2,7 +2,18 @@
 
 use archmage::testing::{CompileTimePolicy, for_each_token_permutation};
 use core::sync::atomic::{AtomicUsize, Ordering};
-use how_far::{Stop, StopReason, Unstoppable};
+#[cfg(not(target_arch = "wasm32"))]
+use core::time::Duration;
+#[cfg(not(target_arch = "wasm32"))]
+use how_far::{Outcome, Total, Unstoppable};
+use how_far::{Stop, StopOnly, StopReason};
+#[cfg(not(target_arch = "wasm32"))]
+use how_far_along::{Phase, PulseTree};
+#[cfg(not(target_arch = "wasm32"))]
+use how_far_really::{
+    diagnostics::{DiagnosticPulse, Kind, Options},
+    profile::{Profiler, StdClock},
+};
 use zenpixels::{PixelFormat, PixelView, PixelViewMut};
 use zenresize::{
     ConvertResizeError, ConvertResizeLimits, NonSeparableFilter, NonSeparableResize, ResizeConfig,
@@ -57,7 +68,7 @@ fn nonseparable_float_stencils_are_exact_across_tiers_and_keep_stride() {
                 )
                 .unwrap();
 
-                resize.resize_into(source, dest, &Unstoppable).unwrap();
+                resize.resize_into(source, dest, None).unwrap();
                 assert!(output.chunks(stride).all(|row| {
                     row[..width as usize * 4].iter().all(|v| v.is_finite())
                         && row[width as usize * 4..].iter().all(|v| v.is_nan())
@@ -104,7 +115,7 @@ fn resamples_opaque_rgb8_into_f16_and_gray16() {
                 PixelViewMut::from_bytes(bytemuck::cast_slice_mut(&mut data), ow, oh, &cfg.output)
                     .unwrap();
             let mut resize = NonSeparableResize::try_new(&cfg, filter, LIMITS).unwrap();
-            resize.resize_into(source, dest, &Unstoppable).unwrap();
+            resize.resize_into(source, dest, None).unwrap();
             assert!(
                 data.iter().all(|&actual| actual == code),
                 "{filter:?} {:?}",
@@ -141,17 +152,64 @@ fn work_budget_and_cancellation_are_enforced() {
     let mut out = [0; 9 * 9 * 4];
     let bg = PixelView::from_bytes(&input, 32, 32, &cfg.input).unwrap();
     let dst = PixelViewMut::from_bytes(&mut out, 9, 9, &cfg.output).unwrap();
-    let error = resize
-        .resize_into(bg, dst, &StopAfterRows(AtomicUsize::new(0)))
-        .unwrap_err();
+    let stop = StopAfterRows(AtomicUsize::new(0));
+    let pulse = StopOnly::borrowed(&stop);
+    let error = resize.resize_into(bg, dst, Some(&pulse)).unwrap_err();
     assert!(matches!(
         error.error(),
         ConvertResizeError::Stopped(StopReason::Cancelled)
     ));
     let bg = PixelView::from_bytes(&input, 32, 32, &cfg.input).unwrap();
     let dst = PixelViewMut::from_bytes(&mut out, 9, 9, &cfg.output).unwrap();
-    resize.resize_into(bg, dst, &Unstoppable).unwrap();
+    resize.resize_into(bg, dst, None).unwrap();
     assert!(out.into_iter().all(|byte| byte == 255));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn pulse_reports_completed_output_rows() {
+    let (iw, ih, ow, oh) = (24, 18, 11, 9);
+    let cfg = ResizeConfig::builder(iw, ih, ow, oh)
+        .format(PixelFormat::RGBA8_SRGB)
+        .build();
+    let input = vec![127; iw as usize * ih as usize * 4];
+    let mut output = vec![0; ow as usize * oh as usize * 4];
+    let source = PixelView::from_bytes(&input, iw, ih, &cfg.input).unwrap();
+    let dest = PixelViewMut::from_bytes(&mut output, ow, oh, &cfg.output).unwrap();
+    let mut resize = NonSeparableResize::try_new(&cfg, NonSeparableFilter::NoHalo, LIMITS).unwrap();
+
+    let profiler = Profiler::new(StdClock::new(), 64);
+    let pulse = DiagnosticPulse::new(
+        PulseTree::new(Phase::new("nonseparable", Total::Unknown), Unstoppable),
+        &profiler,
+    );
+    let observer = pulse.observer();
+    let result = resize.resize_into(source, dest, Some(&pulse));
+    pulse
+        .finish(Outcome::from_result(&result, |error| {
+            matches!(error.error(), ConvertResizeError::Stopped(_))
+        }))
+        .unwrap();
+    result.unwrap();
+    profiler.operation_returned();
+
+    let trace = profiler.snapshot().with_progress(observer.snapshot());
+    let mut options = Options::default();
+    options.stop_gap_target = Duration::from_millis(20);
+    for finding in trace.diagnose(&options) {
+        assert!(
+            !matches!(
+                finding.kind,
+                Kind::AbandonedPhase
+                    | Kind::CountMismatch
+                    | Kind::ProtocolMisuse
+                    | Kind::InvalidReport
+                    | Kind::StopOutcomeMismatch
+                    | Kind::ReportFrequency
+            ),
+            "unexpected pulse diagnostic: {finding}"
+        );
+    }
 }
 
 #[test]
@@ -183,7 +241,7 @@ fn matches_gegl_scale_size_for_opaque_srgb() {
         let mut output = vec![0; width as usize * height as usize * 4];
         let dst = PixelViewMut::from_bytes(&mut output, width, height, &format).unwrap();
         let mut resize = NonSeparableResize::try_new(&cfg, filter, LIMITS).unwrap();
-        resize.resize_into(src, dst, &Unstoppable).unwrap();
+        resize.resize_into(src, dst, None).unwrap();
         let witness = output
             .into_iter()
             .fold(0xcbf2_9ce4_8422_2325u64, |state, byte| {
@@ -204,7 +262,7 @@ fn two_channel_transparent_input_discards_hidden_gray() {
         let mut output = [f32::NAN; 9 * 7 * 4];
         let dst = PixelViewMut::from_samples(&mut output, 9, 7, &cfg.output).unwrap();
         let mut resize = NonSeparableResize::try_new(&cfg, filter, LIMITS).unwrap();
-        resize.resize_into(src, dst, &Unstoppable).unwrap();
+        resize.resize_into(src, dst, None).unwrap();
         assert!(output.into_iter().all(|v| v == 0.0));
     }
 }

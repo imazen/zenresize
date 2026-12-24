@@ -41,6 +41,7 @@ use alloc::{boxed::Box, vec, vec::Vec};
 use crate::color;
 use crate::composite::{self, Background, CompositeError, NoBackground};
 use crate::filter::InterpolationDetails;
+use crate::math::f64_ceil;
 use crate::pixel::{ConfigError, ResizeConfig};
 use crate::simd;
 use crate::transfer::{Bt709, Hlg, Pq, Srgb, TransferCurve};
@@ -70,7 +71,7 @@ fn estimate_max_taps(in_size: u32, out_size: u32, filter: &InterpolationDetails)
     // filter.window already incorporates blur
     let effective_window = filter.window / downscale_factor;
     // +2 margin for rounding and edge trimming variation
-    (2.0 * effective_window).ceil() as usize + 2
+    f64_ceil(2.0 * effective_window) as usize + 2
 }
 
 /// Create an `InterpolationDetails` from a filter enum, applying all config modifiers
@@ -265,23 +266,6 @@ impl OrientOutput {
     pub const fn output_dimensions(self, w: u32, h: u32) -> (u32, u32) {
         if self.swaps_axes() { (h, w) } else { (w, h) }
     }
-
-    /// Forward-map source pixel `(sx, sy)` to destination pixel `(dx, dy)`.
-    ///
-    /// `(w, h)` are the source dimensions (before orientation).
-    #[inline]
-    fn forward_map(self, sx: u32, sy: u32, w: u32, h: u32) -> (u32, u32) {
-        match self {
-            Self::Identity => (sx, sy),
-            Self::FlipH => (w - 1 - sx, sy),
-            Self::Rotate90 => (h - 1 - sy, sx),
-            Self::Transpose => (sy, sx),
-            Self::Rotate180 => (w - 1 - sx, h - 1 - sy),
-            Self::FlipV => (sx, h - 1 - sy),
-            Self::Rotate270 => (sy, w - 1 - sx),
-            Self::Transverse => (h - 1 - sy, w - 1 - sx),
-        }
-    }
 }
 
 impl From<zenpixels::Orientation> for OrientOutput {
@@ -301,6 +285,21 @@ impl From<zenpixels::Orientation> for OrientOutput {
             zenpixels::Orientation::Rotate90 => Self::Rotate90,
             zenpixels::Orientation::Transverse => Self::Transverse,
             zenpixels::Orientation::Rotate270 => Self::Rotate270,
+        }
+    }
+}
+
+impl From<OrientOutput> for zenpixels::Orientation {
+    fn from(o: OrientOutput) -> Self {
+        match o {
+            OrientOutput::Identity => Self::Identity,
+            OrientOutput::FlipH => Self::FlipH,
+            OrientOutput::Rotate180 => Self::Rotate180,
+            OrientOutput::FlipV => Self::FlipV,
+            OrientOutput::Transpose => Self::Transpose,
+            OrientOutput::Rotate90 => Self::Rotate90,
+            OrientOutput::Transverse => Self::Transverse,
+            OrientOutput::Rotate270 => Self::Rotate270,
         }
     }
 }
@@ -402,8 +401,51 @@ impl core::fmt::Display for StreamingError {
     }
 }
 
-#[cfg(feature = "std")]
-impl std::error::Error for StreamingError {}
+impl core::error::Error for StreamingError {}
+
+use crate::orient::{self, ORIENT_STRIP_GUARD, ORIENT_TILE};
+
+/// Typed backing buffer for non-row-local post-resize orientation transforms.
+///
+/// `None` when `orient.keeps_row_index()`.
+/// Layout when populated: `oriented_w * oriented_h * channels` samples.
+enum OrientBuf {
+    None,
+    U8(Vec<u8>),
+    U16(Vec<u16>),
+    F32(Vec<f32>),
+}
+
+impl OrientBuf {
+    fn alloc(sample: SampleType, len: usize) -> Self {
+        match sample {
+            SampleType::U8 => Self::U8(vec![0u8; len]),
+            SampleType::U16 => Self::U16(vec![0u16; len]),
+            SampleType::F32 => Self::F32(vec![0.0f32; len]),
+            _ => unreachable!("ResizeConfig::validate restricts output to U8, U16, and F32"),
+        }
+    }
+
+    #[inline]
+    fn len(&self) -> usize {
+        match self {
+            Self::None => 0,
+            Self::U8(v) => v.len(),
+            Self::U16(v) => v.len(),
+            Self::F32(v) => v.len(),
+        }
+    }
+
+    #[inline]
+    fn flip_h_slice(&mut self, offset: usize, row_len: usize, channels: usize) {
+        match self {
+            Self::None => {}
+            Self::U8(v) => orient::flip_h_samples(&mut v[offset..offset + row_len], channels),
+            Self::U16(v) => orient::flip_h_samples(&mut v[offset..offset + row_len], channels),
+            Self::F32(v) => orient::flip_h_samples(&mut v[offset..offset + row_len], channels),
+        }
+    }
+}
 
 /// Streaming resize state machine.
 ///
@@ -515,10 +557,14 @@ pub struct StreamingResize<B: Background = NoBackground> {
     // === Post-resize orientation ===
     /// Orientation transform applied after resize.
     orient: OrientOutput,
-    /// Buffer for the full oriented output image (u8).
-    /// Empty when `orient.keeps_row_index()`.
-    /// Layout: `oriented_w * oriented_h * channels` bytes.
-    orient_buf: Vec<u8>,
+    /// Buffer for the full oriented output image (`u8`, `u16`, or `f32`).
+    /// `OrientBuf::None` when `orient.keeps_row_index()`.
+    /// Layout: `oriented_w * oriented_h * channels` samples.
+    orient_buf: OrientBuf,
+    /// Small `min(32, total_h)`-row unoriented strip buffer used only for
+    /// axis-swapping orientations (`Transpose`, `Rotate90`, `Transverse`, `Rotate270`).
+    /// Flushed in 32×32 L1 tiles directly into `orient_buf` and freed at `finish()`.
+    orient_strip: OrientBuf,
     /// Number of oriented rows already emitted.
     orient_rows_emitted: u32,
     /// Width after orientation (may differ from resize output if axes swap).
@@ -529,6 +575,9 @@ pub struct StreamingResize<B: Background = NoBackground> {
     orient_ready: bool,
     /// Resize output rows captured so far (for non-row-local orientations).
     orient_captured: u32,
+    /// When true (set by `Resizer::resize_into`), `push_row*` skips calling
+    /// `eagerly_capture_orient_rows` so the caller can drive it with a `Stop` token.
+    defer_orient_capture: bool,
 
     // === Padding state (zero-cost when not padding) ===
     /// Padding pixels above the content.
@@ -584,8 +633,24 @@ impl StreamingResize<NoBackground> {
     /// The `batch_hint` controls the ring buffer size: `max_taps + batch_hint + 2`.
     /// Set this to the number of rows you'll push per batch (e.g., 8 for zenjpeg).
     /// Without a hint (or 0), the buffer is sized for one-at-a-time push/drain.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `config` fails [`ResizeConfig::validate`]. Prefer
+    /// [`try_with_batch_hint`](Self::try_with_batch_hint) when dimensions come
+    /// from untrusted input.
     pub fn with_batch_hint(config: &ResizeConfig, batch_hint: u32) -> Self {
         Self::new_inner(config, NoBackground, false, batch_hint)
+    }
+
+    /// Fallible counterpart to [`with_batch_hint`](Self::with_batch_hint):
+    /// returns the [`ResizeConfig::validate`] error instead of panicking.
+    pub fn try_with_batch_hint(
+        config: &ResizeConfig,
+        batch_hint: u32,
+    ) -> Result<Self, At<ConfigError>> {
+        config.validate().map_err(|msg| at!(ConfigError(msg)))?;
+        Ok(Self::new_inner(config, NoBackground, false, batch_hint))
     }
 }
 
@@ -594,37 +659,61 @@ impl<B: Background> StreamingResize<B> {
     ///
     /// After all input rows have been pushed and all resize output produced,
     /// the resizer applies this orientation to the output. For non-row-local
-    /// orientations (anything other than `Identity` or `FlipH`), the full
-    /// output is buffered internally — memory cost is `out_w * out_h * channels`
-    /// bytes.
+    /// orientations (anything other than `Identity` or `FlipH`), the output is
+    /// materialized in a single `out_w * out_h * channels` buffer in the
+    /// configured output sample type (`u8`, `u16`, or `f32`):
+    /// - `FlipV` and `Rotate180` write directly into inverted row order (1× RAM,
+    ///   zero post-pass).
+    /// - Axis-swapping transforms (`Transpose`, `Rotate90`, `Transverse`,
+    ///   `Rotate270`) buffer up to 32 unoriented rows and flush 32×32 L1-tiled
+    ///   contiguous spans directly into the single oriented output buffer
+    ///   (1× RAM, zero second full-frame allocation).
     ///
     /// For FlipH, each output row is reversed in-place — no extra buffering.
     ///
-    /// Drain oriented rows with [`next_output_row`](Self::next_output_row) or
-    /// [`next_output_row_into`](Self::next_output_row_into).
+    /// Drain oriented rows with the method matching the configured output sample
+    /// type: [`next_output_row`](Self::next_output_row) /
+    /// [`next_output_row_into`](Self::next_output_row_into) for `U8`,
+    /// [`next_output_row_u16`](Self::next_output_row_u16) /
+    /// [`next_output_row_u16_into`](Self::next_output_row_u16_into) for `U16`, or
+    /// [`next_output_row_f32`](Self::next_output_row_f32) for `F32`.
     ///
     /// Must be called before pushing any rows.
     ///
     /// # Panics
     ///
     /// Panics if rows have already been pushed.
-    pub fn with_orientation(mut self, orient: OrientOutput) -> Self {
+    pub fn with_orientation(mut self, orient: impl Into<OrientOutput>) -> Self {
+        let orient = orient.into();
         assert_eq!(
             self.input_rows_received, 0,
             "with_orientation must be called before pushing rows"
         );
-        let (ow, oh) = orient.output_dimensions(
-            self.config.total_output_width(),
-            self.config.total_output_height(),
-        );
+        let total_w = self.config.total_output_width();
+        let total_h = self.config.total_output_height();
+        let (ow, oh) = orient.output_dimensions(total_w, total_h);
         self.oriented_w = ow;
         self.oriented_h = oh;
+        let sample = self.config.output_sample_type();
         if !orient.keeps_row_index() {
             let len = (ow as usize)
                 .checked_mul(oh as usize)
                 .and_then(|v| v.checked_mul(self.channels))
                 .expect("with_orientation: oriented buffer size overflows usize");
-            self.orient_buf = vec![0u8; len];
+            self.orient_buf = OrientBuf::alloc(sample, len);
+        } else {
+            self.orient_buf = OrientBuf::None;
+        }
+        if orient.swaps_axes() {
+            let strip_rows = ORIENT_TILE.min(total_h as usize);
+            let strip_len = strip_rows
+                .checked_mul(total_w as usize)
+                .and_then(|v| v.checked_mul(self.channels))
+                .and_then(|v| v.checked_add(ORIENT_STRIP_GUARD))
+                .expect("with_orientation: orientation strip buffer size overflows usize");
+            self.orient_strip = OrientBuf::alloc(sample, strip_len);
+        } else {
+            self.orient_strip = OrientBuf::None;
         }
         self.orient = orient;
         self
@@ -677,15 +766,34 @@ impl<B: Background> StreamingResize<B> {
         let resize_in_w = self.config.resize_in_width();
         let filter = resolve_filter(&self.config);
         let h_weights = F32WeightTable::new(resize_in_w, self.config.out_width, &filter);
+        #[cfg(all(target_arch = "x86_64", feature = "avx512"))]
+        {
+            self.rgb_downscale =
+                if self.channels == 3 && self.config.output_sample_type() == SampleType::U8 {
+                    simd::RgbDownscale::new(&h_weights, resize_in_w as usize)
+                } else {
+                    None
+                };
+        }
+        #[cfg(target_arch = "x86_64")]
+        {
+            self.rgb_upscale =
+                if self.channels == 3 && self.config.output_sample_type() == SampleType::U8 {
+                    simd::RgbUpscale::new(&h_weights, resize_in_w as usize)
+                } else {
+                    None
+                };
+        }
         let h_padding = h_weights.max_taps * self.channels;
         let in_row_len = resize_in_w as usize * self.channels;
-        let v_cache_row_len = if self.channels == 2 {
-            (in_row_len + h_padding).next_multiple_of(GRAY_ALPHA_F16_ROW_ALIGN)
+        let align = if self.channels == 2 {
+            GRAY_ALPHA_F16_ROW_ALIGN
         } else if cfg!(target_arch = "wasm32") {
-            (in_row_len + h_padding).next_multiple_of(WASM_CACHE_ROW_ALIGN)
+            WASM_CACHE_ROW_ALIGN
         } else {
-            in_row_len + h_padding
+            RGB_F16_ROW_ALIGN
         };
+        let v_cache_row_len = (in_row_len + h_padding).next_multiple_of(align);
         let out_row_len = self.config.out_width as usize * self.channels;
 
         self.v_cache = (0..self.cache_size)
@@ -962,12 +1070,14 @@ impl<B: Background> StreamingResize<B> {
                     pad_bottom_emitted: 0,
                     has_padding,
                     orient: OrientOutput::Identity,
-                    orient_buf: Vec::new(),
+                    orient_buf: OrientBuf::None,
+                    orient_strip: OrientBuf::None,
                     orient_rows_emitted: 0,
                     oriented_w: cfg_total_w,
                     oriented_h: cfg_total_h,
                     orient_ready: false,
                     orient_captured: 0,
+                    defer_orient_capture: false,
                 }
             }
             StreamingPath::I16Srgb => {
@@ -1041,12 +1151,14 @@ impl<B: Background> StreamingResize<B> {
                     pad_bottom_emitted: 0,
                     has_padding,
                     orient: OrientOutput::Identity,
-                    orient_buf: Vec::new(),
+                    orient_buf: OrientBuf::None,
+                    orient_strip: OrientBuf::None,
                     orient_rows_emitted: 0,
                     oriented_w: cfg_total_w,
                     oriented_h: cfg_total_h,
                     orient_ready: false,
                     orient_captured: 0,
+                    defer_orient_capture: false,
                 }
             }
             StreamingPath::I16Linear => {
@@ -1114,12 +1226,14 @@ impl<B: Background> StreamingResize<B> {
                     pad_bottom_emitted: 0,
                     has_padding,
                     orient: OrientOutput::Identity,
-                    orient_buf: Vec::new(),
+                    orient_buf: OrientBuf::None,
+                    orient_strip: OrientBuf::None,
                     orient_rows_emitted: 0,
                     oriented_w: cfg_total_w,
                     oriented_h: cfg_total_h,
                     orient_ready: false,
                     orient_captured: 0,
+                    defer_orient_capture: false,
                 }
             }
         }
@@ -1189,6 +1303,7 @@ impl<B: Background> StreamingResize<B> {
         self.orient_rows_emitted = 0;
         self.orient_ready = false;
         self.orient_captured = 0;
+        self.defer_orient_capture = false;
         self.pad_top_emitted = 0;
         self.pad_bottom_emitted = 0;
     }
@@ -1198,6 +1313,9 @@ impl<B: Background> StreamingResize<B> {
     /// When padding is set and `pad_top > 0`, returns 0 since top padding
     /// rows are available immediately without any input.
     pub fn initial_input_rows_needed(&self) -> u32 {
+        if !self.orient.keeps_row_index() {
+            return self.crop_y_end;
+        }
         if self.pad_top > 0 {
             return 0;
         }
@@ -1753,6 +1871,7 @@ impl<B: Background> StreamingResize<B> {
         dst.copy_from_slice(row);
         self.cache_write_idx += 1;
         self.input_rows_received += 1;
+        self.eagerly_capture_orient_rows();
         Ok(())
     }
 
@@ -1815,6 +1934,7 @@ impl<B: Background> StreamingResize<B> {
                 );
                 self.cache_write_idx += 1;
                 self.input_rows_received += 1;
+                self.eagerly_capture_orient_rows();
                 Ok(())
             }
             StreamingPath::I16Linear => {
@@ -1900,21 +2020,35 @@ impl<B: Background> StreamingResize<B> {
     pub fn finish(&mut self) -> u32 {
         self.finished = true;
         if !self.orient.keeps_row_index() {
-            // Capture any remaining resize output rows
-            let row_len = self.config.total_output_row_len();
-            loop {
-                let dst_offset = self.orient_captured as usize * row_len;
-                if dst_offset + row_len > self.orient_buf.len() {
-                    break;
-                }
-                if !self.capture_one_orient_row(dst_offset, row_len) {
-                    break;
-                }
-                self.orient_captured += 1;
-            }
+            self.eagerly_capture_orient_rows();
             self.apply_orient_transform();
         }
         self.output_rows_available()
+    }
+
+    /// Control whether `push_row*` defers eager orientation capture to the caller.
+    #[inline]
+    pub(crate) fn set_defer_orient_capture(&mut self, defer: bool) {
+        self.defer_orient_capture = defer;
+    }
+
+    /// Signal end of input with cooperative cancellation during orientation capture.
+    ///
+    /// Returns `(output_rows_available, newly_captured_orient_rows)`.
+    pub(crate) fn finish_with_stop(
+        &mut self,
+        stop: Option<&dyn how_far::Stop>,
+    ) -> Result<(u32, u32), how_far::StopReason> {
+        self.finished = true;
+        let mut captured = 0;
+        if !self.orient.keeps_row_index() {
+            captured = self.eagerly_capture_orient_rows_with_stop(stop)?;
+            if let Some(s) = stop {
+                s.check()?;
+            }
+            self.apply_orient_transform();
+        }
+        Ok((self.output_rows_available(), captured))
     }
 
     // =========================================================================
@@ -1935,24 +2069,31 @@ impl<B: Background> StreamingResize<B> {
     /// Lazily produces one output row: V-filter → H-filter → composite → unpremultiply → u8 convert.
     /// The returned slice borrows from the resizer's internal buffer and is valid
     /// until the next method call on this resizer.
+    /// Returns `None` without consuming output when
+    /// [`with_orientation`](Self::with_orientation) selects a non-identity transform
+    /// and the configured output sample type is not `U8`.
     pub fn next_output_row(&mut self) -> Option<&[u8]> {
-        // Non-row-local orientation: serve from orient_buf after transform is applied
-        if !self.orient.keeps_row_index() {
-            if !self.orient_ready {
-                return None;
-            }
-            if self.orient_rows_emitted >= self.oriented_h {
-                return None;
-            }
-            let row_len = self.oriented_w as usize * self.channels;
-            let offset = self.orient_rows_emitted as usize * row_len;
-            self.orient_rows_emitted += 1;
-            return Some(&self.orient_buf[offset..offset + row_len]);
-        }
-
         // Identity: produce normally (most common path)
         if self.orient.is_identity() {
             return self.next_output_row_unoriented();
+        }
+
+        if self.config.output_sample_type() != SampleType::U8 {
+            return None;
+        }
+
+        // Non-row-local orientation: serve from orient_buf after transform is applied
+        if !self.orient.keeps_row_index() {
+            if !self.orient_ready || self.orient_rows_emitted >= self.oriented_h {
+                return None;
+            }
+            let OrientBuf::U8(ref buf) = self.orient_buf else {
+                return None;
+            };
+            let row_len = self.oriented_w as usize * self.channels;
+            let offset = self.orient_rows_emitted as usize * row_len;
+            self.orient_rows_emitted += 1;
+            return Some(&buf[offset..offset + row_len]);
         }
 
         // FlipH: produce into output_buf_u8, flip pixels in-place.
@@ -1967,17 +2108,18 @@ impl<B: Background> StreamingResize<B> {
                 StreamingPath::I16Srgb => self.produce_next_i16_srgb(&mut tmp[..row_len]),
                 StreamingPath::I16Linear => self.produce_next_i16_linear(&mut tmp[..row_len]),
                 StreamingPath::F32 => {
-                    self.produce_next_f32();
-                    Self::encode_output_u8(
-                        &self.temp_output_f32[..row_len],
+                    self.produce_next_f32_composited();
+                    Self::unpremul_and_encode_u8(
+                        &mut self.temp_output_f32[..row_len],
                         &mut tmp[..row_len],
                         self.config.effective_output_transfer(),
                         self.channels,
                         self.alpha_is_last,
+                        self.needs_premul,
                     );
                 }
             }
-            flip_h_row(&mut tmp[..row_len], self.channels);
+            orient::flip_h_samples(&mut tmp[..row_len], self.channels);
             self.output_buf_u8 = tmp;
             Some(&self.output_buf_u8[..row_len])
         } else {
@@ -1993,7 +2135,7 @@ impl<B: Background> StreamingResize<B> {
                 }
                 self.output_buf_u8[..total_row_len]
                     .copy_from_slice(&self.pad_full_row_u8[..total_row_len]);
-                flip_h_row(&mut self.output_buf_u8[..total_row_len], self.channels);
+                orient::flip_h_samples(&mut self.output_buf_u8[..total_row_len], self.channels);
                 return Some(&self.output_buf_u8[..total_row_len]);
             }
 
@@ -2007,7 +2149,7 @@ impl<B: Background> StreamingResize<B> {
                     return None;
                 }
                 self.produce_content_row_to_output_buf(total_row_len);
-                flip_h_row(&mut self.output_buf_u8[..total_row_len], self.channels);
+                orient::flip_h_samples(&mut self.output_buf_u8[..total_row_len], self.channels);
                 return Some(&self.output_buf_u8[..total_row_len]);
             }
 
@@ -2019,7 +2161,7 @@ impl<B: Background> StreamingResize<B> {
                 }
                 self.output_buf_u8[..total_row_len]
                     .copy_from_slice(&self.pad_full_row_u8[..total_row_len]);
-                flip_h_row(&mut self.output_buf_u8[..total_row_len], self.channels);
+                orient::flip_h_samples(&mut self.output_buf_u8[..total_row_len], self.channels);
                 return Some(&self.output_buf_u8[..total_row_len]);
             }
 
@@ -2036,6 +2178,9 @@ impl<B: Background> StreamingResize<B> {
     /// [`next_output_row`](Self::next_output_row), with the same availability.
     pub fn next_output_row_into(&mut self, dst: &mut [u8]) -> bool {
         if !self.orient.is_identity() {
+            if self.config.output_sample_type() != SampleType::U8 {
+                return false;
+            }
             let dst = &mut dst[..self.output_row_len()];
             let Some(row) = self.next_output_row() else {
                 return false;
@@ -2081,13 +2226,14 @@ impl<B: Background> StreamingResize<B> {
                     );
                 }
                 StreamingPath::F32 => {
-                    self.produce_next_f32();
-                    Self::encode_output_u8(
-                        &self.temp_output_f32[..content_len],
+                    self.produce_next_f32_composited();
+                    Self::unpremul_and_encode_u8(
+                        &mut self.temp_output_f32[..content_len],
                         &mut dst[content_start..content_start + content_len],
                         self.config.effective_output_transfer(),
                         self.channels,
                         self.alpha_is_last,
+                        self.needs_premul,
                     );
                 }
             }
@@ -2108,12 +2254,60 @@ impl<B: Background> StreamingResize<B> {
     ///
     /// When padding is set, includes padding pixels in the returned slice.
     /// The returned slice borrows from the resizer's internal buffer.
-    /// Returns `None` without consuming output when
-    /// [`with_orientation`](Self::with_orientation) selects a non-identity transform.
+    /// When [`with_orientation`](Self::with_orientation) selects a non-identity
+    /// transform, applies the orientation when the configured output sample type
+    /// is `F32`, and returns `None` without consuming output otherwise.
     pub fn next_output_row_f32(&mut self) -> Option<&[f32]> {
-        if !self.orient.is_identity() {
+        if self.orient.is_identity() {
+            return self.produce_unoriented_row_f32_mut(false).map(|r| &*r);
+        }
+        if self.config.output_sample_type() != SampleType::F32 {
             return None;
         }
+        if !self.orient.keeps_row_index() {
+            if !self.orient_ready || self.orient_rows_emitted >= self.oriented_h {
+                return None;
+            }
+            let OrientBuf::F32(ref buf) = self.orient_buf else {
+                return None;
+            };
+            let row_len = self.oriented_w as usize * self.channels;
+            let offset = self.orient_rows_emitted as usize * row_len;
+            self.orient_rows_emitted += 1;
+            return Some(&buf[offset..offset + row_len]);
+        }
+        let channels = self.channels;
+        let row = self.produce_unoriented_row_f32_mut(true)?;
+        orient::flip_h_samples(row, channels);
+        Some(&*row)
+    }
+
+    /// Pull the next `f32` output row directly into a caller-provided slice.
+    ///
+    /// `dst` must have length `>= self.output_row_len()`. Returns `true` if a row
+    /// was written, or `false` if more input is needed, all rows have been emitted,
+    /// or a non-identity orientation was configured with a non-`F32` output format.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `dst.len() < self.output_row_len()`.
+    pub fn next_output_row_f32_into(&mut self, dst: &mut [f32]) -> bool {
+        let row_len = self.output_row_len();
+        assert!(
+            dst.len() >= row_len,
+            "dst buffer too small: {} < {}",
+            dst.len(),
+            row_len
+        );
+        if let Some(row) = self.next_output_row_f32() {
+            dst[..row_len].copy_from_slice(row);
+            true
+        } else {
+            false
+        }
+    }
+
+    fn produce_unoriented_row_f32_mut(&mut self, restore_padding: bool) -> Option<&mut [f32]> {
         debug_assert_eq!(
             self.path,
             StreamingPath::F32,
@@ -2126,7 +2320,7 @@ impl<B: Background> StreamingResize<B> {
             }
             self.produce_next_f32();
             let row_len = self.config.out_width as usize * self.channels;
-            return Some(&self.temp_output_f32[..row_len]);
+            return Some(&mut self.temp_output_f32[..row_len]);
         }
 
         let total_row_len = self.config.total_output_row_len();
@@ -2134,7 +2328,9 @@ impl<B: Background> StreamingResize<B> {
         // Phase 1: top padding
         if self.pad_top_emitted < self.pad_top {
             self.pad_top_emitted += 1;
-            return Some(&self.pad_full_row_f32[..total_row_len]);
+            self.padded_output_buf_f32[..total_row_len]
+                .copy_from_slice(&self.pad_full_row_f32[..total_row_len]);
+            return Some(&mut self.padded_output_buf_f32[..total_row_len]);
         }
 
         // Phase 2: content rows
@@ -2145,15 +2341,21 @@ impl<B: Background> StreamingResize<B> {
             self.produce_next_f32();
             let content_len = self.config.out_width as usize * self.channels;
             let content_start = self.pad_left_elements;
+            if restore_padding {
+                self.padded_output_buf_f32[..total_row_len]
+                    .copy_from_slice(&self.pad_full_row_f32[..total_row_len]);
+            }
             self.padded_output_buf_f32[content_start..content_start + content_len]
                 .copy_from_slice(&self.temp_output_f32[..content_len]);
-            return Some(&self.padded_output_buf_f32[..total_row_len]);
+            return Some(&mut self.padded_output_buf_f32[..total_row_len]);
         }
 
         // Phase 3: bottom padding
         if self.pad_bottom_emitted < self.pad_bottom {
             self.pad_bottom_emitted += 1;
-            return Some(&self.pad_full_row_f32[..total_row_len]);
+            self.padded_output_buf_f32[..total_row_len]
+                .copy_from_slice(&self.pad_full_row_f32[..total_row_len]);
+            return Some(&mut self.padded_output_buf_f32[..total_row_len]);
         }
 
         None
@@ -2162,12 +2364,35 @@ impl<B: Background> StreamingResize<B> {
     /// Pull the next output row as u16. Returns `None` if more input is needed.
     ///
     /// Uses the configured transfer function to convert from linear f32 to encoded u16.
-    /// Returns `None` without consuming output when
-    /// [`with_orientation`](Self::with_orientation) selects a non-identity transform.
+    /// When [`with_orientation`](Self::with_orientation) selects a non-identity
+    /// transform, applies the orientation when the configured output sample type
+    /// is `U16`, and returns `None` without consuming output otherwise.
     pub fn next_output_row_u16(&mut self) -> Option<&[u16]> {
-        if !self.orient.is_identity() {
+        if self.orient.is_identity() {
+            return self.produce_unoriented_row_u16_mut(false).map(|r| &*r);
+        }
+        if self.config.output_sample_type() != SampleType::U16 {
             return None;
         }
+        if !self.orient.keeps_row_index() {
+            if !self.orient_ready || self.orient_rows_emitted >= self.oriented_h {
+                return None;
+            }
+            let OrientBuf::U16(ref buf) = self.orient_buf else {
+                return None;
+            };
+            let row_len = self.oriented_w as usize * self.channels;
+            let offset = self.orient_rows_emitted as usize * row_len;
+            self.orient_rows_emitted += 1;
+            return Some(&buf[offset..offset + row_len]);
+        }
+        let channels = self.channels;
+        let row = self.produce_unoriented_row_u16_mut(true)?;
+        orient::flip_h_samples(row, channels);
+        Some(&*row)
+    }
+
+    fn produce_unoriented_row_u16_mut(&mut self, restore_padding: bool) -> Option<&mut [u16]> {
         debug_assert_eq!(
             self.path,
             StreamingPath::F32,
@@ -2187,7 +2412,7 @@ impl<B: Background> StreamingResize<B> {
                 self.channels,
                 self.alpha_is_last,
             );
-            return Some(&self.output_buf_u16[..row_len]);
+            return Some(&mut self.output_buf_u16[..row_len]);
         }
 
         let total_row_len = self.config.total_output_row_len();
@@ -2195,7 +2420,9 @@ impl<B: Background> StreamingResize<B> {
         // Phase 1: top padding
         if self.pad_top_emitted < self.pad_top {
             self.pad_top_emitted += 1;
-            return Some(&self.pad_full_row_u16[..total_row_len]);
+            self.padded_output_buf_u16[..total_row_len]
+                .copy_from_slice(&self.pad_full_row_u16[..total_row_len]);
+            return Some(&mut self.padded_output_buf_u16[..total_row_len]);
         }
 
         // Phase 2: content rows
@@ -2206,6 +2433,10 @@ impl<B: Background> StreamingResize<B> {
             self.produce_next_f32();
             let content_len = self.config.out_width as usize * self.channels;
             let content_start = self.pad_left_elements;
+            if restore_padding {
+                self.padded_output_buf_u16[..total_row_len]
+                    .copy_from_slice(&self.pad_full_row_u16[..total_row_len]);
+            }
             Self::encode_output_u16(
                 &self.temp_output_f32[..content_len],
                 &mut self.padded_output_buf_u16[content_start..content_start + content_len],
@@ -2213,13 +2444,15 @@ impl<B: Background> StreamingResize<B> {
                 self.channels,
                 self.alpha_is_last,
             );
-            return Some(&self.padded_output_buf_u16[..total_row_len]);
+            return Some(&mut self.padded_output_buf_u16[..total_row_len]);
         }
 
         // Phase 3: bottom padding
         if self.pad_bottom_emitted < self.pad_bottom {
             self.pad_bottom_emitted += 1;
-            return Some(&self.pad_full_row_u16[..total_row_len]);
+            self.padded_output_buf_u16[..total_row_len]
+                .copy_from_slice(&self.pad_full_row_u16[..total_row_len]);
+            return Some(&mut self.padded_output_buf_u16[..total_row_len]);
         }
 
         None
@@ -2229,11 +2462,21 @@ impl<B: Background> StreamingResize<B> {
     /// Returns `true` if a row was produced, `false` if more input is needed.
     ///
     /// `dst` must be at least `output_row_len()` elements long.
-    /// Returns `false` without consuming output when
-    /// [`with_orientation`](Self::with_orientation) selects a non-identity transform.
+    /// For identity orientation, writes directly to the caller's buffer.
+    /// For other orientations, copies the oriented row when the configured
+    /// output sample type is `U16`, and returns `false` without consuming
+    /// output otherwise.
     pub fn next_output_row_u16_into(&mut self, dst: &mut [u16]) -> bool {
         if !self.orient.is_identity() {
-            return false;
+            if self.config.output_sample_type() != SampleType::U16 {
+                return false;
+            }
+            let row_len = self.output_row_len();
+            let Some(row) = self.next_output_row_u16() else {
+                return false;
+            };
+            dst[..row_len].copy_from_slice(row);
+            return true;
         }
         debug_assert_eq!(
             self.path,
@@ -3047,47 +3290,236 @@ impl<B: Background> StreamingResize<B> {
         Ok(())
     }
 
+    /// Ensure the 32-row orientation strip scratch buffer is allocated.
+    fn ensure_orient_strip(&mut self) {
+        if self.orient_strip.len() == 0 {
+            let total_w = self.config.total_output_width() as usize;
+            let total_h = self.config.total_output_height() as usize;
+            let strip_len = ORIENT_TILE.min(total_h) * total_w * self.channels + ORIENT_STRIP_GUARD;
+            self.orient_strip = OrientBuf::alloc(self.config.output_sample_type(), strip_len);
+        }
+    }
+
+    /// Flush `strip_h` (`1..=ORIENT_TILE`) captured unoriented rows starting at
+    /// `strip_y0` from `orient_strip` into `orient_buf` using SIMD / L1 tiles.
+    fn flush_orient_strip(&mut self, strip_y0: usize, strip_h: usize) {
+        let src_w = self.config.total_output_width() as usize;
+        let src_h = self.config.total_output_height() as usize;
+        let ch = self.channels;
+        let orient = self.orient;
+        match (&self.orient_strip, &mut self.orient_buf) {
+            (OrientBuf::U8(strip), OrientBuf::U8(dst)) => {
+                orient::flush_strip_u8(strip, dst, orient, src_w, src_h, strip_y0, strip_h, ch);
+            }
+            (OrientBuf::U16(strip), OrientBuf::U16(dst)) => {
+                orient::flush_strip_u16(strip, dst, orient, src_w, src_h, strip_y0, strip_h, ch);
+            }
+            (OrientBuf::F32(strip), OrientBuf::F32(dst)) => {
+                orient::flush_strip_f32(strip, dst, orient, src_w, src_h, strip_y0, strip_h, ch);
+            }
+            _ => {}
+        }
+    }
+
     /// Eagerly produce all available resize output rows into the orientation buffer.
     ///
     /// Only does work for non-row-local orientations. For Identity/FlipH, this is a no-op.
     /// This keeps the ring buffer from overflowing by consuming output rows as they
     /// become available, even though the caller won't see them until after `finish()`.
     fn eagerly_capture_orient_rows(&mut self) {
-        if self.orient.keeps_row_index() {
+        if self.defer_orient_capture {
             return;
         }
+        let _ = self.eagerly_capture_orient_rows_with_stop(None);
+    }
+
+    /// Eagerly capture available orientation rows, checking `stop` periodically.
+    ///
+    /// Returns the number of newly captured pre-orientation rows.
+    pub(crate) fn eagerly_capture_orient_rows_with_stop(
+        &mut self,
+        stop: Option<&dyn how_far::Stop>,
+    ) -> Result<u32, how_far::StopReason> {
+        if self.orient.keeps_row_index() {
+            return Ok(0);
+        }
+        let total_w = self.config.total_output_width().max(1);
+        let total_h = self.config.total_output_height();
         let row_len = self.config.total_output_row_len();
-        loop {
-            let dst_offset = self.orient_captured as usize * row_len;
-            if dst_offset + row_len > self.orient_buf.len() {
+        let check_every = (16_384 / total_w).max(1);
+        let mut captured_now = 0u32;
+        let mut since_check = 0u32;
+
+        if !self.orient.swaps_axes() {
+            while self.orient_captured < total_h {
+                if let Some(s) = stop
+                    && since_check >= check_every
+                {
+                    s.check()?;
+                    since_check = 0;
+                }
+                let dst_row = (total_h - 1 - self.orient_captured) as usize;
+                let dst_offset = dst_row * row_len;
+                if dst_offset + row_len > self.orient_buf.len() {
+                    break;
+                }
+                if !self.capture_one_orient_row(false, dst_offset, row_len) {
+                    break;
+                }
+                if self.orient == OrientOutput::Rotate180 {
+                    self.orient_buf
+                        .flip_h_slice(dst_offset, row_len, self.channels);
+                }
+                self.orient_captured += 1;
+                captured_now += 1;
+                since_check += 1;
+            }
+            return Ok(captured_now);
+        }
+
+        self.ensure_orient_strip();
+        while self.orient_captured < total_h {
+            if let Some(s) = stop
+                && since_check >= check_every
+            {
+                s.check()?;
+                since_check = 0;
+            }
+            let slot = (self.orient_captured as usize) % ORIENT_TILE;
+            let dst_offset = slot * row_len;
+            if dst_offset + row_len > self.orient_strip.len() {
                 break;
             }
-            if !self.capture_one_orient_row(dst_offset, row_len) {
+            if !self.capture_one_orient_row(true, dst_offset, row_len) {
                 break;
             }
             self.orient_captured += 1;
+            captured_now += 1;
+            since_check += 1;
+            if slot + 1 == ORIENT_TILE {
+                if let Some(s) = stop {
+                    s.check()?;
+                    since_check = 0;
+                }
+                let strip_y0 = (self.orient_captured as usize) - ORIENT_TILE;
+                self.flush_orient_strip(strip_y0, ORIENT_TILE);
+            }
         }
+        Ok(captured_now)
     }
 
-    /// Produce one unoriented output row and copy it into `orient_buf[dst_offset..]`.
+    /// Produce one unoriented output row and copy it into `orient_strip` (when
+    /// `use_strip` is true) or `orient_buf` at `dst_offset..dst_offset + row_len`.
     ///
     /// Returns `true` if a row was produced, `false` if no more available.
-    /// Uses `next_output_row_unoriented()` → copy to avoid borrow aliasing.
-    fn capture_one_orient_row(&mut self, dst_offset: usize, row_len: usize) -> bool {
+    fn capture_one_orient_row(
+        &mut self,
+        use_strip: bool,
+        dst_offset: usize,
+        row_len: usize,
+    ) -> bool {
         // Phase 1: top padding
         if self.pad_top_emitted < self.pad_top {
             self.pad_top_emitted += 1;
-            self.orient_buf[dst_offset..dst_offset + row_len]
-                .copy_from_slice(&self.pad_full_row_u8[..row_len]);
+            let target = if use_strip {
+                &mut self.orient_strip
+            } else {
+                &mut self.orient_buf
+            };
+            match target {
+                OrientBuf::U8(buf) => {
+                    buf[dst_offset..dst_offset + row_len]
+                        .copy_from_slice(&self.pad_full_row_u8[..row_len]);
+                }
+                OrientBuf::U16(buf) => {
+                    buf[dst_offset..dst_offset + row_len]
+                        .copy_from_slice(&self.pad_full_row_u16[..row_len]);
+                }
+                OrientBuf::F32(buf) => {
+                    buf[dst_offset..dst_offset + row_len]
+                        .copy_from_slice(&self.pad_full_row_f32[..row_len]);
+                }
+                OrientBuf::None => return false,
+            }
             return true;
         }
 
         // Phase 2: content rows
         if self.output_rows_produced < self.config.out_height && self.can_produce_next_output() {
-            // Produce into output_buf_u8, then copy to orient_buf
-            self.produce_content_row_to_output_buf(row_len);
-            self.orient_buf[dst_offset..dst_offset + row_len]
-                .copy_from_slice(&self.output_buf_u8[..row_len]);
+            match self.config.output_sample_type() {
+                SampleType::U8 => {
+                    self.produce_content_row_to_output_buf(row_len);
+                    let target = if use_strip {
+                        &mut self.orient_strip
+                    } else {
+                        &mut self.orient_buf
+                    };
+                    if let OrientBuf::U8(buf) = target {
+                        buf[dst_offset..dst_offset + row_len]
+                            .copy_from_slice(&self.output_buf_u8[..row_len]);
+                    }
+                }
+                SampleType::U16 => {
+                    self.produce_next_f32();
+                    let tf = self.config.effective_output_transfer();
+                    let channels = self.channels;
+                    let alpha_is_last = self.alpha_is_last;
+                    let content_len = self.config.out_width as usize * channels;
+                    let content_start = self.pad_left_elements;
+                    let has_padding = self.has_padding;
+                    let target = if use_strip {
+                        &mut self.orient_strip
+                    } else {
+                        &mut self.orient_buf
+                    };
+                    if let OrientBuf::U16(buf) = target {
+                        if has_padding {
+                            buf[dst_offset..dst_offset + row_len]
+                                .copy_from_slice(&self.pad_full_row_u16[..row_len]);
+                            Self::encode_output_u16(
+                                &self.temp_output_f32[..content_len],
+                                &mut buf[dst_offset + content_start
+                                    ..dst_offset + content_start + content_len],
+                                tf,
+                                channels,
+                                alpha_is_last,
+                            );
+                        } else {
+                            Self::encode_output_u16(
+                                &self.temp_output_f32[..row_len],
+                                &mut buf[dst_offset..dst_offset + row_len],
+                                tf,
+                                channels,
+                                alpha_is_last,
+                            );
+                        }
+                    }
+                }
+                SampleType::F32 => {
+                    self.produce_next_f32();
+                    let content_len = self.config.out_width as usize * self.channels;
+                    let content_start = self.pad_left_elements;
+                    let has_padding = self.has_padding;
+                    let target = if use_strip {
+                        &mut self.orient_strip
+                    } else {
+                        &mut self.orient_buf
+                    };
+                    if let OrientBuf::F32(buf) = target {
+                        if has_padding {
+                            buf[dst_offset..dst_offset + row_len]
+                                .copy_from_slice(&self.pad_full_row_f32[..row_len]);
+                            buf[dst_offset + content_start
+                                ..dst_offset + content_start + content_len]
+                                .copy_from_slice(&self.temp_output_f32[..content_len]);
+                        } else {
+                            buf[dst_offset..dst_offset + row_len]
+                                .copy_from_slice(&self.temp_output_f32[..row_len]);
+                        }
+                    }
+                }
+                _ => return false,
+            }
             return true;
         }
 
@@ -3099,8 +3531,26 @@ impl<B: Background> StreamingResize<B> {
             && self.pad_bottom_emitted < self.pad_bottom
         {
             self.pad_bottom_emitted += 1;
-            self.orient_buf[dst_offset..dst_offset + row_len]
-                .copy_from_slice(&self.pad_full_row_u8[..row_len]);
+            let target = if use_strip {
+                &mut self.orient_strip
+            } else {
+                &mut self.orient_buf
+            };
+            match target {
+                OrientBuf::U8(buf) => {
+                    buf[dst_offset..dst_offset + row_len]
+                        .copy_from_slice(&self.pad_full_row_u8[..row_len]);
+                }
+                OrientBuf::U16(buf) => {
+                    buf[dst_offset..dst_offset + row_len]
+                        .copy_from_slice(&self.pad_full_row_u16[..row_len]);
+                }
+                OrientBuf::F32(buf) => {
+                    buf[dst_offset..dst_offset + row_len]
+                        .copy_from_slice(&self.pad_full_row_f32[..row_len]);
+                }
+                OrientBuf::None => return false,
+            }
             return true;
         }
 
@@ -3133,13 +3583,14 @@ impl<B: Background> StreamingResize<B> {
                     );
                 }
                 StreamingPath::F32 => {
-                    self.produce_next_f32();
-                    Self::encode_output_u8(
-                        &self.temp_output_f32[..content_len],
+                    self.produce_next_f32_composited();
+                    Self::unpremul_and_encode_u8(
+                        &mut self.temp_output_f32[..content_len],
                         &mut tmp[content_start..content_start + content_len],
                         self.config.effective_output_transfer(),
                         self.channels,
                         self.alpha_is_last,
+                        self.needs_premul,
                     );
                 }
             }
@@ -3151,13 +3602,14 @@ impl<B: Background> StreamingResize<B> {
                 StreamingPath::I16Srgb => self.produce_next_i16_srgb(&mut tmp[..total_row_len]),
                 StreamingPath::I16Linear => self.produce_next_i16_linear(&mut tmp[..total_row_len]),
                 StreamingPath::F32 => {
-                    self.produce_next_f32();
-                    Self::encode_output_u8(
-                        &self.temp_output_f32[..total_row_len],
+                    self.produce_next_f32_composited();
+                    Self::unpremul_and_encode_u8(
+                        &mut self.temp_output_f32[..total_row_len],
                         &mut tmp[..total_row_len],
                         self.config.effective_output_transfer(),
                         self.channels,
                         self.alpha_is_last,
+                        self.needs_premul,
                     );
                 }
             }
@@ -3201,13 +3653,14 @@ impl<B: Background> StreamingResize<B> {
                     );
                 }
                 StreamingPath::F32 => {
-                    self.produce_next_f32();
-                    Self::encode_output_u8(
-                        &self.temp_output_f32[..content_len],
+                    self.produce_next_f32_composited();
+                    Self::unpremul_and_encode_u8(
+                        &mut self.temp_output_f32[..content_len],
                         &mut tmp[content_start..content_start + content_len],
                         self.config.effective_output_transfer(),
                         self.channels,
                         self.alpha_is_last,
+                        self.needs_premul,
                     );
                 }
             }
@@ -3229,55 +3682,32 @@ impl<B: Background> StreamingResize<B> {
         self.orient
     }
 
-    /// Apply the orientation transform to the buffered resize output.
+    /// Finalize the orientation buffer at `finish()`.
     ///
-    /// Called by `finish()` after all resize rows have been captured.
+    /// `FlipV` and `Rotate180` are already materialized in final row order during
+    /// capture (zero second buffer, zero post-pass). Axis-swapping transforms
+    /// flush any remaining `< 32`-row tail strip into `orient_buf` while keeping
+    /// `orient_strip` allocated for zero-reallocation warm `reset()` reuse.
+    ///
+    /// If the stream ended before all pre-orientation rows could be produced,
+    /// leaves `orient_ready = false` so incomplete frames never expose
+    /// uninitialized zeros or stale pixels from a previous `reset()` cycle.
     fn apply_orient_transform(&mut self) {
         if self.orient.keeps_row_index() || self.orient_ready {
             return;
         }
-        let src_h = self.config.total_output_height();
-        let src_w = self.config.total_output_width();
-        let ch = self.channels;
-        let src_stride = (src_w as usize)
-            .checked_mul(ch)
-            .expect("apply_orient_transform: src_stride overflows usize");
-        let dst_w = self.oriented_w;
-        let dst_stride = (dst_w as usize)
-            .checked_mul(ch)
-            .expect("apply_orient_transform: dst_stride overflows usize");
-
-        // For non-row-local orientations, scatter source pixels to destination.
-        // We need a separate destination buffer to avoid aliasing.
-        let dst_len = dst_stride
-            .checked_mul(self.oriented_h as usize)
-            .expect("apply_orient_transform: dst buffer overflows usize");
-        let mut dst = vec![0u8; dst_len];
-
-        for sy in 0..src_h {
-            for sx in 0..src_w {
-                let (dx, dy) = self.orient.forward_map(sx, sy, src_w, src_h);
-                let src_off = sy as usize * src_stride + sx as usize * ch;
-                let dst_off = dy as usize * dst_stride + dx as usize * ch;
-                dst[dst_off..dst_off + ch].copy_from_slice(&self.orient_buf[src_off..src_off + ch]);
+        let total_h = self.config.total_output_height() as usize;
+        let captured = self.orient_captured as usize;
+        if captured < total_h {
+            return;
+        }
+        if self.orient.swaps_axes() {
+            let rem = captured % ORIENT_TILE;
+            if rem > 0 {
+                self.flush_orient_strip(captured - rem, rem);
             }
         }
-
-        self.orient_buf = dst;
         self.orient_ready = true;
-    }
-}
-
-/// Reverse the pixel order of a u8 row in-place.
-fn flip_h_row(row: &mut [u8], channels: usize) {
-    let pixel_count = row.len() / channels;
-    for i in 0..pixel_count / 2 {
-        let j = pixel_count - 1 - i;
-        let a = i * channels;
-        let b = j * channels;
-        for c in 0..channels {
-            row.swap(a + c, b + c);
-        }
     }
 }
 
@@ -4187,7 +4617,7 @@ mod tests {
         // Fullframe
         let fullframe = {
             use crate::resize::Resizer;
-            Resizer::new(&config).resize(&input)
+            Resizer::new(&config).resize_u8(&input)
         };
 
         // Streaming
@@ -4244,7 +4674,7 @@ mod tests {
         // Fullframe
         let fullframe = {
             use crate::resize::Resizer;
-            Resizer::new(&config).resize(&input)
+            Resizer::new(&config).resize_u8(&input)
         };
 
         // Streaming
@@ -4516,7 +4946,7 @@ mod tests {
         // Fullframe
         let fullframe = {
             use crate::resize::Resizer;
-            Resizer::new(&config).resize(&input)
+            Resizer::new(&config).resize_u8(&input)
         };
 
         // Streaming

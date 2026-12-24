@@ -62,7 +62,7 @@ fn cases() -> impl IntoBenchmarks {
                     let mut resizer = Resizer::new(&config);
                     let mut output = vec![0u8; (ow * ow * 4) as usize];
                     b.iter(move || {
-                        resizer.resize_into(black_box(&input), black_box(&mut output));
+                        resizer.resize_u8_into(black_box(&input), black_box(&mut output));
                     })
                 })
             })

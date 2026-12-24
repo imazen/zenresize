@@ -7,7 +7,7 @@
 //!
 //! Run: cargo test --test alpha_transition_zone -- --nocapture
 
-use zenresize::{AlphaMode, Filter, PixelFormat, ResizeConfig, Resizer};
+use zenresize::{AlphaMode, Filter, PixelFormat, PixelView, ResizeConfig, Resizer};
 
 /// Create a vertical alpha edge: left half bright white opaque, right half transparent.
 /// Single row repeated for all rows (1D edge analysis).
@@ -47,7 +47,12 @@ fn resize_premul(
         )
         .linear()
         .build();
-    Resizer::new(&config).resize_u8_to_f32(input)
+    let view = PixelView::from_bytes(input, in_w, in_h, &config.input).unwrap();
+    Resizer::new(&config)
+        .resize(view, None)
+        .unwrap()
+        .into_vec::<f32>()
+        .unwrap()
 }
 
 /// Analyze one row of the output across the edge.

@@ -213,7 +213,7 @@ fn golden_path0_srgb_i16_downscale() {
         .srgb()
         .build();
     let input = make_rgba_gradient(100, 100);
-    let output = Resizer::new(&config).resize(&input);
+    let output = Resizer::new(&config).resize_u8(&input);
     check_golden("path0_srgb_i16_down_100x100_50x50", &output);
 }
 
@@ -225,7 +225,7 @@ fn golden_path0_srgb_i16_upscale() {
         .srgb()
         .build();
     let input = make_rgba_gradient(50, 50);
-    let output = Resizer::new(&config).resize(&input);
+    let output = Resizer::new(&config).resize_u8(&input);
     check_golden("path0_srgb_i16_up_50x50_100x100", &output);
 }
 
@@ -237,7 +237,7 @@ fn golden_path0_srgb_i16_identity() {
         .srgb()
         .build();
     let input = make_rgba_gradient(32, 32);
-    let output = Resizer::new(&config).resize(&input);
+    let output = Resizer::new(&config).resize_u8(&input);
     check_golden("path0_srgb_i16_identity_32x32", &output);
 }
 
@@ -250,7 +250,7 @@ fn golden_path0_with_alpha() {
         .srgb()
         .build();
     let input = make_rgba_alpha_gradient(80, 60);
-    let output = Resizer::new(&config).resize(&input);
+    let output = Resizer::new(&config).resize_u8(&input);
     check_golden("path0_alpha_down_80x60_40x30", &output);
 }
 
@@ -266,7 +266,7 @@ fn golden_path1_linear_i16_downscale() {
         .linear()
         .build();
     let input = make_rgbx_gradient(100, 100);
-    let output = Resizer::new(&config).resize(&input);
+    let output = Resizer::new(&config).resize_u8(&input);
     check_golden("path1_linear_i16_down_100x100_50x50", &output);
 }
 
@@ -278,7 +278,7 @@ fn golden_path1_linear_i16_upscale() {
         .linear()
         .build();
     let input = make_rgbx_gradient(40, 40);
-    let output = Resizer::new(&config).resize(&input);
+    let output = Resizer::new(&config).resize_u8(&input);
     check_golden("path1_linear_i16_up_40x40_80x80", &output);
 }
 
@@ -294,7 +294,7 @@ fn golden_path2_f32_u8io_downscale() {
         .linear()
         .build();
     let input = make_rgba_gradient(100, 100);
-    let output = Resizer::new(&config).resize(&input);
+    let output = Resizer::new(&config).resize_u8(&input);
     check_golden("path2_f32_u8io_down_100x100_50x50", &output);
 }
 
@@ -306,7 +306,7 @@ fn golden_path2_f32_u8io_upscale() {
         .linear()
         .build();
     let input = make_rgba_gradient(50, 50);
-    let output = Resizer::new(&config).resize(&input);
+    let output = Resizer::new(&config).resize_u8(&input);
     check_golden("path2_f32_u8io_up_50x50_100x100", &output);
 }
 
@@ -318,7 +318,7 @@ fn golden_path2_with_alpha() {
         .linear()
         .build();
     let input = make_rgba_alpha_gradient(80, 60);
-    let output = Resizer::new(&config).resize(&input);
+    let output = Resizer::new(&config).resize_u8(&input);
     check_golden("path2_alpha_down_80x60_40x30", &output);
 }
 
@@ -334,7 +334,7 @@ fn golden_gray_downscale() {
         .linear()
         .build();
     let input = make_gray_gradient(100, 100);
-    let output = Resizer::new(&config).resize(&input);
+    let output = Resizer::new(&config).resize_u8(&input);
     check_golden("gray_down_100x100_50x50", &output);
 }
 
@@ -346,7 +346,7 @@ fn golden_rgb_downscale() {
         .linear()
         .build();
     let input = make_rgb_gradient(100, 100);
-    let output = Resizer::new(&config).resize(&input);
+    let output = Resizer::new(&config).resize_u8(&input);
     check_golden("rgb_down_100x100_50x50", &output);
 }
 
@@ -411,7 +411,7 @@ fn golden_streaming_matches_fullframe_path2() {
         .build();
     let input = make_rgba_gradient(100, 100);
 
-    let fullframe = Resizer::new(&config).resize(&input);
+    let fullframe = Resizer::new(&config).resize_u8(&input);
     let streaming = streaming_resize_u8(&config, &input);
 
     // Both paths use f16 intermediates but at different stages (H-first vs V-first),
@@ -451,7 +451,7 @@ fn golden_filters() {
             .format(PixelFormat::RGBA8_SRGB)
             .linear()
             .build();
-        let output = Resizer::new(&config).resize(&input);
+        let output = Resizer::new(&config).resize_u8(&input);
         check_golden(&format!("filter_{}_down_80x60_40x30", name), &output);
     }
 }
@@ -520,7 +520,7 @@ fn golden_nonsquare() {
         .linear()
         .build();
     let input = make_rgba_gradient(200, 50);
-    let output = Resizer::new(&config).resize(&input);
+    let output = Resizer::new(&config).resize_u8(&input);
     check_golden("nonsquare_200x50_to_40x100", &output);
 }
 

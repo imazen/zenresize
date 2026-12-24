@@ -24,7 +24,7 @@ fn tier() -> &'static str {
 }
 
 fn resize(config: &ResizeConfig, input: &[u8], strides: bool) -> Vec<u8> {
-    let expected = Resizer::new(config).resize(input);
+    let expected = Resizer::new(config).resize_u8(input);
     let mut stream = StreamingResize::new(config);
     let mut output = Vec::new();
     let mut row = vec![0x83; stream.output_row_len() + usize::from(strides) * 3];

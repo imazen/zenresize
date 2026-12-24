@@ -39,8 +39,7 @@ impl core::fmt::Display for CompositeError {
     }
 }
 
-#[cfg(feature = "std")]
-impl std::error::Error for CompositeError {}
+impl core::error::Error for CompositeError {}
 
 /// Background for source-over compositing.
 ///

@@ -3,9 +3,11 @@
 use alloc::vec::Vec;
 use core::fmt;
 
-use how_far::{Stop, StopReason};
+use how_far::{NoPulse, Pulse, Stop, StopReason, Total};
 use whereat::{At, at};
-use zenpixels::{AlphaMode, HlgRendering, PixelFormat, PixelView, PixelViewMut, Transfer};
+use zenpixels::{
+    AlphaMode, HlgRendering, PixelBuf, PixelFormat, PixelView, PixelViewMut, Transfer,
+};
 use zenpixels_convert::{Accelerators, AlphaPolicy, ConvertPolicy, RowPlan};
 
 use crate::{ResizeConfig, StreamingResize};
@@ -206,7 +208,59 @@ impl ConvertedResize {
         self.estimated_bytes
     }
 
+    /// Resize in storage order, allocating and returning an owned [`PixelBuf`].
+    ///
+    /// Pass `None` for `pulse` when cancellation and progress are not needed,
+    /// `Some(&pulse)` for a [`how_far::Pulse`], or
+    /// `Some(&how_far::StopOnly::borrowed(&stop))` for a bare [`how_far::Stop`].
+    /// Progress is reported in completed output rows (`Total::Exact(out_height)`).
+    ///
+    /// Preserves `input.orientation()`, preserves `ColorOrigin` when the color
+    /// space is unchanged, and preserves `HdrMetadata` when the color space is
+    /// unchanged or output is linear. The plan can be reused after the call returns.
+    pub fn resize(
+        &mut self,
+        input: PixelView<'_>,
+        pulse: Option<&dyn Pulse>,
+    ) -> Result<PixelBuf, At<ConvertResizeError>> {
+        if input.size() != (self.config.in_width, self.config.in_height)
+            || input.format() != &self.config.input
+        {
+            return Err(at!(ConvertResizeError::Views));
+        }
+        check_stop(pulse.unwrap_or(&NoPulse))?;
+        let out_fmt = self.config.output.clone();
+        let mut out_buf = if out_fmt.color().alpha() == AlphaMode::Opaque
+            && out_fmt.layout().order().has_alpha_slot()
+        {
+            PixelBuf::new(self.config.out_width, self.config.out_height, out_fmt)
+        } else {
+            PixelBuf::new_raw_zeroed(self.config.out_width, self.config.out_height, out_fmt)
+        }
+        .map_err(|why| at!(ConvertResizeError::Allocation).at_data(|| why))?;
+        out_buf.set_orientation(input.orientation());
+        self.resize_into(input.reborrow(), out_buf.as_view_mut(), pulse)?;
+        if self.config.output.color() == self.config.input.color() {
+            if let Some(origin) = input.origin() {
+                out_buf.set_origin(origin.clone());
+            }
+            if let Some(hdr) = input.hdr_ref() {
+                out_buf.set_hdr(hdr.clone());
+            }
+        } else if self.config.output.transfer() == Some(Transfer::Linear)
+            && let Some(hdr) = input.hdr_ref()
+        {
+            out_buf.set_hdr(hdr.clone());
+        }
+        Ok(out_buf)
+    }
+
     /// Resize in storage order into a caller-owned view.
+    ///
+    /// Pass `None` for `pulse` when cancellation and progress are not needed,
+    /// `Some(&pulse)` for a [`how_far::Pulse`], or
+    /// `Some(&how_far::StopOnly::borrowed(&stop))` for a bare [`how_far::Stop`].
+    /// Progress is reported in completed output rows (`Total::Exact(out_height)`).
     ///
     /// Row padding is preserved. On error or cancellation, discard the partial
     /// result. The plan can be reused after the call returns.
@@ -214,7 +268,7 @@ impl ConvertedResize {
         &mut self,
         input: PixelView<'_>,
         mut output: PixelViewMut<'_>,
-        stop: &dyn Stop,
+        pulse: Option<&dyn Pulse>,
     ) -> Result<(), At<ConvertResizeError>> {
         if input.size() != (self.config.in_width, self.config.in_height)
             || output.size() != (self.config.out_width, self.config.out_height)
@@ -225,11 +279,20 @@ impl ConvertedResize {
             return Err(at!(ConvertResizeError::Views));
         }
 
-        check_stop(stop)?;
+        let pulse = pulse.unwrap_or(&NoPulse);
+        check_stop(pulse)?;
+        let total_rows = u64::from(output.height());
+        let may_report = pulse.may_report();
+        if may_report {
+            let _ = pulse.set_total(Total::Exact(total_rows));
+        }
+        let report_every = total_rows.div_ceil(64).max(1);
+        let mut pending_rows = 0u64;
+
         self.stream.reset();
         let mut out_y = 0;
         for y in 0..input.height() {
-            check_stop(stop)?;
+            check_stop(pulse)?;
             let row = input.row(y);
             match &mut self.rows {
                 Rows::Native(native) => native.push(&mut self.stream, row)?,
@@ -240,19 +303,36 @@ impl ConvertedResize {
                         bytemuck::cast_slice_mut(&mut edges.input_row),
                         self.config.input.layout().bytes_per_pixel(),
                         16,
-                        stop,
+                        pulse,
                     )?;
                     self.stream
                         .push_row_linear_f32(&edges.input_row)
                         .map_err(|why| at!(ConvertResizeError::Stream).at_data(|| why))?;
                 }
             }
-            self.drain(&mut output, &mut out_y, stop)?;
+            self.drain(
+                &mut output,
+                &mut out_y,
+                pulse,
+                may_report,
+                report_every,
+                &mut pending_rows,
+            )?;
         }
         self.stream.finish();
-        self.drain(&mut output, &mut out_y, stop)?;
+        self.drain(
+            &mut output,
+            &mut out_y,
+            pulse,
+            may_report,
+            report_every,
+            &mut pending_rows,
+        )?;
         if out_y != output.height() {
             return Err(at!(ConvertResizeError::Stream));
+        }
+        if may_report && pending_rows > 0 {
+            pulse.advance(pending_rows);
         }
         Ok(())
     }
@@ -261,10 +341,13 @@ impl ConvertedResize {
         &mut self,
         output: &mut PixelViewMut<'_>,
         y: &mut u32,
-        stop: &dyn Stop,
+        pulse: &dyn Pulse,
+        may_report: bool,
+        report_every: u64,
+        pending_rows: &mut u64,
     ) -> Result<(), At<ConvertResizeError>> {
         while *y < output.height() {
-            check_stop(stop)?;
+            check_stop(pulse)?;
             let dst = output.row_mut(*y);
             if let Rows::Convert(edges) = &self.rows {
                 let Some(row) = self.stream.next_output_row_premul_linear_exact() else {
@@ -276,19 +359,26 @@ impl ConvertedResize {
                     dst,
                     16,
                     self.config.output.layout().bytes_per_pixel(),
-                    stop,
+                    pulse,
                 )?;
             } else if let Rows::Native(native) = &mut self.rows
                 && !native.drain(
                     &mut self.stream,
                     dst,
                     self.config.output.layout().bytes_per_pixel(),
-                    stop,
+                    pulse,
                 )?
             {
                 break;
             }
             *y += 1;
+            if may_report {
+                *pending_rows += 1;
+                if *pending_rows >= report_every {
+                    pulse.advance(*pending_rows);
+                    *pending_rows = 0;
+                }
+            }
         }
         Ok(())
     }
