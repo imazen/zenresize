@@ -1,6 +1,6 @@
 //! Cross-revision paired benchmark. Same file is built in each source export.
 use std::hint::black_box;
-use tango_bench::{IntoBenchmarks, benchmark_fn, tango_benchmarks, tango_main};
+use tango_bench::{IntoBenchmarks, benchmark_fn, tango_benchmarks};
 use zenresize::{Filter, PixelFormat, ResizeConfig, Resizer};
 
 fn cases() -> impl IntoBenchmarks {
@@ -70,4 +70,3 @@ fn cases() -> impl IntoBenchmarks {
     .collect::<Vec<_>>()
 }
 tango_benchmarks!(cases());
-tango_main!();
