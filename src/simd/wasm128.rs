@@ -640,8 +640,8 @@ pub(crate) fn filter_v_row_i16_wasm128_t(
 
 /// Streaming V-filter: i16 rows → i16 output using native wasm128 intrinsics.
 ///
-/// Processes 8 i16 per iteration using widening loads (`i32x4_extend_low/high_i16x8`)
-/// for i16→i32 accumulation, then narrowing stores (`i16x8_narrow_i32x4`).
+/// Keep the full-block loop independent of the remainder. Each output depends
+/// only on its own input column, so a final overlapping store is identical.
 #[archmage::attune(wasm128, import_intrinsics)]
 fn filter_v_row_i16_intrinsic(
     _token: Wasm128Token,
@@ -652,15 +652,20 @@ fn filter_v_row_i16_intrinsic(
     let width = output.len();
     debug_assert_eq!(rows.len(), weights.len());
 
+    if width < 8 {
+        return super::scalar::filter_v_row_i16_scalar_t(
+            archmage::ScalarToken,
+            rows,
+            output,
+            weights,
+        );
+    }
+
+    // Start with the Q14 rounding bias to save two adds per block.
     let half = i32x4_splat(1 << (I16_PRECISION - 1));
-
-    // Process 8 i16 values at a time (2 × i32x4 accumulators)
-    let chunks8 = width / 8;
-
-    for chunk_idx in 0..chunks8 {
-        let x = chunk_idx * 8;
-        let mut acc0 = i32x4_splat(0);
-        let mut acc1 = i32x4_splat(0);
+    let mut block = |x: usize| {
+        let mut acc0 = half;
+        let mut acc1 = half;
 
         for (row, &weight) in rows.iter().zip(weights.iter()) {
             let w = i32x4_splat(weight as i32);
@@ -675,25 +680,21 @@ fn filter_v_row_i16_intrinsic(
             acc1 = i32x4_add(acc1, i32x4_mul(hi32, w));
         }
 
-        // Round, shift
-        let r0 = i32x4_shr(i32x4_add(acc0, half), I16_PRECISION as u32);
-        let r1 = i32x4_shr(i32x4_add(acc1, half), I16_PRECISION as u32);
+        let r0 = i32x4_shr(acc0, I16_PRECISION as u32);
+        let r1 = i32x4_shr(acc1, I16_PRECISION as u32);
 
-        // Narrow i32x4 → i16x8 (signed saturate)
-        let packed = i16x8_narrow_i32x4(r0, r1);
+        // Select the low half of each rounded lane, matching scalar `as i16`
+        // even when the result exceeds the signed range.
+        let packed = i16x8_shuffle::<0, 2, 4, 6, 8, 10, 12, 14>(r0, r1);
         let out_arr: &mut [i16; 8] = (&mut output[x..x + 8]).try_into().unwrap();
         v128_store(out_arr, packed);
-    }
+    };
 
-    // Scalar tail
-    let base8 = chunks8 * 8;
-    for x in base8..width {
-        let mut acc: i32 = 0;
-        for (row, &weight) in rows.iter().zip(weights.iter()) {
-            acc += row[x] as i32 * weight as i32;
-        }
-        let rounded = (acc + (1 << (I16_PRECISION - 1))) >> I16_PRECISION;
-        output[x] = rounded as i16;
+    for chunk in 0..width / 8 {
+        block(chunk * 8);
+    }
+    if !width.is_multiple_of(8) {
+        block(width - 8);
     }
 }
 
@@ -1334,13 +1335,37 @@ pub(crate) fn linear_f32_to_srgb_u8_wasm128_t(
 }
 
 #[cfg(test)]
-mod cache_tests {
+mod tests {
     extern crate alloc;
 
     use archmage::SimdToken;
 
     use super::*;
     use alloc::{vec, vec::Vec};
+
+    #[test]
+    fn vertical_i16_matches_scalar_at_every_remainder() {
+        let token = Wasm128Token::summon().expect("run with SIMD128");
+        // Negative lobes can push a signed extreme past the i16 range.
+        // Keep the sum in i32 and exercise both signs in every vector.
+        let a = [i16::MAX, i16::MIN, -1, 0, 1, 4095, -500, 1234].repeat(5);
+        let b: Vec<i16> = (0..a.len()).map(|x| x as i16 * 37).collect();
+        let weights = [17408, -1024];
+        for width in 0..=a.len() {
+            let rows = [&a[..width], &b[..width]];
+            let mut expected = vec![0; width];
+            crate::simd::scalar::filter_v_row_i16_scalar_t(
+                archmage::ScalarToken,
+                &rows,
+                &mut expected,
+                &weights,
+            );
+            let mut dst = vec![77; width + 2];
+            filter_v_row_i16_wasm128_t(token, &rows, &mut dst[1..1 + width], &weights);
+            assert_eq!(&dst[1..1 + width], expected, "width={width}");
+            assert_eq!((dst[0], dst[width + 1]), (77, 77));
+        }
+    }
 
     #[test]
     fn cache_rounding_matches_half_bits_and_boundary_values() {
